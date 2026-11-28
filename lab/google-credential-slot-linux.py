@@ -28,7 +28,7 @@ def main():
             return 1
     attributes = {"service": name, "username": account}
     if action == "write":
-        value = Secret.Value.new(sys.stdin.read(), -1, "text/plain")
+        value = Secret.Value.new(sys.stdin.buffer.read().decode("utf-8"), -1, "text/plain; charset=utf-8")
         item = Secret.Item.create_sync(
             collection, None, attributes, "AGY Lab Google 登录", value, Secret.ItemCreateFlags.REPLACE, None
         )
@@ -40,9 +40,9 @@ def main():
             return 0 if items[0].delete_sync(None) else 1
         if action == "read":
             value = items[0].get_secret()
-            if value is None or value.get_text() is None:
+            if value is None:
                 return 1
-            sys.stdout.write(value.get_text())
+            sys.stdout.buffer.write(value.get())
     return 0
 
 
