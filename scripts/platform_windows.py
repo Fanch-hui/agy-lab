@@ -67,6 +67,7 @@ def installer_metadata(installer):
         env={**os.environ, "AGY_INSTALLER_PATH": str(installer)},
         capture_output=True,
         text=True,
+        timeout=60,
     )
     if result.returncode != 0:
         raise RuntimeError("Unable to inspect the Antigravity installer signature: " + result.stderr.strip())
