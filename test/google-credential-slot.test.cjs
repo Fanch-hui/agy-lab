@@ -1,6 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { createLinuxCredentialSlot } = require('../lab/google-credential-slot-linux.cjs');
 const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
 const { createKeychainSlot, createWindowsCredentialSlot } = require('../lab/google-credential-slot.cjs');
@@ -68,4 +69,52 @@ test('Windows slot validates inputs and reports operation and verification failu
   await assert.rejects(slot.write('secret'), { message: '无法写入凭据管理器中的 Google 登录。' });
   responses.push({ code: 1, stdout: '' });
   await assert.rejects(slot.remove(), { message: '无法移除凭据管理器中的 Google 登录。' });
+});
+
+test('Linux slot preserves native JSON, writing it to Secret Service only via stdin', async () => {
+  const service = 'com.local.agy-lab.test';
+  const account = 'fixture';
+  const calls = [];
+  const responses = [];
+  const slot = createLinuxCredentialSlot({ service, account, run: async (...args) => {
+    calls.push(args);
+    return responses.shift();
+  } });
+  const missing = { code: 1, stdout: '', stderr: '' };
+  const response = (stdout = '') => ({ code: 0, stdout, stderr: '' });
+  const value = '{"token":{"refresh_token":"mock-token"},"id_token_email":"测试@example.test"}';
+  responses.push(missing, response('{"token":null,"project_id":"fixture"}'), response(value));
+  assert.equal(await slot.read(), undefined);
+  assert.equal(await slot.read(), undefined);
+  assert.equal(await slot.read(), value);
+  assert.equal(slot.payloadOf(value), value);
+  responses.push(response(), response(value), missing);
+  await slot.write(value);
+  await slot.remove();
+  assert.deepEqual(calls[3], ['secret-tool', ['store', '--label=AGY Lab Google 登录', 'service', service, 'username', account], value]);
+  assert.deepEqual(calls[5], ['secret-tool', ['clear', 'service', service, 'username', account], undefined]);
+  for (const [, argv] of calls) assert.equal(argv.includes(value), false);
+});
+
+test('Linux slot distinguishes an unavailable Secret Service and rejects failed writes', async () => {
+  const responses = [];
+  const run = async () => {
+    const result = responses.shift();
+    if (result instanceof Error) throw result;
+    return result;
+  };
+  const slot = createLinuxCredentialSlot({ service: 'com.local.agy-lab.test', account: 'fixture', run });
+  responses.push(new Error('command not found'));
+  assert.equal(await slot.isAvailable(), false);
+  responses.push({ code: 2 }, { code: 1, stdout: '' });
+  assert.equal(await slot.isAvailable(), false);
+  responses.push({ code: 2 }, { code: 0, stdout: "(objectpath '/',)" });
+  assert.equal(await slot.isAvailable(), false);
+  responses.push({ code: 2 }, { code: 0, stdout: "(objectpath '/org/freedesktop/secrets/collection/login',)" });
+  assert.equal(await slot.isAvailable(), true);
+  await assert.rejects(slot.write(''), /无法识别/);
+  responses.push({ code: 0 }, { code: 0, stdout: 'unexpected' });
+  await assert.rejects(slot.write('{"token":null}'), /无法写入/);
+  responses.push({ code: 1, stderr: 'D-Bus failure' });
+  await assert.rejects(slot.read(), /无法读取/);
 });

@@ -1,12 +1,12 @@
 # AGY Lab
 
-面向 macOS Apple Silicon 与 Windows x64 的 Antigravity 本机实验副本，支持在原生模型选择器与 Orchestrator 中使用第三方模型，并可保存多个 Google 账号和 ChatGPT 账号、手动切换当前账号；Windows 构建可选支持 WSL 工作区（实验性）。Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录、系统凭据存储和 `agy-lab://` 登录回调，不覆盖原版配置或会话。
+面向 macOS Apple Silicon、Windows x64 和 Linux x64 的 Antigravity 本机实验副本，支持在原生模型选择器与 Orchestrator 中使用第三方模型，并可保存多个 Google 账号和 ChatGPT 账号、手动切换当前账号；Windows 构建可选支持 WSL 工作区（实验性）。Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录、凭据存储和 `agy-lab://` 登录回调，不覆盖原版配置或会话。
 
 > **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。仓库仅发布项目源码和本地构建脚本，不分发 Antigravity 二进制、`app.asar`、图标、Electron 压缩包或构建好的应用。请使用自己合法取得的 Antigravity 安装包在本机生成副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。
 
 ## 连接第三方模型
 
-1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 账号与模型连接…**。在 Windows 上，这些入口位于系统托盘菜单。
+1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 账号与模型连接…**。在 Windows 和 Linux 上，这些入口位于系统托盘菜单；没有托盘（例如默认的 GNOME）时，可在应用启动器中右键点击 **Antigravity Lab → 账号与模型连接…**。
 2. 选择连接方式：
    - **API Key**：输入 OpenAI 兼容服务的接口根地址和 Key，点 **获取模型**。已有连接可从列表复用凭据。同一服务的目录可能包括不支持聊天的模型，可用 **测试工具** 检查工具调用兼容性。
    - **ChatGPT 订阅（实验性）**：点 **Sign in with ChatGPT**，在浏览器完成授权并允许订阅共享，再点 **获取订阅模型**。可用性取决于账号资格、授权和服务端支持；该连接使用订阅共享额度，达到上限后不会自动切到 API 计费。
@@ -21,7 +21,7 @@
 - 如果外部请求在收到 HTTP 响应前因网络错误失败（如连接被重置、DNS 解析失败），最多重试 3 次（间隔 1、2、4 秒）；拒绝重定向等确定性错误不重试；收到错误状态、响应开始后失败或用户取消时不重试。最终错误会显示模型、服务商及可用的失败原因（如网络错误码），不会自动换用其他模型。
 - **显示云端请求清单**查看路径、状态码及请求结构统计；清单不记录请求头、令牌、对话正文或文件内容。**导出模型诊断**可查看语言服务给界面的模型列表。分享诊断文件前请先检查其中的模型名、工具名和其他环境信息。
 
-API Key、ChatGPT OAuth 凭据和已保存的 Google 账号副本由 Electron `safeStorage` 加密后保存在 Lab 用户数据目录；macOS 使用系统钥匙串，Windows 使用 DPAPI。更多边界说明和漏洞报告方式见 [SECURITY.md](SECURITY.md)。
+API Key、ChatGPT OAuth 凭据和已保存的 Google 账号副本由 Electron `safeStorage` 保存到 Lab 用户数据目录；macOS 使用系统钥匙串，Windows 使用 DPAPI，Linux 的保护取决于 Electron 选用的系统密钥环。Linux 的后端若为 `basic_text`，仍可保存，但本地保护较弱，**账号与模型连接…** 窗口会明确提示。更多边界说明和漏洞报告方式见 [SECURITY.md](SECURITY.md)。
 
 ## 多账号
 
@@ -36,7 +36,7 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 
 换账号时不要使用主窗口自带的退出登录：它会让 Google 作废该账号的凭据，之后无法再切回。
 
-当前账号的凭据仍由语言服务存放在系统凭据存储中（macOS 钥匙串、Windows 凭据管理器），Lab 只在切换时改写这一项；其他账号的副本加密保存在 Lab 数据目录。macOS 已用真实账号验收；Windows 本地工作区已实现，但尚未在真实 Windows 上运行过。WSL 工作区的登录保存在发行版内，不支持切换。
+当前账号的凭据仍由语言服务管理；Lab 切换账号时只改写自己的登录条目。macOS 使用钥匙串，Windows 使用凭据管理器。Linux 多账号切换需要已配置默认密钥集合的 Secret Service，以及 `secret-tool` 和 `gdbus`（例如 Debian/Ubuntu 的 `libsecret-tools`、`libglib2.0-bin`）。没有 Secret Service 时，语言服务会使用 Lab 独立的本地文件存储，仍可登录单个账号，不支持多账号切换。其他账号的副本由 Lab 的 `safeStorage` 保存。macOS 已用真实账号验收；Windows 本地工作区与 Linux 桌面的账号切换尚未验收。WSL 工作区的登录保存在发行版内，不支持切换。
 
 ### ChatGPT 账号
 
@@ -96,6 +96,24 @@ python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --
 
 WSL 里的语言服务还需要能访问 Windows 上的 Lab 模型代理：在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下加入 `networkingMode=mirrored`（Windows 11 22H2+），执行 `wsl --shutdown` 后重新打开 Lab。Lab 启动 WSL 会话时会从发行版内探测代理（需要发行版里有 `bash`）；探测不通时 WSL 会话仍可使用，但只走 Google 官方模型，Lab 会提示第三方模型不可用。未带 `--wsl-server` 的构建不能连接 WSL。Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；与 Windows 一样，全局规则和 Skills 会链接到发行版内原版应用的 `~/.gemini` 副本。SSH 远程工作区仍不支持。
 
+### Linux x64
+
+仅支持官方 Linux x64 Antigravity **2.36.0**，无需安装或启动原版。下载 [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz) 和官方 `electron-v44.9.1-linux-x64.zip` 及校验清单到 `build/source/`，按前文重命名清单。解压后从仓库根目录运行：
+
+```sh
+tar -xzf build/source/Antigravity.tar.gz -C build/source
+python3 scripts/build_app.py --source build/source/Antigravity-x64
+"dist/Antigravity Lab/Antigravity Lab"
+```
+
+输出是免安装目录 `dist/Antigravity Lab/`，可加 `--zh /path/to/antigravity-zh` 构建中文界面。构建核验原版 ASAR、解包资源树、语言服务和 Electron ZIP；不沿用原版宿主或更新配置。不生成 deb、rpm 或 AppImage。
+
+首次启动会在 `~/.local/share/applications/com.local.agy-lab.desktop`（如设置 `XDG_DATA_HOME` 则使用其 `applications/`）写入 Lab 启动器，并通过 `xdg-mime` 注册 `agy-lab://`。浏览器将回调 URL 作为命令行参数交给 Lab，已运行的副本通过 Electron 的单实例事件处理；原版启动器和 `antigravity://` 不变。移动成品目录后，直接运行一次新路径下的可执行文件以更新启动器。
+
+Lab 与语言服务的数据默认位于 `~/.config/AGY Lab/`（配置了 `XDG_CONFIG_HOME` 时使用其下的 `AGY Lab/`）。与其他平台一样，只有全局规则与 Skills 可通过链接共享；会话和配置文件独立。
+
+已在 Linux x64 的 Xvfb 会话中使用隔离的用户目录验证主窗口启动、语言服务启动、Lab 数据目录隔离、`agy-lab://` 注册，以及从桌面快捷项打开连接窗口。不使用系统密钥环时，连接窗口显示弱保护提示。真实账号登录与回跳、第三方模型交接及 Google 多账号切换均为**未验收**。
+
 ### 可选：中文界面
 
 中文界面来自同一作者的 [antigravity-zh](https://github.com/Fanch-hui/antigravity-zh) 项目（MIT 许可证）。本仓库只包含集成代码，不附带它的源码或词库，构建时指向一份它的检出目录即可。构建会执行该目录中的代码，如果使用其他来源的副本，请先确认来源可信：
@@ -117,7 +135,7 @@ cd agy-context-speed
 git apply -p1 /path/to/agy-lab/plugins/agy-context-speed.lab.patch
 ```
 
-然后在 Lab 完全退出的状态下手动安装到 Lab 的数据目录（macOS 为 `~/Library/Application Support/AGY Lab/gemini/config`，Windows 为 `%APPDATA%\AGY Lab\gemini\config`）：
+然后在 Lab 完全退出的状态下手动安装到 Lab 的数据目录（macOS 为 `~/Library/Application Support/AGY Lab/gemini/config`，Windows 为 `%APPDATA%\AGY Lab\gemini\config`，Linux 默认为 `~/.config/AGY Lab/gemini/config`）：
 
 1. 把 `plugin.json`、`sidecars/` 和 `README.md` 复制到该目录下的 `plugins/agy-context-speed/`。
 2. 在该目录的 `config.json` 里加入 `"sidecars": { "agy-context-speed/monitor": { "enabled": true } }`（已有 `sidecars` 时只添加这一项）。
@@ -127,7 +145,7 @@ git apply -p1 /path/to/agy-lab/plugins/agy-context-speed.lab.patch
 ### 验证与常见问题
 
 - `npm test` 运行自动化测试，不需要 Antigravity 安装包或真实账号。测试中的本地 HTTP 服务需要能访问 `127.0.0.1`。真实登录、界面和 Orchestrator 交接需手动验收。
-- `python -m unittest discover -s test -v` 运行 Python 单元测试，包括 Windows PE 补丁和构建输入验证，不需要真实安装包或 PowerShell。
+- `python -m unittest discover -s test -v` 运行 Python 单元测试，包括 PE / ELF 补丁和构建输入验证，不需要真实安装包或 PowerShell。
 - **升级原版后构建失败**：本项目按受支持的版本、输入哈希及补丁锚点检查，不保证新版兼容。请使用支持的版本或等待对应适配，不要跳过校验。
 - **macOS 提示应用无法验证**：Lab 是在本机构建、临时签名的副本，不是 Google 签名或 Apple 公证的发行版。先确认源文件和构建过程可信，再按 macOS 提示处理；不要关闭全局安全检查。
 

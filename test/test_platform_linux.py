@@ -10,7 +10,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import build_app  # noqa: E402
-from bundle_base import extract_zip_safely  # noqa: E402
+from bundle_base import extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from platform_linux import LINUX_APP_SHA256, identify_verified_source  # noqa: E402
 
@@ -36,6 +36,41 @@ class BuildDispatchTest(unittest.TestCase):
                     ):
                         build_app.main()
                     main.assert_called_once_with()
+
+
+class DesktopMainPatchTest(unittest.TestCase):
+    def test_linux_owns_protocol_registration_but_reuses_upstream_uri_dispatch(self):
+        original = """\"use strict\";
+        await (0, ideInstall_1.maybeShowIdeInstallWizard)(storageManager);
+const PROTOCOL = (0, signInReturn_1.protocolSchemeFor)(electron_1.app.getName());
+if (!electron_1.app.isDefaultProtocolClient(PROTOCOL, ...protocolClientArgs)) {
+    electron_1.app.setAsDefaultProtocolClient(PROTOCOL, ...protocolClientArgs);
+}
+electron_1.app.on('second-instance', (_event, commandLine) => {
+    const url = commandLine.find((arg) => arg.startsWith(`${PROTOCOL}://`));
+    handleDeepLink(url);
+});
+        });
+        // The app menu bar isn't reachable on Windows (hidden title bar), so"""
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            main = app / "dist" / "main.js"
+            main.parent.mkdir()
+            for linux_desktop in (False, True):
+                with self.subTest(linux_desktop=linux_desktop):
+                    main.write_text(original, encoding="utf-8")
+                    patch_main(app, linux_desktop=linux_desktop)
+                    patched = main.read_text(encoding="utf-8")
+                    self.assertIn("const PROTOCOL = 'agy-lab';", patched)
+                    self.assertIn("    handleDeepLink(url);", patched)
+                    if linux_desktop:
+                        self.assertNotIn("setAsDefaultProtocolClient", patched)
+                        self.assertIn("if (!HEADLESS) require('./lab/main.cjs').registerLinuxDesktop();", patched)
+                        self.assertIn("if (!url && !HEADLESS && require('./lab/main.cjs').linuxDesktopAction.handle(commandLine)) return;", patched)
+                        self.assertIn("lab.addTrayMenu(tray_1.insertTrayMenuItem);\n        lab.linuxDesktopAction.ready();", patched)
+                    else:
+                        self.assertIn("setAsDefaultProtocolClient(PROTOCOL, ...protocolClientArgs);", patched)
+                        self.assertNotIn("linuxDesktopAction", patched)
 
 
 class LinuxSourceTest(unittest.TestCase):

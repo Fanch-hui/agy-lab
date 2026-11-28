@@ -3,7 +3,8 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
-const { app, session, BrowserWindow, MenuItem, ipcMain, shell } = require('electron');
+const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage } = require('electron');
+const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
 require('./zh.cjs').enableChinese(app, session);
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
@@ -22,6 +23,15 @@ const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
 let discovery;
+
+function usesWeakStorage() {
+  return process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text';
+}
+if (process.platform === 'linux') {
+  app.on('ready', () => {
+    if (usesWeakStorage()) safeStorage.setUsePlainTextEncryption(true);
+  });
+}
 
 function register(command, fn) {
   ipcMain.handle('agy-lab:' + command, async (event, ...args) => {
@@ -67,6 +77,7 @@ register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
 register('google-remove', email => google.remove(googleEmail(email)));
+register('uses-weak-storage', usesWeakStorage);
 register('list', connections.listConnections);
 register('discover', async input => {
   discovery?.abort();
@@ -127,7 +138,7 @@ function openConnections() {
       sandbox: true, nodeIntegration: false, contextIsolation: true,
     },
   });
-  if (process.platform === 'win32') settingsWindow.setMenu(null);
+  if (process.platform === 'win32' || process.platform === 'linux') settingsWindow.setMenu(null);
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.webContents.on('will-navigate', event => event.preventDefault());
   settingsWindow.on('closed', () => {
@@ -173,4 +184,9 @@ function addTrayMenu(insertTrayMenuItem) {
   labMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
 }
 
-module.exports = { addModelMenu, addTrayMenu };
+function registerLinuxDesktop() {
+  void registerDesktop().catch(error => console.warn('[agy-lab] Could not register agy-lab://:', error.message));
+}
+
+const linuxDesktopAction = createDesktopAction(openConnections);
+module.exports = { addModelMenu, addTrayMenu, registerLinuxDesktop, linuxDesktopAction };

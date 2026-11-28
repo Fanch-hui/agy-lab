@@ -1,6 +1,7 @@
 'use strict';
 const childProcess = require('node:child_process');
 const { promisify } = require('node:util');
+const { createLinuxCredentialSlot } = require('./google-credential-slot-linux.cjs');
 const { createWindowsCredentialSlot } = require('./google-credential-slot-windows.cjs');
 const execFile = promisify(childProcess.execFile);
 const format = /^go-keyring-base64:[A-Za-z0-9+/]+={0,2}$/;
@@ -46,6 +47,7 @@ function createKeychainSlot({ service, account }) {
 function labSlot() {
   if (process.platform === 'darwin') return createKeychainSlot({ service: 'gemini', account: 'agy-lab-001' });
   if (process.platform === 'win32') return createWindowsCredentialSlot({ target: 'gemini:agy-lab-001', user: 'agy-lab-001' });
+  if (process.platform === 'linux') return createLinuxCredentialSlot({ service: 'gemini', account: 'agy-lab-001' });
   return undefined;
 }
 module.exports = { createKeychainSlot, createWindowsCredentialSlot, labSlot };

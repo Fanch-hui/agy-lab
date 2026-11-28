@@ -302,4 +302,5 @@ $('form').onsubmit = event => {
   });
 };
 Promise.all([renderConnections(), api.siwcAccounts().then(renderAccounts)]).catch(reportError);
+api.usesWeakStorage().then(weak => { $('weakStorage').hidden = !weak; }).catch(reportError);
 updateControls();

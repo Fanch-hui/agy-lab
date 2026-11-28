@@ -89,7 +89,7 @@ def build(source, archive, checksums, output, zh_project=None):
         package = json.loads(package_file.read_text(encoding="utf-8"))
         if package.get("version") != version:
             raise RuntimeError(f"app.asar package version {package.get('version')!r} does not match verified source {version!r}")
-        install_lab(app_root, PROJECT_ROOT / "lab")
+        install_lab(app_root, PROJECT_ROOT / "lab", linux_desktop=True)
         package["productName"] = "AGY Lab"
         package_file.write_text(json.dumps(package, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

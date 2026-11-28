@@ -65,6 +65,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
     return { data, current };
   }
   async function listNow() {
+    if (slot.isAvailable && !await slot.isAvailable()) return { supported: false, accounts: [] };
     const { data, current } = await sync();
     return { supported: true, accounts: data.accounts.map(row => ({ email: row.email, current: row.email === current })) };
   }
@@ -74,7 +75,14 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
   async function mutation(action) {
     if (mutating) throw new Error('正在切换 Google 账号。');
     mutating = true;
-    try { return await serialize(action); } finally { mutating = false; }
+    try {
+      return await serialize(async () => {
+        if (slot.isAvailable && !await slot.isAvailable()) {
+          throw new Error('系统密钥环（Secret Service）不可用，暂不支持切换 Google 账号。');
+        }
+        return action();
+      });
+    } finally { mutating = false; }
   }
   async function switchTo(email) {
     return mutation(async () => {

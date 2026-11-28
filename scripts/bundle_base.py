@@ -123,7 +123,7 @@ def update_file(path, transform):
     path.write_text(transform(original), encoding="utf-8")
 
 
-def patch_main(app_root):
+def patch_main(app_root, *, linux_desktop=False):
     path = app_root / "dist" / "main.js"
     bootstrap = '''"use strict";
 {
@@ -156,11 +156,31 @@ def patch_main(app_root):
             "const PROTOCOL = 'agy-lab';",
             "protocol selection",
         )
+        tray_setup = """        if (process.platform === "win32") require('./lab/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);"""
+        if linux_desktop:
+            tray_setup = """        const lab = require('./lab/main.cjs');
+        lab.addTrayMenu(tray_1.insertTrayMenuItem);
+        lab.linuxDesktopAction.ready();"""
+            source = replace_once(
+                source,
+                """if (!electron_1.app.isDefaultProtocolClient(PROTOCOL, ...protocolClientArgs)) {
+    electron_1.app.setAsDefaultProtocolClient(PROTOCOL, ...protocolClientArgs);
+}""",
+                """if (!HEADLESS) require('./lab/main.cjs').registerLinuxDesktop();""",
+                "Linux protocol registration",
+            )
+            anchor = '    const url = commandLine.find((arg) => arg.startsWith(`${PROTOCOL}://`));'
+            source = replace_once(
+                source,
+                anchor,
+                anchor + "\n    if (!url && !HEADLESS && require('./lab/main.cjs').linuxDesktopAction.handle(commandLine)) return;",
+                "Linux second-instance arguments",
+            )
         return replace_once(
             source,
             "        });\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "        });\n        if (process.platform === \"win32\") require('./lab/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
-            "Windows tray insertion point",
+            "        });\n" + tray_setup + "\n        // The app menu bar isn't reachable on Windows (hidden title bar), so",
+            "tray insertion point",
         )
 
     update_file(path, transform)
@@ -318,11 +338,11 @@ def patch_updater(app_root):
     update_file(path, transform)
 
 
-def install_lab(app_root, lab_dir):
+def install_lab(app_root, lab_dir, *, linux_desktop=False):
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
     shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False)
-    patch_main(app_root)
+    patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)
     patch_language_server(app_root)
     patch_wsl(app_root)
