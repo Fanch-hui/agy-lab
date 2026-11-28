@@ -45,6 +45,19 @@ function fixture(t) {
   return { accounts, slot, restart, storageFile, stored, writes: () => writes };
 }
 
+test('a Linux slot without Secret Service reports unsupported without touching stored accounts', async t => {
+  const { accounts, slot, restart, storageFile } = fixture(t);
+  slot.isAvailable = async () => false;
+  slot.read = async () => { assert.fail('unavailable slots must not be read'); };
+  assert.deepEqual(await accounts.list(), { supported: false, accounts: [] });
+  await assert.rejects(accounts.prepareAdd(), /Secret Service.*暂不支持/);
+  assert.equal(restart.count, 0);
+  assert.equal(fs.existsSync(storageFile), false);
+  slot.isAvailable = async () => true;
+  slot.read = async () => undefined;
+  assert.deepEqual(await accounts.list(), { supported: true, accounts: [] });
+});
+
 test('lists an empty slot without writing a store', async t => {
   const { accounts, storageFile } = fixture(t);
   assert.deepEqual(await accounts.list(), { supported: true, accounts: [] });

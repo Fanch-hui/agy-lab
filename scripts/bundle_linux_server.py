@@ -1,4 +1,4 @@
-"""Patch the Linux x64 language server bundled for WSL workspaces."""
+"""Patch the Linux x64 language server for Linux desktop and WSL."""
 
 import struct
 from pathlib import Path
@@ -14,8 +14,9 @@ from bundle_context import (
 from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout
 
 
+LINUX_SERVER_NAME = "language_server"
 WSL_SERVER_NAME = "language_server-linux-x64"
-WSL_SERVER_SHA256 = {"2.36.0": "d76a6d8b8d798799f4e4cf0a99bc6a39352f4e929b649271acb3e3efd76a902d"}
+LINUX_X64_SERVER_SHA256 = {"2.36.0": "d76a6d8b8d798799f4e4cf0a99bc6a39352f4e929b649271acb3e3efd76a902d"}
 
 
 class ElfX64Image:
@@ -117,11 +118,11 @@ LINUX_X64_CAP_PATCHES = {
 }
 
 
-def patch_wsl_server(binary_path, version):
+def patch_linux_server(binary_path, version):
     binary = Path(binary_path).resolve()
     dist = (PROJECT_ROOT / "dist").resolve()
-    if not binary.is_relative_to(dist) or binary.name != WSL_SERVER_NAME:
-        raise ValueError("the WSL server patch only applies to a dist/ language_server-linux-x64 copy")
+    if not binary.is_relative_to(dist) or binary.name not in {LINUX_SERVER_NAME, WSL_SERVER_NAME}:
+        raise ValueError("the Linux server patch only applies to a dist/ language server copy")
     if version not in LINUX_X64_LAYOUTS:
         raise ValueError(f"unsupported language server version: {version!r}")
     with binary.open("r+b") as stream:

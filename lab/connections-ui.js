@@ -302,4 +302,11 @@ $('form').onsubmit = event => {
   });
 };
 Promise.all([renderConnections(), api.siwcAccounts().then(renderAccounts)]).catch(reportError);
+api.storageWarning().then(warning => {
+  const notice = $('weakStorage');
+  if (warning === 'legacy') {
+    notice.textContent = 'Lab 已检测到系统密钥环，但以前保存的部分凭据仍使用较弱保护。启用密钥环不会自动更新旧凭据。';
+  }
+  notice.hidden = !warning;
+}).catch(reportError);
 updateControls();
