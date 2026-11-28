@@ -5,6 +5,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
 const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage } = require('electron');
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
+const { storageWarning } = require('./linux-storage-warning.cjs');
 require('./zh.cjs').enableChinese(app, session);
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
@@ -24,12 +25,9 @@ const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
 let discovery;
 
-function usesWeakStorage() {
-  return process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text';
-}
 if (process.platform === 'linux') {
   app.on('ready', () => {
-    if (usesWeakStorage()) safeStorage.setUsePlainTextEncryption(true);
+    if (safeStorage.getSelectedStorageBackend() === 'basic_text') safeStorage.setUsePlainTextEncryption(true);
   });
 }
 
@@ -77,7 +75,8 @@ register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
 register('google-remove', email => google.remove(googleEmail(email)));
-register('uses-weak-storage', usesWeakStorage);
+register('storage-warning', () => process.platform === 'linux'
+  ? storageWarning(safeStorage.getSelectedStorageBackend(), app.getPath('userData')) : undefined);
 register('list', connections.listConnections);
 register('discover', async input => {
   discovery?.abort();
