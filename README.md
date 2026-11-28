@@ -36,7 +36,7 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 
 换账号时不要使用主窗口自带的退出登录：它会让 Google 作废该账号的凭据，之后无法再切回。
 
-当前账号的凭据仍由语言服务管理；Lab 切换账号时只改写自己的登录条目。macOS 使用钥匙串，Windows 使用凭据管理器。Linux 多账号切换需要已配置默认密钥集合的 Secret Service，以及 `secret-tool` 和 `gdbus`（例如 Debian/Ubuntu 的 `libsecret-tools`、`libglib2.0-bin`）。没有 Secret Service 时，语言服务会使用 Lab 独立的本地文件存储，仍可登录单个账号，不支持多账号切换。其他账号的副本由 Lab 的 `safeStorage` 保存。macOS 已用真实账号验收；Windows 本地工作区与 Linux 桌面的账号切换尚未验收。WSL 工作区的登录保存在发行版内，不支持切换。
+当前账号的凭据仍由语言服务管理；Lab 切换账号时只改写自己的登录条目。macOS 使用钥匙串，Windows 使用凭据管理器。Linux 多账号切换需要提供 `login` 密钥集合的 Secret Service，以及系统 Python 3 的 libsecret 绑定（例如 Debian/Ubuntu 的 `python3-gi`、`gir1.2-secret-1`）。没有 Secret Service 时，语言服务会使用 Lab 独立的本地文件存储，仍可登录单个账号，不支持多账号切换。其他账号的副本由 Lab 的 `safeStorage` 保存。macOS 已用真实账号验收；Windows 本地工作区与 Linux 桌面的账号切换尚未验收。WSL 工作区的登录保存在发行版内，不支持切换。
 
 ### ChatGPT 账号
 
