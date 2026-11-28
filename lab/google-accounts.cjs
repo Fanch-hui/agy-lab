@@ -78,7 +78,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
     try {
       return await serialize(async () => {
         if (slot.isAvailable && !await slot.isAvailable()) {
-          throw new Error('系统密钥环（Secret Service）不可用，暂不支持切换 Google 账号。');
+          throw new Error('系统密钥环（Secret Service）或 Python 的 libsecret 绑定不可用，暂不支持切换 Google 账号。');
         }
         return action();
       });

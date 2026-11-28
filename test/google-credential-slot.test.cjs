@@ -90,10 +90,11 @@ test('Linux slot preserves native JSON, writing it to Secret Service only via st
   await slot.write(value);
   await slot.remove();
   assert.equal(calls[3][0], '/usr/bin/python3');
-  assert.deepEqual(calls[3][1].slice(2), ['write', service, account]);
+  assert.deepEqual(calls[3][1].slice(3), ['write', service, account]);
   assert.equal(calls[3][2], value);
-  assert.deepEqual(calls[5][1].slice(2), ['remove', service, account]);
+  assert.deepEqual(calls[5][1].slice(3), ['remove', service, account]);
   assert.equal(calls[5][2], undefined);
+  for (const [, argv] of calls) assert.deepEqual(argv.slice(0, 2), ['-I', '-c']);
   for (const [, argv] of calls) assert.equal(argv.includes(value), false);
 });
 

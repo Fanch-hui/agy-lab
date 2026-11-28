@@ -19,7 +19,7 @@ function runCommand(command, args, input) {
 function createLinuxCredentialSlot({ service, account, run = runCommand }) {
   function command(action, input) {
     helper ??= readFileSync(path.join(__dirname, 'google-credential-slot-linux.py'), 'utf8');
-    return run('/usr/bin/python3', ['-c', helper, action, service, account], input);
+    return run('/usr/bin/python3', ['-I', '-c', helper, action, service, account], input);
   }
   async function isAvailable() {
     try {
