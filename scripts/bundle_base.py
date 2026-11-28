@@ -6,11 +6,14 @@ import plistlib
 import re
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CHECKSUMS = PROJECT_ROOT / "build" / "source" / "electron-44.9.1-SHASUMS256.txt"
+ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571"
+ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
 DISPLAY_NAME = "Antigravity Lab"
 BUNDLE_ID = "com.local.agy-lab"
@@ -39,6 +42,36 @@ def sha256_file(path):
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             digest.update(block)
     return digest.hexdigest()
+
+
+def tree_sha256(root):
+    digest = hashlib.sha256()
+    files = sorted(
+        (path for path in root.rglob("*") if path.is_file()),
+        key=lambda path: [part.lower() for part in path.relative_to(root).parts],
+    )
+    for path in files:
+        digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(bytes.fromhex(sha256_file(path)))
+    return digest.hexdigest()
+
+
+def extract_zip_safely(archive, destination, *, preserve_unix_modes=False):
+    destination = destination.resolve()
+    with zipfile.ZipFile(archive) as zip_file:
+        for member in zip_file.infolist():
+            target = (destination / member.filename).resolve()
+            if not target.is_relative_to(destination):
+                raise RuntimeError(f"Electron archive contains an unsafe path: {member.filename!r}")
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zip_file.open(member) as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output)
+            if preserve_unix_modes and member.create_system == 3:
+                target.chmod((member.external_attr >> 16) & 0o777)
 
 
 def verified_electron_archive(archive, checksums):
