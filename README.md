@@ -98,7 +98,7 @@ WSL 里的语言服务还需要能访问 Windows 上的 Lab 模型代理：在 `
 
 ### Linux x64
 
-仅支持官方 Linux x64 Antigravity **2.36.0**，无需安装或启动原版。下载 [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz) 和官方 `electron-v44.9.1-linux-x64.zip` 及校验清单到 `build/source/`，按前文重命名清单。解压后从仓库根目录运行：
+**实验性**：可以构建并在未登录状态下启动，登录后的功能尚未在真实 Linux 桌面上验收（详见本节末尾）。仅支持官方 Linux x64 Antigravity **2.36.0**，不支持 ARM64，无需安装或启动原版。下载 [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz) 和官方 `electron-v44.9.1-linux-x64.zip` 及校验清单到 `build/source/`，按前文重命名清单。解压后从仓库根目录运行：
 
 ```sh
 tar -xzf build/source/Antigravity.tar.gz -C build/source
@@ -108,9 +108,17 @@ python3 scripts/build_app.py --source build/source/Antigravity-x64
 
 输出是免安装目录 `dist/Antigravity Lab/`，可加 `--zh /path/to/antigravity-zh` 构建中文界面。构建核验原版 ASAR、解包资源树、语言服务和 Electron ZIP；不沿用原版宿主或更新配置。不生成 deb、rpm 或 AppImage。
 
+Linux 构建同样只用到 Python 和 `asar`，也可以在 macOS 上构建后把整个目录拷到 Linux 上运行（压缩包中的可执行权限会保留）。在 macOS 上要直接运行 Linux 的构建脚本，并用 `--output` 避开 macOS 成品的默认路径：
+
+```sh
+python3 scripts/platform_linux.py --source build/source/Antigravity-x64 --output "dist/linux/Antigravity Lab"
+```
+
 **Ubuntu 24.04 等系统上的 Chromium 沙箱**：如果启动时报 `No usable sandbox` 或创建用户命名空间时出现 `Operation not permitted`，请检查内核日志中的 AppArmor 拒绝记录及 `sysctl kernel.apparmor_restrict_unprivileged_userns`。AppArmor 可能阻止新路径下的 Electron 创建沙箱所需的用户命名空间；构建保留官方 ZIP 中 `chrome-sandbox` 的普通执行权限，但不会提升权限或设置 root SUID。不要用 `--no-sandbox` 或全局关闭限制来绕过。管理员可参考 [Chromium 的说明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)，仅为可信且普通用户不可修改的 Lab 可执行文件绝对路径添加带 `userns,` 的 AppArmor 配置。也可以由管理员在整套成品均由 root 管理、普通用户不可修改的安装目录中，确认 `chrome-sandbox` 来自已核验的 Electron ZIP 后，将它设为 `root:root`、模式 `4755`；不要在可写的便携目录中设置 SUID。
 
-首次启动会在 `~/.local/share/applications/com.local.agy-lab.desktop`（如设置 `XDG_DATA_HOME` 则使用其 `applications/`）写入 Lab 启动器，并通过 `xdg-mime` 注册 `agy-lab://`。浏览器将回调 URL 作为命令行参数交给 Lab，已运行的副本通过 Electron 的单实例事件处理；原版启动器和 `antigravity://` 不变。移动成品目录后，直接运行一次新路径下的可执行文件以更新启动器。
+首次启动会在 `~/.local/share/applications/com.local.agy-lab.desktop`（如设置 `XDG_DATA_HOME` 则使用其 `applications/`）写入 Lab 启动器，并通过 `xdg-mime` 注册 `agy-lab://`。浏览器将回调 URL 作为命令行参数交给 Lab，已运行的副本通过 Electron 的单实例事件处理；原版启动器和 `antigravity://` 不变。移动成品目录后，直接运行一次新路径下的可执行文件以更新启动器。启动器目前不带图标，在应用列表中显示为通用图标。
+
+卸载时删除成品目录和上述 `com.local.agy-lab.desktop`（Lab 不会自行移除它）；如需同时清除数据，再删除下面的数据目录。
 
 Lab 与语言服务的数据默认位于 `~/.config/AGY Lab/`（配置了 `XDG_CONFIG_HOME` 时使用其下的 `AGY Lab/`）。与其他平台一样，只有全局规则与 Skills 可通过链接共享；会话和配置文件独立。
 
