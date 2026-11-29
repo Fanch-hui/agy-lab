@@ -298,7 +298,10 @@ $('form').onsubmit = event => {
     selectedModels.clear();
     renderModels();
     await renderConnections();
-    $('status').textContent = `已添加 ${saved.length} 个模型。重启 Antigravity Lab 后，可在模型菜单和 Orchestrator Settings 中选择。`;
+    const host = new URL(saved[0].baseUrl);
+    const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
+    $('status').textContent = `已添加 ${saved.length} 个模型。重启 Antigravity Lab 后，可在模型菜单和 Orchestrator Settings 中选择。` +
+      (cleartext ? '该地址使用未加密的 HTTP，API Key 和对话会在内网中明文传输。' : '');
   });
 };
 Promise.all([renderConnections(), api.siwcAccounts().then(renderAccounts)]).catch(reportError);

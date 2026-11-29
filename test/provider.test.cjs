@@ -166,8 +166,26 @@ test('does not follow redirects and rejects unencrypted remote endpoints', async
   await assert.rejects(generate({ connection: { baseUrl, model: 'test', apiKey: 'test-key' }, request, onChunk() {} }));
   await assert.rejects(
     generate({ connection: { baseUrl: 'http://example.com/v1', model: 'test' }, request, onChunk() {} }),
-    /HTTPS or loopback HTTP/,
+    /仅限本机和内网地址/,
   );
+});
+
+test('accepts unencrypted endpoints only on this machine or a private network', () => {
+  const { normalizeBaseUrl } = require('../lab/provider.cjs');
+  const accepted = [
+    'http://localhost:1234/v1', 'http://127.0.0.1/v1', 'http://[::1]:8080/v1',
+    'http://10.1.2.3:8000/v1', 'http://172.16.0.9/v1', 'http://172.31.255.1/v1', 'http://192.168.1.20:11434/v1',
+    'http://169.254.10.1/v1', 'http://[fd12:3456::1]/v1', 'http://[fe80::1]/v1',
+    'http://gpu-box:8000/v1', 'http://llm.local/v1', 'http://llm.corp.internal/v1', 'http://nas.home.arpa/v1',
+  ];
+  for (const url of accepted) assert.equal(normalizeBaseUrl(url + '/'), url);
+  const rejected = [
+    'http://example.com/v1', 'http://8.8.8.8/v1', 'http://172.32.0.1/v1', 'http://192.169.1.1/v1',
+    'http://11.0.0.1/v1', 'http://[2001:db8::1]/v1', 'http://10.0.0.1.example.com/v1',
+    'http://local.example.com/v1', 'http://0x08080808/v1', 'ftp://192.168.1.2/v1',
+  ];
+  for (const url of rejected) assert.throws(() => normalizeBaseUrl(url), /仅限本机和内网地址/, url);
+  assert.equal(normalizeBaseUrl('https://example.com/v1'), 'https://example.com/v1');
 });
 
 test('sends a prompt cache key only to OpenAI chat completions', async () => {

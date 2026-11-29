@@ -1,10 +1,22 @@
 'use strict';
 
+// Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
+// machine, private and link-local addresses, and names that only a local resolver answers.
+// URL parsing has already rewritten every IPv4 spelling as dotted decimal.
+function isPrivateHost(hostname) {
+  if (hostname.startsWith('[')) return /^\[(::1\]|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(hostname);
+  const address = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(hostname);
+  if (!address) return !hostname.includes('.') || /\.(local|internal|home\.arpa)$/.test(hostname);
+  const first = Number(address[1]);
+  const second = Number(address[2]);
+  return first === 127 || first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+    (first === 192 && second === 168) || (first === 169 && second === 254);
+}
+
 function normalizeBaseUrl(baseUrl) {
   const url = new URL(baseUrl);
-  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) {
-    throw new Error('The model endpoint must use HTTPS or loopback HTTP');
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isPrivateHost(url.hostname))) {
+    throw new Error('接口地址需使用 HTTPS；未加密的 HTTP 仅限本机和内网地址。');
   }
   if (url.username || url.password || url.search || url.hash) {
     throw new Error('The model endpoint must not contain credentials, a query, or a fragment');
