@@ -113,7 +113,9 @@ def make_launcher(staged, version, arch):
     )
 
 
-def build(source, archive, checksums, output, zh_project=None, linux_server=None):
+def build(source, archive, checksums, output, zh_project=None, linux_server=None, ssh=True):
+    if linux_server is not None and not ssh:
+        raise RuntimeError("--linux-server is only used for SSH hosts on macOS; drop it or --no-ssh")
     source = source.resolve(strict=True)
     if linux_server is not None:
         linux_server = linux_server.resolve(strict=True)
@@ -165,7 +167,7 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         shutil.copy2(original_resources / "Assets.car", resources / "Assets.car")
         app_root = scratch / "app"
         run(*asar, "extract", original_resources / "app.asar", app_root)
-        install_lab(app_root, PROJECT_ROOT / "lab")
+        install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh)
         if linux_server is not None:
             bundle_linux_server(linux_server, version, resources, app_root)
         make_launcher(staged, version, arch)
@@ -203,10 +205,11 @@ def main():
         "--linux-server", type=Path,
         help="official Linux x64 language server of the same version; enables SSH hosts",
     )
+    parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
     arguments = parser.parse_args()
     build(
         arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output,
-        arguments.zh, arguments.linux_server,
+        arguments.zh, arguments.linux_server, arguments.ssh,
     )
 
 

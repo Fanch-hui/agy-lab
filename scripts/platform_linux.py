@@ -51,7 +51,7 @@ def identify_verified_source(source):
     return version
 
 
-def build(source, archive, checksums, output, zh_project=None):
+def build(source, archive, checksums, output, zh_project=None, ssh=True):
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
@@ -91,7 +91,7 @@ def build(source, archive, checksums, output, zh_project=None):
         package = json.loads(package_file.read_text(encoding="utf-8"))
         if package.get("version") != version:
             raise RuntimeError(f"app.asar package version {package.get('version')!r} does not match verified source {version!r}")
-        install_lab(app_root, PROJECT_ROOT / "lab", linux_desktop=True)
+        install_lab(app_root, PROJECT_ROOT / "lab", linux_desktop=True, ssh=ssh)
         package["productName"] = "AGY Lab"
         package_file.write_text(json.dumps(package, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
@@ -113,8 +113,9 @@ def main():
     parser.add_argument("--electron-checksums", type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
+    parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
     arguments = parser.parse_args()
-    build(arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output, arguments.zh)
+    build(arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output, arguments.zh, arguments.ssh)
 
 
 if __name__ == "__main__":

@@ -338,7 +338,7 @@ def patch_updater(app_root):
     update_file(path, transform)
 
 
-def install_lab(app_root, lab_dir, *, linux_desktop=False):
+def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True):
     from bundle_ssh import patch_ssh  # bundle_ssh builds on this module's helpers
 
     if not (lab_dir / "main.cjs").is_file():
@@ -348,7 +348,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False):
     patch_paths(app_root)
     patch_language_server(app_root)
     patch_wsl(app_root)
-    patch_ssh(app_root)
+    patch_ssh(app_root, enabled=ssh)
     patch_menu(app_root)
     patch_updater(app_root)
 

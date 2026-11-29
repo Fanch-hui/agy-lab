@@ -140,22 +140,39 @@ Verified in a Linux x64 Xvfb session with an isolated user directory for main wi
 
 ### SSH Remote Hosts (Experimental)
 
-**Not yet verified against a real host.** Only 2.36.0 and Linux x64 hosts are supported; arm64 hosts are not.
+**Not yet verified against a real host or a real account.** Lab rewrites the original app's built-in SSH remote support: the host runs Lab's patched language server in Lab's own directories, fully isolated from the original app.
 
-Build with the same official Linux x64 language server used for WSL ([2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
+#### Building
+
+macOS and Windows builds need the official Linux x64 language server (shared with WSL; [2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
 ```
 
-Lab always uploads this patched language server from your computer to the host (the host needs `gzip`) and never downloads the original. On the host it installs into `~/.agy-lab-hub-server`, keeps its data in `~/.agy-lab/gemini`, and stores sign-in credentials only in Lab's own location; the original app's `~/.antigravity-hub-server`, `~/.gemini`, and the account signed in there are left untouched. Global rules and Skills are symlinked to the original app's `~/.gemini` copy on the host. The development variables `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` have no effect in Lab.
+If you don't need SSH, add `--no-ssh` (all three platforms): every SSH connection (new, `--ssh-host` on the command line, restored windows, automatic reconnects) is refused at the first step with an explanation; no forward is opened and no token is created. The SSH entry in the UI comes from the language server's built-in UI and still shows. On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. macOS and Windows builds without `--linux-server` (and without `--no-ssh`) fail when connecting, at the step that uploads the language server.
 
-**Third-party models**: when Lab has third-party connections configured, each SSH connection adds a reverse forward (`ssh -R`; the host must allow TCP forwarding) through which the remote language server uses this computer's model proxy. The trade-off is that all of the host's model requests (Google's included) pass through this computer: after you disconnect, agents still running on the host cannot call any model. Without third-party connections the host talks to Google directly, as in the original app.
+#### Host Requirements
 
-- Other users on the host can also reach the forwarded port, so each host has its own random token. The token lives only in the remote language server's `HTTP_PROXY` environment variable, never in command-line arguments; locally it is stored encrypted in `ssh-forwards.json` in Lab's data directory.
-- Before starting a language server, the host runs a one-time check with `curl` or `wget` to confirm the port really leads to this computer; if it does not (for example, a session from before sleep still holds the port), that server uses Google models only. If another user's process holds the port, Lab gives the host a new port and token and asks you to restart the remote server.
-- Only newly started remote servers use the forward: a server that was started before you added third-party connections needs Stop Server in the remote window, then reconnect.
-- Commands the agents run on the host inherit `HTTP_PROXY`: curl, wget and apt ignore the uppercase variable and are unaffected; Go and Python tools fetching external plain `http://` URLs are refused (`https://` and local addresses are unaffected), so run such commands without `HTTP_PROXY`.
+- Linux x64 with a POSIX `sh` and `gzip`; arm64 and Windows hosts are not supported.
+- Antigravity 2.36.0 only.
+- For third-party models, the host's sshd must allow TCP forwarding (`AllowTcpForwarding`), and the host needs `curl` or `wget`.
+
+#### Known Limitations
+
+- **The first connection uploads about 225 MB**: Lab always uploads its own language server from your computer and never downloads the original on the host; the same patch version is not uploaded again.
+- **Third-party models depend on this computer**: once third-party connections are configured, all of the host's model requests (Google's included) go through the forward to this computer. After you disconnect, agents still running on the host cannot call any model; in the original app they keep working. Without third-party connections the host talks to Google directly, as in the original app.
+- **No per-host opt-out**: as long as Lab has third-party connections, every SSH host uses the forward.
+- **A remote server that is already running keeps its route**: a server started before you added third-party connections still talks to Google directly; use Stop Server in the remote window, then reconnect.
+- **When the port is taken**: if a session from before sleep still holds the port, the server started this time uses Google models only; restart the remote server once the old session is gone. If another user's process holds it, Lab gives the host a new port and token and tells you; a remote server still running cannot call any model until it restarts.
+- **Effect on commands the agents run on the host**: they inherit the uppercase `HTTP_PROXY`. curl, wget and apt ignore the uppercase variable and are unaffected; Go and Python tools fetching external plain `http://` URLs are refused (`https://` and local addresses are unaffected), so run such commands without `HTTP_PROXY`. These commands can also read the token; they already run as you.
+- **Other**: the development variables `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` have no effect in Lab. Remote windows may not show the Chinese UI. The usage plugin cannot read data on the host.
+
+#### How It Works
+
+- **Directories**: on the host, Lab installs into `~/.agy-lab-hub-server`, keeps its data in `~/.agy-lab/gemini`, and stores sign-in credentials only in Lab's own location; the original app's `~/.antigravity-hub-server`, `~/.gemini`, and the account signed in there are left untouched. Global rules and Skills are symlinked to the original app's `~/.gemini` copy on the host.
+- **Token**: other users on the host can also reach the forwarded port, so each host has its own random token. The token lives only in the remote language server's `HTTP_PROXY` environment variable (readable only by you and root), never in command-line arguments; locally it is stored encrypted in `ssh-forwards.json` in Lab's data directory. This computer only accepts Cloud Code requests that carry a valid token.
+- **Check**: each time the host starts a language server, it first runs a one-time check with `curl` or `wget` to confirm the port really leads to this computer; only then does the new server use the forward.
 
 ### Optional: Chinese UI
 

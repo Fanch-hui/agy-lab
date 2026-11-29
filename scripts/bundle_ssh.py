@@ -213,8 +213,30 @@ def patch_bootstrap(remote):
     update_file(remote / "bootstrapScript.js", transform)
 
 
-def patch_ssh(app_root):
+SSH_DISABLED_GUARD = (
+    "        throw new types_1.RemoteError('UNKNOWN', "
+    "'此 Lab 构建未启用 SSH 远程主机（构建时使用了 --no-ssh）。', { explainsItself: true });\n"
+)
+
+
+def patch_disabled(remote):
+    """Refuses every SSH connection (new, command-line, restored or reconnecting) up front."""
+
+    def transform(source):
+        for signature, description in (
+            ("    async connectAndOpenWindow(input, { onStatus, configFile, promptParent } = {}) {\n",
+             "SSH window connection"),
+            ("    async connectOnce(entry, attachOnly, promptParents, displace) {\n", "SSH connection"),
+        ):
+            source = replace_once(source, signature, signature + SSH_DISABLED_GUARD, description)
+        return source
+
+    update_file(remote / "remoteManager.js", transform)
+
+
+def patch_ssh(app_root, *, enabled=True):
     remote = app_root / "dist" / "remote"
+    # Applied either way: a disabled build still never runs the original server.
     patch_remote_types(remote)
     patch_server_artifacts(remote)
     patch_upload(remote)
@@ -222,3 +244,5 @@ def patch_ssh(app_root):
     patch_remote_manager(remote)
     patch_connection(remote)
     patch_bootstrap(remote)
+    if not enabled:
+        patch_disabled(remote)
