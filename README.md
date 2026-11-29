@@ -103,10 +103,10 @@ Windows 构建只用到 Python 和 `asar`，也可以在 macOS 上对一份原�
 WSL 工作区需要在构建时加入同版本官方 Linux x64 语言服务；2.36.0 文件发布于 <https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64>，构建会按登记的 SHA-256 核验并补丁后随 Lab 携带：
 
 ```powershell
-python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --wsl-server C:\path\to\language_server-linux-x64
+python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
 ```
 
-WSL 里的语言服务还需要能访问 Windows 上的 Lab 模型代理：在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下加入 `networkingMode=mirrored`（Windows 11 22H2+），执行 `wsl --shutdown` 后重新打开 Lab。Lab 启动 WSL 会话时会从发行版内探测代理（需要发行版里有 `bash`）；探测不通时 WSL 会话仍可使用，但只走 Google 官方模型，Lab 会提示第三方模型不可用。未带 `--wsl-server` 的构建不能连接 WSL。Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；与 Windows 一样，全局规则和 Skills 会链接到发行版内原版应用的 `~/.gemini` 副本。SSH 远程工作区仍不支持。
+WSL 里的语言服务还需要能访问 Windows 上的 Lab 模型代理：在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下加入 `networkingMode=mirrored`（Windows 11 22H2+），执行 `wsl --shutdown` 后重新打开 Lab。Lab 启动 WSL 会话时会从发行版内探测代理（需要发行版里有 `bash`）；探测不通时 WSL 会话仍可使用，但只走 Google 官方模型，Lab 会提示第三方模型不可用。未带 `--linux-server`（旧名 `--wsl-server` 仍可用）的构建不能连接 WSL。Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；与 Windows 一样，全局规则和 Skills 会链接到发行版内原版应用的 `~/.gemini` 副本。
 
 ### Linux x64
 
@@ -135,6 +135,18 @@ python3 scripts/platform_linux.py --source build/source/Antigravity-x64 --output
 Lab 与语言服务的数据默认位于 `~/.config/AGY Lab/`（配置了 `XDG_CONFIG_HOME` 时使用其下的 `AGY Lab/`）。与其他平台一样，只有全局规则与 Skills 可通过链接共享；会话和配置文件独立。
 
 已在 Linux x64 的 Xvfb 会话中使用隔离的用户目录验证主窗口启动、语言服务启动、Lab 数据目录隔离、`agy-lab://` 注册，以及从桌面快捷项打开连接窗口。不使用系统密钥环时，连接窗口显示弱保护提示。真实账号登录与回跳、第三方模型交接及 Google 多账号切换均为**未验收**。
+
+### SSH 远程主机（实验性）
+
+**尚未用真实主机验收。** 只支持 2.36.0 和 Linux x64 主机，不支持 arm64 主机。远端只用 Google 官方模型，第三方模型暂不可用（远端连不到本机的模型代理）。
+
+构建时加入与 WSL 相同的官方 Linux x64 语言服务（[2.36.0 下载](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会核验哈希并打补丁后随 Lab 携带。Linux 桌面版直接使用自带的语言服务，不需要这个参数：
+
+```sh
+python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
+```
+
+Lab 总是从本机把这份打过补丁的语言服务上传到主机（主机需要 `gzip`），从不下载原版。远端安装在 `~/.agy-lab-hub-server`，数据在 `~/.agy-lab/gemini`，登录凭据也只存在 Lab 自己的位置；原版的 `~/.antigravity-hub-server`、`~/.gemini` 和其中登录的账号都不受影响。全局规则和 Skills 会链接到主机上原版的 `~/.gemini` 副本。开发用环境变量 `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` 在 Lab 中无效。
 
 ### 可选：中文界面
 

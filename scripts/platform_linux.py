@@ -12,7 +12,9 @@ from bundle_base import (
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, extract_zip_safely,
     find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive,
 )
-from bundle_linux_server import LINUX_SERVER_NAME, LINUX_X64_SERVER_SHA256, patch_linux_server
+from bundle_linux_server import (
+    LINUX_SERVER_NAME, LINUX_X64_SERVER_SHA256, patch_linux_server, write_linux_server_metadata,
+)
 from renderer_patch import patch_renderer
 
 
@@ -95,6 +97,8 @@ def build(source, archive, checksums, output, zh_project=None):
 
         patch_linux_server(server, version)
         renderer_source = patch_renderer(server)
+        # SSH hosts get the desktop's own patched server.
+        write_linux_server_metadata(server, app_root)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")

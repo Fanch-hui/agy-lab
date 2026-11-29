@@ -105,10 +105,10 @@ Currently supports 2.36.0 only. Builds with WSL support have been confirmed on W
 WSL workspaces require bundling the matching version of the official Linux x64 language server at build time. The 2.36.0 file is published at <https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64>; the build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
 
 ```powershell
-python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --wsl-server C:\path\to\language_server-linux-x64
+python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
 ```
 
-The language server inside WSL also needs to reach Lab's model proxy on Windows: add `networkingMode=mirrored` under `[wsl2]` in `%UserProfile%\.wslconfig` (Windows 11 22H2+), run `wsl --shutdown`, and reopen Lab. When starting a WSL session, Lab probes the proxy from inside the distro (requires `bash` in the distro); if the probe fails, the WSL session still works using official Google models only, and Lab notifies you that third-party models are unavailable. Builds without `--wsl-server` cannot connect to WSL. Inside the distro, Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories; as on Windows, global rules and Skills are symlinked to the original app's `~/.gemini` copy inside the distro. SSH remote workspaces remain unsupported.
+The language server inside WSL also needs to reach Lab's model proxy on Windows: add `networkingMode=mirrored` under `[wsl2]` in `%UserProfile%\.wslconfig` (Windows 11 22H2+), run `wsl --shutdown`, and reopen Lab. When starting a WSL session, Lab probes the proxy from inside the distro (requires `bash` in the distro); if the probe fails, the WSL session still works using official Google models only, and Lab notifies you that third-party models are unavailable. Builds without `--linux-server` (the old name `--wsl-server` still works) cannot connect to WSL. Inside the distro, Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories; as on Windows, global rules and Skills are symlinked to the original app's `~/.gemini` copy inside the distro.
 
 ### Linux x64
 
@@ -137,6 +137,18 @@ To uninstall, delete the output directory and `com.local.agy-lab.desktop` mentio
 Lab and language server data reside by default in `~/.config/AGY Lab/` (or `AGY Lab/` under `$XDG_CONFIG_HOME` if set). As on other platforms, only global rules and Skills are shared via symlinks; sessions and config files are separate.
 
 Verified in a Linux x64 Xvfb session with an isolated user directory for main window launch, language server startup, Lab data directory isolation, `agy-lab://` registration, and opening the Connections window via the desktop action. Without a system keyring, the Connections window displays the weak-protection warning. Real-account sign-in and callback, third-party model handoff, and Google multi-account switching are all **unverified**.
+
+### SSH Remote Hosts (Experimental)
+
+**Not yet verified against a real host.** Only 2.36.0 and Linux x64 hosts are supported; arm64 hosts are not. Remote sessions use official Google models only; third-party models are not available yet (the host cannot reach the model proxy on this computer).
+
+Build with the same official Linux x64 language server used for WSL ([2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
+
+```sh
+python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
+```
+
+Lab always uploads this patched language server from your computer to the host (the host needs `gzip`) and never downloads the original. On the host it installs into `~/.agy-lab-hub-server`, keeps its data in `~/.agy-lab/gemini`, and stores sign-in credentials only in Lab's own location; the original app's `~/.antigravity-hub-server`, `~/.gemini`, and the account signed in there are left untouched. Global rules and Skills are symlinked to the original app's `~/.gemini` copy on the host. The development variables `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` have no effect in Lab.
 
 ### Optional: Chinese UI
 

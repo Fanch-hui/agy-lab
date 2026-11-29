@@ -78,7 +78,7 @@ test('proxyReachable is false when exec fails before the probe', async () => {
 test('installDir explains when the build has no WSL server', () => {
   assert.throws(
     () => installDir('2.36.0'),
-    new Error('此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --wsl-server。'),
+    new Error('此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。'),
   );
 });
 
