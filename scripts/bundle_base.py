@@ -155,9 +155,14 @@ try {
     require("./lab/main.cjs");
 } catch (error) {
     console.error('[agy-lab] startup failed:', error);
-    electron_1.dialog.showErrorBox('AGY Lab 无法启动', error.message);
-    electron_1.app.exit(1);
-    process.exit(1);
+    electron_1.app.once('ready', () => {
+        try {
+            electron_1.dialog.showErrorBox('AGY Lab 无法启动', error.message);
+        } finally {
+            electron_1.app.exit(1);
+        }
+    });
+    return;
 }''',
             "Lab initialization after single-instance lock",
         )

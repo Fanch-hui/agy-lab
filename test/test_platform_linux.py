@@ -87,14 +87,17 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
                     script = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(process.argv[1], 'utf8').split('// RUN_REST')[0];
+const source = fs.readFileSync(process.argv[1], 'utf8').split('// RUN_REST')[0] +
+  "\nevents.push('start-language-server');";
 function run(hasLock, fail) {
   const events = [];
   const exit = Symbol('exit');
+  let ready;
   const app = {
     getPath() { return '/tmp'; }, setName() {}, setPath() {},
     requestSingleInstanceLock() { events.push('lock'); return hasLock; },
     quit() { events.push('quit'); }, exit(code) { events.push('app.exit:' + code); },
+    once(event, callback) { events.push('once:' + event); ready = callback; },
   };
   const electron = { app, dialog: { showErrorBox(title, message) { events.push('dialog:' + message); } } };
   const fakeRequire = name => {
@@ -109,12 +112,14 @@ function run(hasLock, fail) {
     throw new Error('unexpected import: ' + name);
   };
   try {
-    vm.runInNewContext(source, {
+    vm.runInNewContext('(function() {\n' + source + '\n})()', {
       require: fakeRequire,
-      process: { platform: 'darwin', exit(code) { events.push('exit:' + code); throw exit; } },
+      process: { platform: 'linux', exit(code) { events.push('exit:' + code); throw exit; } },
       console: { error() { events.push('error'); } },
+      events,
     });
   } catch (error) { if (error !== exit) throw error; }
+  if (ready) { events.push('ready'); ready(); }
   return events;
 }
 process.stdout.write(JSON.stringify([run(false, false), run(true, false), run(true, true)]));
@@ -122,8 +127,8 @@ process.stdout.write(JSON.stringify([run(false, false), run(true, false), run(tr
                     result = subprocess.run(["node", "-e", script, str(main)], check=True, capture_output=True, text=True)
                     self.assertEqual(json.loads(result.stdout), [
                         ["lock", "quit", "exit:0"],
-                        ["lock", "init"],
-                        ["lock", "init", "error", "dialog:fixture failure", "app.exit:1", "exit:1"],
+                        ["lock", "init", "start-language-server"],
+                        ["lock", "init", "error", "once:ready", "ready", "dialog:fixture failure", "app.exit:1"],
                     ])
 
 
