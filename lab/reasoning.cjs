@@ -8,7 +8,7 @@ const MAXIMUM = [...EXTENDED, 'max'];
 // Only real levels are listed, not the aliases a vendor maps onto them. Claude's OpenAI
 // endpoint ignores the parameter, and models older than these take no levels.
 const VENDOR_EFFORTS = [
-  [/^glm-5\.3/, ['low', 'high', 'max']],
+  [/^glm-5\.[34]/, ['low', 'high', 'max']],
   [/^glm-5\.2/, ['none', 'high', 'max']],
   [/^deepseek-(flash|v4)/, ['none', 'low', 'high', 'max']],
   [/^kimi-k3/, ['low', 'high', 'max']],

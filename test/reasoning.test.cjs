@@ -9,6 +9,7 @@ const efforts = model => effortsFor({ model });
 test('recognises the reasoning levels of each vendor by model name', () => {
   assert.deepEqual(efforts('gpt-5.4'), ['none', 'low', 'medium', 'high', 'xhigh']);
   assert.deepEqual(efforts('glm-5.3'), ['low', 'high', 'max']);
+  assert.deepEqual(efforts('zai/GLM-5.4'), ['low', 'high', 'max']);
   assert.deepEqual(efforts('zai/GLM-5.3-Flash'), ['low', 'high', 'max']);
   assert.deepEqual(efforts('glm-5.2'), ['none', 'high', 'max']);
   assert.deepEqual(efforts('deepseek-v4-pro'), ['none', 'low', 'high', 'max']);
