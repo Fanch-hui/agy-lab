@@ -4,11 +4,14 @@ The host runs Lab's patched Linux server, always uploaded from this computer
 (never the original release from the public bucket), installed under its own
 root with its data in ~/.agy-lab/gemini. The original app's SSH install and
 ~/.gemini (and the account signed in there) on the same host stay untouched.
+With third-party connections, the host's server reaches this computer's model
+proxy through an authenticated ssh -R forward (lab/ssh-proxy.cjs).
 """
 
 from bundle_base import replace_once, update_file
 
 SSH = "require('../lab/ssh.cjs')"
+SSH_PROXY = "require('../lab/ssh-proxy.cjs')"
 
 
 def patch_remote_types(remote):
@@ -42,6 +45,74 @@ def patch_server_artifacts(remote):
         )
 
     update_file(remote / "serverArtifacts.js", transform)
+
+
+def patch_ssh_args(remote):
+    def transform(source):
+        source = replace_once(
+            source,
+            "batchMode = true, connectTimeout = true, configFile, }) {",
+            "batchMode = true, connectTimeout = true, configFile, labRemoteForward, }) {",
+            "SSH argument options",
+        )
+        return replace_once(
+            source,
+            "        '-D',\n        `127.0.0.1:${socksPort}`,\n",
+            "        '-D',\n        `127.0.0.1:${socksPort}`,\n"
+            "        ...(labRemoteForward ? ['-R', labRemoteForward] : []),\n",
+            "SSH SOCKS forward",
+        )
+
+    update_file(remote / "sshArgs.js", transform)
+
+
+def patch_remote_manager(remote):
+    def transform(source):
+        anchor = "            createTransport: (socksPort) => (0, transport_1.openTransport)(entry.hostId, socksPort),"
+        return replace_once(source, anchor, "            labHostId: entry.hostId,\n" + anchor, "SSH connection options")
+
+    update_file(remote / "remoteManager.js", transform)
+
+
+def patch_connection(remote):
+    def transform(source):
+        source = replace_once(
+            source,
+            "        this.socksPort = await getFreeLoopbackPort();\n",
+            "        this.socksPort = await getFreeLoopbackPort();\n"
+            f"        const labRemote = await {SSH_PROXY}.prepare(this.opts.labHostId);\n"
+            "        if (labRemote) {\n"
+            "            this.secrets.add(labRemote.token);\n"
+            "            // A lost remote forward must not end the connection; the\n"
+            "            // bootstrap checks it, and the SOCKS port is checked on stderr.\n"
+            "            this.exitOnForwardFailure = false;\n"
+            "        }\n",
+            "SSH connection attempt",
+        )
+        source = replace_once(
+            source,
+            "            serverPath: artifacts.remotePath,\n",
+            "            serverPath: artifacts.remotePath,\n            labProxy: labRemote,\n",
+            "SSH bootstrap parameters",
+        )
+        source = replace_once(
+            source,
+            "            exitOnForwardFailure: this.exitOnForwardFailure,\n",
+            "            exitOnForwardFailure: this.exitOnForwardFailure,\n"
+            "            labRemoteForward: labRemote?.forward,\n",
+            "SSH arguments",
+        )
+        return replace_once(
+            source,
+            "                        const text = describeStatus(ev.text, this.label);\n",
+            f"                        if ({SSH_PROXY}.statusLine(this.opts.labHostId, ev.text)) {{\n"
+            "                            break;\n"
+            "                        }\n"
+            "                        const text = describeStatus(ev.text, this.label);\n",
+            "SSH bootstrap status",
+        )
+
+    update_file(remote / "sshConnection.js", transform)
 
 
 def patch_upload(remote):
@@ -99,13 +170,29 @@ BOOTSTRAP_EDITS = (
         "SSH prune kept install",
     ),
     (
+        "  agy_run\n}\n",
+        f"${{{SSH}.bootstrapVars(p.labProxy)}}\n  agy_run\n}}\n",
+        "SSH bootstrap variables",
+    ),
+    (
+        "\nagy_paths() {\n",
+        f"\n${{{SSH}.FORWARD_FUNCTIONS}}\nagy_paths() {{\n",
+        "SSH forward check functions",
+    ),
+    (
+        "  agy_check_paths\n  # A replace decides under the lock",
+        "  agy_check_paths\n  agy_lab_forward\n  # A replace decides under the lock",
+        "SSH forward check",
+    ),
+    (
         "  agy_download || agy_upload",
         "  agy_why='AGY Lab uploads its own server'\n  agy_upload",
         "SSH server download",
     ),
     (
         "  set --${lsArgs}",
-        f'  set --${{lsArgs}} --gemini_dir "$HOME/${{{SSH}.GEMINI_DIR}}" --config_dir config',
+        f'  set --${{lsArgs}} --gemini_dir "$HOME/${{{SSH}.GEMINI_DIR}}" --config_dir config\n'
+        f"${{{SSH}.EXEC_PROXY}}",
         "SSH server arguments",
     ),
     (
@@ -131,4 +218,7 @@ def patch_ssh(app_root):
     patch_remote_types(remote)
     patch_server_artifacts(remote)
     patch_upload(remote)
+    patch_ssh_args(remote)
+    patch_remote_manager(remote)
+    patch_connection(remote)
     patch_bootstrap(remote)

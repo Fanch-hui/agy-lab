@@ -138,7 +138,7 @@ Lab 与语言服务的数据默认位于 `~/.config/AGY Lab/`（配置了 `XDG_C
 
 ### SSH 远程主机（实验性）
 
-**尚未用真实主机验收。** 只支持 2.36.0 和 Linux x64 主机，不支持 arm64 主机。远端只用 Google 官方模型，第三方模型暂不可用（远端连不到本机的模型代理）。
+**尚未用真实主机验收。** 只支持 2.36.0 和 Linux x64 主机，不支持 arm64 主机。
 
 构建时加入与 WSL 相同的官方 Linux x64 语言服务（[2.36.0 下载](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会核验哈希并打补丁后随 Lab 携带。Linux 桌面版直接使用自带的语言服务，不需要这个参数：
 
@@ -147,6 +147,13 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-serv
 ```
 
 Lab 总是从本机把这份打过补丁的语言服务上传到主机（主机需要 `gzip`），从不下载原版。远端安装在 `~/.agy-lab-hub-server`，数据在 `~/.agy-lab/gemini`，登录凭据也只存在 Lab 自己的位置；原版的 `~/.antigravity-hub-server`、`~/.gemini` 和其中登录的账号都不受影响。全局规则和 Skills 会链接到主机上原版的 `~/.gemini` 副本。开发用环境变量 `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` 在 Lab 中无效。
+
+**第三方模型**：Lab 里配置了第三方连接时，SSH 连接会多开一条反向转发（`ssh -R`，主机需允许 TCP 转发），远端语言服务经它使用本机的模型代理。代价是远端的全部模型请求（包括 Google）都要经过这台电脑：断开连接后，远端后台继续运行的代理无法调用任何模型。没有第三方连接时远端直连 Google，和原版一样。
+
+- 主机上其他用户也能连到转发端口，所以每台主机有独立的随机令牌。令牌只放在远端语言服务的 `HTTP_PROXY` 环境变量里，不出现在命令行参数中；本机加密保存在 Lab 数据目录的 `ssh-forwards.json`。
+- 远端启动语言服务前会用 `curl` 或 `wget` 做一次性检查，确认端口确实通到这台电脑；检查不通（例如端口被睡眠前的旧会话占着）时，这次启动的服务只用 Google 模型。端口被其他用户的进程占用时，Lab 会为该主机更换端口和令牌，并提示重启远端服务。
+- 只有新启动的远端服务才会接上转发：在添加第三方连接之前就已启动的服务，要在远端窗口停止服务器后重新连接。
+- 代理在远端执行的命令会继承 `HTTP_PROXY`：curl、wget、apt 不读大写变量，不受影响；Go、Python 等工具访问外部 `http://` 明文地址会被拒绝（`https://` 和本机地址不受影响），这类命令需要去掉 `HTTP_PROXY` 再运行。
 
 ### 可选：中文界面
 

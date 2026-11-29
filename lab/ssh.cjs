@@ -6,6 +6,7 @@
 
 const fs = require('node:fs');
 const { bundledLinuxServer } = require('./linux-server.cjs');
+const { CLOUD_HOST, FOREIGN_STATUS } = require('./ssh-proxy.cjs');
 const { LINK_SCRIPT } = require('./wsl.cjs');
 
 const INSTALL_ROOT = '.agy-lab-hub-server';
@@ -46,8 +47,71 @@ const SHARE_SCRIPT = `(
   ${LINK_SCRIPT}
 ) </dev/null >/dev/null 2>&1 || :`;
 
+// Shell assignments of one connection's forward (ssh-proxy.cjs prepare()) for
+// the bootstrap; empty values when there is none. The token goes to the host in
+// the script (ssh's stdin), never in an argument.
+function bootstrapVars(lab) {
+  const values = {
+    agy_lab_port: lab ? String(lab.port) : '',
+    agy_lab_tok: lab?.offer ? lab.token : '',
+    agy_lab_chk_path: lab ? lab.check.path : '',
+    agy_lab_chk: lab ? lab.check.value : '',
+  };
+  return Object.entries(values).map(([name, value]) => {
+    if (!/^[A-Za-z0-9/._-]*$/.test(value)) throw new Error(`Invalid ${name} for the SSH bootstrap`);
+    return `  ${name}='${value}'`;
+  }).join('\n');
+}
+
+// Sets agy_lab_ok=1 once the forwarded port answers this connection's one-time
+// check (so it reaches this computer's gate, not another user's listener). Else
+// a listener of another user on the port is reported: it may be after the token.
+const FORWARD_FUNCTIONS = String.raw`agy_lab_forward() {
+  agy_lab_ok=
+  [ -n "$agy_lab_port" ] || return 0
+  agy_lab_u="http://127.0.0.1:$agy_lab_port$agy_lab_chk_path"
+  agy_lab_i=0
+  while [ "$agy_lab_i" -lt 5 ]; do
+    if command -v curl >/dev/null 2>&1; then
+      agy_lab_r=$(curl -fsS --max-time 2 --noproxy '*' "$agy_lab_u" 2>/dev/null </dev/null) || agy_lab_r=
+    elif command -v wget >/dev/null 2>&1; then
+      agy_lab_r=$(wget -q -T 2 --no-proxy -O - "$agy_lab_u" 2>/dev/null </dev/null) || agy_lab_r=
+    else
+      return 0
+    fi
+    if [ "$agy_lab_r" = "$agy_lab_chk" ]; then
+      agy_lab_ok=1
+      return 0
+    fi
+    agy_lab_i=$((agy_lab_i + 1))
+    sleep 1
+  done
+  agy_lab_hex=$(printf '%04X' "$agy_lab_port")
+  agy_lab_uid=$(awk -v p=":$agy_lab_hex" '$2 ~ (p "$") && $4 == "0A" { print $8; exit }' \
+    /proc/net/tcp /proc/net/tcp6 2>/dev/null </dev/null) || agy_lab_uid=
+  if [ -n "$agy_lab_uid" ] && [ "$agy_lab_uid" != "$(id -u)" ]; then
+    agy_emit STATUS ${FOREIGN_STATUS}
+  fi
+  return 0
+}
+`;
+
+// In agy_exec_ls: a server started over a checked forward sends Cloud Code to
+// this computer's proxy. Only http:// goes through HTTP_PROXY (Go skips it for
+// localhost), and the gate passes only CLOUD_HOST. Commands the agents run
+// inherit it: uppercase only, which curl, wget and apt ignore (Go and Python
+// tools still read it).
+const EXEC_PROXY = String.raw`  if [ "$agy_lab_ok" = 1 ] && [ -n "$agy_lab_tok" ]; then
+    HTTP_PROXY="http://lab:$agy_lab_tok@127.0.0.1:$agy_lab_port"
+    export HTTP_PROXY
+    set -- "$@" --cloud_code_endpoint http://${CLOUD_HOST}
+  fi`;
+
 module.exports = {
   INSTALL_ROOT,
+  FORWARD_FUNCTIONS,
+  EXEC_PROXY,
+  bootstrapVars,
   GEMINI_DIR,
   SHARE_SCRIPT,
   artifacts,
