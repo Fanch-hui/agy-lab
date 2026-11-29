@@ -74,6 +74,23 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
 });
 
+test('reclaims retired placeholders while preserving live models and the last complete catalogue', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const retired = Array.from({ length: 450 }, (_, i) => ['retired-' + i, 1200 + i]);
+  fs.writeFileSync(file, JSON.stringify(Object.fromEntries([...retired, ['still-active', 1650]])));
+  const table = new SlotTable(file);
+  const expected = { 'new-effort': 1201, 'still-active': 1650 };
+  assert.deepEqual(table.assign(['new-effort', 'still-active'], [1200]), expected);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
+  assert.throws(() => table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), /编号已用完/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
+  assert.deepEqual(table.assign(Object.keys(expected), [1200]), expected);
+
+  const original = officialCatalogue();
+  assert.deepEqual(injectCatalogue(original, [], new SlotTable(file)).catalogue, original);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), {});
+});
+
 test('keeps signatures scoped to the call history, connection and session', context => {
   const file = path.join(temporaryDirectory(context), 'signatures.json');
   const scope = { connectionId: 'connection', sessionId: 'session' };
