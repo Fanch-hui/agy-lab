@@ -24,15 +24,12 @@ function cacheKeyFor(connection) {
 // messages; other providers get the request as AGY built it.
 function cacheFor(connection, request, effort, stability) {
   const key = cacheKeyFor(connection);
-  // The subscription endpoint routes a conversation's calls to one cache through the
-  // `session-id` header; the prompt cache key alone lands them on random servers.
-  if (connection.authType === 'siwc') {
-    const session = request.sessionId ? `agy-lab-${digest(connection.id, connection.model, request.sessionId)}` : undefined;
-    return { request, cache: { key, session } };
-  }
-  if (!stability || !isOfficialOpenAI(connection) ||
+  // Some providers route a conversation's calls to one cache only by a session header
+  // (`provider-wire.routingHeaders`); the prompt cache key alone lands them on random servers.
+  const session = request.sessionId ? `agy-lab-${digest(connection.id, connection.model, request.sessionId)}` : undefined;
+  if (connection.authType === 'siwc' || !stability || !isOfficialOpenAI(connection) ||
       !usesResponses(connection, request, effort)) {
-    return { request, cache: { key } };
+    return { request, cache: { key, session } };
   }
   const stable = stability.apply(connection.id, request);
   return {

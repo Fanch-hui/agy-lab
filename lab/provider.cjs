@@ -3,12 +3,15 @@
 const { randomUUID } = require('node:crypto');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
-const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream } = require('./provider-wire.cjs');
+const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, routingHeaders } = require('./provider-wire.cjs');
 const { generateResponses } = require('./responses.cjs');
 
 function requestFor(connection, request, reasoningEffort, cacheKey) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
-  const payload = { model: connection.model, messages: messagesFor(request), stream: true };
+  // Without `include_usage` most providers stream no token counts at all.
+  const payload = {
+    model: connection.model, messages: messagesFor(request), stream: true, stream_options: { include_usage: true },
+  };
   // Compatible providers may reject parameters they do not know, so only OpenAI gets the key.
   if (cacheKey && isOfficialOpenAI(connection)) payload.prompt_cache_key = cacheKey;
   const config = request.generationConfig || {};
@@ -65,14 +68,19 @@ function toolParts(calls) {
   });
 }
 
-// `cache` is used fully on the Responses path; Chat Completions take only its key.
+// Cache hits are reported in the standard field, except by DeepSeek.
+function cachedTokens(usage) {
+  return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
+}
+
+// `cache` is used fully on the Responses path; Chat Completions take only its key and session.
 async function generate({ connection, request, signal, onChunk, reasoningEffort, cache }) {
   if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache });
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
   const payload = requestFor(connection, request, reasoningEffort, cache?.key);
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream' };
+  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...routingHeaders(connection, cache?.session) };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
@@ -129,7 +137,7 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
           promptTokenCount: event.usage.prompt_tokens,
           candidatesTokenCount: event.usage.completion_tokens,
           totalTokenCount: event.usage.total_tokens,
-          cachedContentTokenCount: event.usage.prompt_tokens_details?.cached_tokens ?? 0,
+          cachedContentTokenCount: cachedTokens(event.usage),
         },
       });
     }

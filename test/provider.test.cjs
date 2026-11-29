@@ -196,3 +196,31 @@ test('sends a prompt cache key only to OpenAI chat completions', async () => {
   assert.equal(official.prompt_cache_key, 'k');
   assert.equal(compatible.prompt_cache_key, undefined);
 });
+
+test('asks for streamed usage and reads DeepSeek cache hits', async (context) => {
+  let payload;
+  const baseUrl = await serverFor(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    payload = JSON.parse(Buffer.concat(chunks).toString());
+    sendEvents(response, [streamEvent({ content: 'ok' }, 'stop'), {
+      choices: [], usage: { prompt_tokens: 100, completion_tokens: 2, total_tokens: 102, prompt_cache_hit_tokens: 64 },
+    }, '[DONE]']);
+  }, context);
+  const chunks = [];
+  await generate({
+    connection: { baseUrl, model: 'deepseek-v4' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: (chunk) => chunks.push(chunk),
+  });
+  assert.deepEqual(payload.stream_options, { include_usage: true });
+  assert.equal(chunks.at(-1).usageMetadata.cachedContentTokenCount, 64);
+});
+
+test('routes a conversation to one server only where the provider asks for it', () => {
+  const { routingHeaders } = require('../lab/provider-wire.cjs');
+  assert.deepEqual(routingHeaders({ baseUrl: 'https://api.x.ai/v1' }, 'agy-lab-s'), { 'x-grok-conv-id': 'agy-lab-s' });
+  assert.deepEqual(routingHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, 'agy-lab-s'), { 'session-id': 'agy-lab-s' });
+  assert.deepEqual(routingHeaders({ baseUrl: 'https://api.deepseek.com' }, 'agy-lab-s'), {});
+  assert.deepEqual(routingHeaders({ baseUrl: 'https://api.x.ai/v1' }, undefined), {});
+});

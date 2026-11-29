@@ -225,10 +225,21 @@ async function httpError(response) {
   return new Error(`Model provider returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ''}`);
 }
 
+const XAI_ORIGIN = 'https://api.x.ai';
+
+// Providers that keep their prompt cache per server route a conversation to one server by a
+// session header. `session` is a hash, never the language server's own session ID.
+function routingHeaders(connection, session) {
+  if (!session) return {};
+  if (connection.authType === 'siwc') return { 'session-id': session };
+  if (new URL(connection.baseUrl).origin === XAI_ORIGIN) return { 'x-grok-conv-id': session };
+  return {};
+}
+
 function responseChunk(parts, finishReason) {
   const candidate = { index: 0, content: { role: 'model', parts } };
   if (finishReason) candidate.finishReason = finishReason;
   return { candidates: [candidate] };
 }
 
-module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream };
+module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, routingHeaders };
