@@ -77,7 +77,7 @@ register('google-add', google.prepareAdd);
 register('google-remove', email => google.remove(googleEmail(email)));
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(safeStorage.getSelectedStorageBackend(), app.getPath('userData')) : undefined);
-register('list', connections.listConnections);
+register('list', connections.describeConnections);
 register('discover', async input => {
   discovery?.abort();
   const controller = new AbortController();
@@ -93,6 +93,7 @@ register('discover', async input => {
 register('save-discovered', connections.saveDiscoveredModels);
 register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
+register('set-efforts', connections.setReasoningEfforts);
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();

@@ -5,7 +5,8 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
-const { discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
+const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
+const { effortsFor } = require('./reasoning.cjs');
 
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
@@ -27,12 +28,13 @@ function write(rows) {
   fs.renameSync(file + '.tmp', file);
 }
 
-function publicRow({ id, model, baseUrl, reasoningEfforts, authType, contextTokens }) {
+function publicRow({ id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens }) {
   return {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(authType === 'siwc' ? { authType } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
+    ...(effortOverride ? { effortOverride } : {}),
   };
 }
 
@@ -56,6 +58,26 @@ function setContextTokens(id, value) {
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   row.contextTokens = contextTokens;
+  write(rows);
+  return publicRow(row);
+}
+
+// What the connections window shows: the levels in effect and whether the user chose them.
+function describeConnections() {
+  return listConnections().map(row => ({ ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride) }));
+}
+
+// Sets the user's own levels for a connection, in the standard order; `null` returns to the
+// reported or built-in ones. Like the context size, the catalogue picks it up on restart.
+function setReasoningEfforts(id, value) {
+  if (value !== null && (!Array.isArray(value) || value.some(item => !REASONING_EFFORTS.includes(item)))) {
+    throw new Error('推理档位无效。');
+  }
+  const rows = records();
+  const row = rows.find(item => item.id === id);
+  if (!row) throw new Error('该连接已移除。');
+  if (value) row.effortOverride = REASONING_EFFORTS.filter(effort => value.includes(effort));
+  else delete row.effortOverride;
   write(rows);
   return publicRow(row);
 }
@@ -124,6 +146,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 }
 
 module.exports = {
-  listConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
+  listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
+  setReasoningEfforts,
   discoverModels, saveDiscoveredModels,
 };

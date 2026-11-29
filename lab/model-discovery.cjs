@@ -4,11 +4,11 @@ const { normalizeBaseUrl } = require('./provider.cjs');
 
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 
-const REASONING_EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 function normalizeReasoningEfforts(value) {
   if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter(item => REASONING_EFFORTS.has(item)))];
+  return [...new Set(value.filter(item => REASONING_EFFORTS.includes(item)))];
 }
 
 // Services name the context size differently: ChatGPT and OpenAI use `context_window`,
@@ -53,4 +53,4 @@ async function discoverModels({ baseUrl, apiKey, authType }, signal) {
   return [...models.values()].sort((left, right) => left.id.localeCompare(right.id, undefined, { numeric: true }));
 }
 
-module.exports = { discoverModels, normalizeReasoningEfforts };
+module.exports = { REASONING_EFFORTS, discoverModels, normalizeReasoningEfforts };

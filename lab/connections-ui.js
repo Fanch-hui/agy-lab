@@ -126,6 +126,52 @@ function contextField(row) {
   return field;
 }
 
+const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+// Chooses the reasoning levels a model is offered with. Unchecking all of them offers the
+// plain model, which sends no reasoning parameter.
+function effortsField(row) {
+  const field = document.createElement('details');
+  const summary = document.createElement('summary');
+  const panel = document.createElement('div');
+  const boxes = EFFORTS.map(effort => {
+    const label = document.createElement('label');
+    const box = document.createElement('input');
+    label.className = 'check';
+    box.type = 'checkbox';
+    box.value = effort;
+    box.checked = row.efforts.includes(effort);
+    box.disabled = busy;
+    label.append(box, effort.charAt(0).toUpperCase() + effort.slice(1));
+    return { label, box };
+  });
+  const describe = count => { summary.textContent = count ? `推理 ${count} 档` : '推理 无'; };
+  field.className = 'efforts';
+  summary.title = '推理档位，重启 Lab 后生效';
+  describe(row.efforts.length);
+  const reset = button('恢复自动识别', () => runBusy('正在保存…', async () => {
+    await api.setEfforts(row.id, null);
+    await renderConnections();
+    $('status').textContent = `${row.model} 的推理档位已恢复自动识别，重启 Lab 后生效。`;
+  }));
+  reset.hidden = !row.customEfforts;
+  panel.onchange = () => runBusy('正在保存…', async () => {
+    const chosen = boxes.filter(({ box }) => box.checked).map(({ box }) => box.value);
+    try {
+      await api.setEfforts(row.id, chosen);
+    } catch (error) {
+      await renderConnections();
+      throw error;
+    }
+    describe(chosen.length);
+    reset.hidden = false;
+    $('status').textContent = `${row.model} 的推理档位已更新，重启 Lab 后生效。`;
+  });
+  panel.append(...boxes.map(({ label }) => label), reset);
+  field.append(summary, panel);
+  return field;
+}
+
 function button(label, action, className = 'quiet') {
   const control = document.createElement('button');
   control.type = 'button';
@@ -189,7 +235,7 @@ async function renderConnections() {
       $('status').textContent = '已移除 ' + row.model;
       await renderConnections();
     }), 'quiet danger');
-    item.append(title, contextField(row), add, chat, tools, remove);
+    item.append(title, effortsField(row), contextField(row), add, chat, tools, remove);
     $('list').append(item);
   }
 }
@@ -258,6 +304,11 @@ $('siwcModels').onclick = () => {
   $('apiKey').placeholder = '使用 ChatGPT 订阅授权';
   return fetchModels();
 };
+document.addEventListener('click', event => {
+  for (const field of $('list').querySelectorAll('.efforts[open]')) {
+    if (!field.contains(event.target)) field.open = false;
+  }
+});
 $('fetchModels').onclick = fetchModels;
 $('newSource').onclick = () => {
   sourceMode = 'custom';
