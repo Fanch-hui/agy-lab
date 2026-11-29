@@ -1,0 +1,178 @@
+# AGY Lab
+
+[简体中文](README.md) | English
+
+A local experimental copy of Antigravity for macOS (Apple Silicon and Intel), Windows x64, and Linux x64. It supports using third-party models in the native model picker and Orchestrator, as well as storing multiple Google and ChatGPT accounts with manual switching; Windows builds optionally support WSL workspaces (experimental). Lab uses a separate app identifier (`com.local.agy-lab`), data directory, credential store, and `agy-lab://` sign-in callback so it never overwrites the original app's configuration or sessions.
+
+> **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. This repository publishes only the project source code and local build scripts—it does not distribute Antigravity binaries, `app.asar`, icons, Electron archives, or prebuilt applications. Generate your copy locally using an Antigravity package you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself.
+
+## Connecting Third-Party Models
+
+> Note: Lab's built-in menus and Connections window are currently labeled in Chinese; original UI labels are noted below alongside English translations.
+
+1. Open AGY Lab, sign in with your Google account in the main window as usual, then open **AGY Lab → Accounts & Model Connections…** (*账号与模型连接…*). On Windows and Linux, these entries live in the system tray menu; when no tray is available (such as default GNOME), right-click **Antigravity Lab → Accounts & Model Connections…** (*账号与模型连接…*) in the application launcher.
+2. Choose a connection method:
+   - **API Key**: Enter the base URL and API key of an OpenAI-compatible service and click **Fetch Models** (*获取模型*). The endpoint URL must use HTTPS; unencrypted HTTP is accepted only for localhost and private network addresses (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`, IPv6 `fc00::/7` and `fe80::/10`, plus single-label hostnames and `.local`, `.internal`, `.home.arpa` domains), in which case keys and conversations are transmitted in plaintext over the local network. Existing connections can reuse saved credentials from the list. A service's catalog may include non-chat models; use **Test Tools** (*测试工具*) to check tool-calling compatibility.
+   - **ChatGPT Subscription (Experimental)**: Click **Sign in with ChatGPT**, finish authorization in your browser and allow subscription sharing, then click **Fetch Subscription Models** (*获取订阅模型*). Availability depends on account eligibility, authorization, and server-side support; this connection uses shared subscription quota and does not automatically fall back to API billing when limits are reached.
+3. Select models and click **Add Selected Models** (*添加所选模型*), then restart Lab. Adding or removing connections requires a restart to refresh the model list. Added models and their reasoning levels appear in the native model picker and in the role lists under **Settings → Models → Orchestrator Settings**.
+
+Reasoning levels are determined in this order: levels you manually checked via **Reasoning** (*推理*) under **Added Models** (*已添加的模型*) → levels reported by the service in its model list → built-in levels recognized by model name (GPT / o-series, GLM 5.2+, DeepSeek V4, Kimi K3, Qwen4-Max / Qwen3.8, Doubao Seed 2.1, MiniMax M3.1 Flash, Grok 4.5+, Gemini 2.5+). When a level is selected, Lab sends `reasoning_effort` in requests; unchecking all levels offers only the bare model without that parameter, which is useful for services that reject it. Changes take effect after restarting Lab, and **Reset to Auto** (*恢复自动识别*) reverts manual selections.
+
+Third-party models can be alternated with official models in the same session, and can act as either the Planner or Executor in Orchestrator. Reading/writing files, running commands, and tool approvals are still handled by Antigravity.
+
+### Request Routing and Diagnostics
+
+- Only generation requests for a selected third-party model are routed to that provider. Lab reconstructs requests without copying Google headers or project metadata, though it **does send the conversation, code snippets, and tool results required for generation to the selected provider**. Google sign-in, quota checks, and requests for official models still go to Google; Lab only appends your local connections to the returned model catalog.
+- Third-party tool calls are written to the session with placeholder signatures, while provider reasoning state is retained locally by Lab for subsequent requests to the same provider. For official OpenAI API Key Responses requests, Lab keeps the cacheable prefix of the tool list and system prompt stable where applicable and represents prompt changes with delta messages. Cache hits are not guaranteed.
+- If an external request fails with a network error before receiving an HTTP response (such as a connection reset or DNS lookup failure), it retries up to 3 times (at 1, 2, and 4 second intervals). Deterministic errors such as refused redirects are not retried, nor are error HTTP statuses, failures after the response has started, or user cancellations. The final error shows the model, provider, and available failure details (such as the network error code), without automatically switching to another model.
+- **Show Cloud Request Inventory** (*显示云端请求清单*) displays request paths, status codes, and request structure statistics; the inventory does not log headers, tokens, conversation bodies, or file contents. **Export Model Diagnostics** (*导出模型诊断*) exports the model list passed from the language server to the UI. Inspect diagnostic files for model names, tool names, and other environment details before sharing them.
+
+API keys, ChatGPT OAuth credentials, and saved Google account copies are stored in Lab's user data directory via Electron `safeStorage`: macOS uses the system Keychain, Windows uses DPAPI, and Linux protection depends on the system keyring selected by Electron. On Linux, if the backend is `basic_text`, credentials can still be saved with weaker local protection, and the **Accounts & Model Connections…** window explicitly warns about it. See [SECURITY.md](SECURITY.md) for further security boundaries and vulnerability reporting instructions.
+
+## Multiple Accounts
+
+Both Google and ChatGPT allow keeping multiple accounts signed in, with one "current" account active at a time that you switch manually. Management lives in the **Accounts & Model Connections…** window.
+
+### Google Accounts
+
+- **Remember account**: After signing in through the main window, the account appears under **Google Accounts** (*Google 账号*) marked as current.
+- **Add**: Click **Add Google Account** (*添加 Google 账号*); the main window becomes signed out (with the previous account saved), allowing you to sign in to another account in the main window.
+- **Switch**: Click **Switch** (*切换*) on the target account's row. The language server restarts, and the main window reloads into that account. Local conversation history is shared across all accounts.
+- **Remove**: Forgets the account locally only; it does not revoke Google authorization.
+
+Do not use the main window's built-in sign-out button when switching accounts: it causes Google to invalidate that account's credentials, preventing you from switching back to it later.
+
+The current account's credentials remain managed by the language server; when switching accounts, Lab updates only its own login entry. macOS uses Keychain, and Windows uses Credential Manager. Linux multi-account switching requires a Secret Service provider offering the `login` collection and system Python 3 libsecret bindings (such as `python3-gi` and `gir1.2-secret-1` on Debian/Ubuntu). Without Secret Service, the language server uses Lab's isolated local file storage—single-account sign-in still works, but multi-account switching is not supported. Copies of other accounts are saved via Lab's `safeStorage`. Account switching has been verified with real accounts on macOS Apple Silicon; switching on macOS Intel, Windows local workspaces, and Linux desktop has not yet been verified. WSL workspace logins are stored inside the distro and do not support switching.
+
+### ChatGPT Accounts
+
+- **Add**: Click **Add ChatGPT Account** (*添加 ChatGPT 账号*) and authorize in your browser. Authorization applies to whichever ChatGPT account is currently signed in to that browser, so switch accounts in your browser first before adding another; the same account cannot be added twice.
+- **Switch**: Click **Switch** (*切换*) on the target account's row. Starting with the next request, requests use that account's shared subscription quota with no restart needed. Adding an account does not switch to it automatically—only the first account becomes current automatically.
+- **Remove**: Signs out that account and attempts to revoke authorization; if the removed account was current, Lab switches to the next one in the list.
+
+Added subscription models are shared across all ChatGPT accounts. If accounts have different plans, a model may be unavailable on another account—run **Fetch Subscription Models** again while that account is active. The first request after switching accounts will not hit the prompt cache.
+
+## Local Build
+
+Requires Python 3.11+, Node.js 22.12+, and `@electron/asar`. Building on macOS also requires Xcode Command Line Tools.
+
+1. Run `npm install` at the repository root to install build tools; alternatively, use a globally installed `asar` on `PATH`.
+2. Download the Electron zip for your platform and `SHASUMS256.txt` from the [official Electron 44.9.1 release page](https://github.com/electron/electron/releases/tag/v44.9.1), place them in `build/source/`, and rename the checksum manifest to `electron-44.9.1-SHASUMS256.txt`.
+3. Run the command for your platform below. Existing outputs are not overwritten; to build side-by-side, pass `--output` to specify another path under `dist/`.
+
+### macOS
+
+Requires Antigravity with a valid Google signature: Apple Silicon supports **2.35.1, 2.35.2, or 2.36.0**; Intel supports **2.36.0** only. Apple Silicon defaults to `/Applications/Antigravity.app`:
+
+```sh
+python3 scripts/build_app.py --source /Applications/Antigravity.app
+```
+
+Outputs to `dist/Antigravity Lab.app`. The build script verifies the original app's signature and the Electron archive, then locally signs the launcher and language server in the copy.
+
+When building the Intel version, point `--source` to `Antigravity.app` from the official Intel dmg and place `electron-v44.9.1-darwin-x64.zip` in `build/source/`. The build script automatically chooses the Electron archive matching the source app's architecture; you can build the Intel version on Apple Silicon and vice versa.
+
+The Intel version has been built and signature-verified on Apple Silicon, with the patched language server confirmed to start under Rosetta; it has not yet been run on an Intel Mac, and post-login functionality has not been verified.
+
+### Windows x64
+
+Requires the installation directory of original Windows x64 Antigravity **2.35.1, 2.35.2, or 2.36.0**. Outputs a portable directory `dist\Antigravity Lab\`. 2.36.0 has been built and launch-checked while signed out on Windows; post-login usage (including Google account switching) has not yet been verified on Windows:
+
+```powershell
+python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity"
+```
+
+Windows does not rely on the Authenticode status of installed executables: `Antigravity.exe` and `language_server.exe` in supported versions are `NotSigned` after installation, whereas the official NSIS installer itself carries a valid Google LLC signature. The build verifies `resources\app.asar` and `resources\bin\language_server.exe` under `--source` against registered version-specific hashes, along with a deterministic tree hash of relative file paths and contents under `resources\app.asar.unpacked`, and checks the version and patch anchors inside the ASAR. The build also aborts if any unregistered `.exe`, `.cmd`, `.bat`, `.ps1`, or `.js` file is present under `resources\bin\`. The Electron ZIP is verified using its accompanying official SHA-256 manifest, and the Electron version inside the archive is checked.
+
+`--installer` is an optional extra provenance check. Only when explicitly passed does the script require the NSIS installer to have a valid Google LLC Authenticode signature and a product version matching the verified installation directory. The script does not search for an installer automatically:
+
+```powershell
+python scripts\build_app.py --source C:\path\to\antigravity --installer C:\path\to\Antigravity-x64.exe
+```
+
+If the language server copy has no PE certificate table, the build skips certificate cleanup; if a trailing certificate block is present that becomes invalid after patching, the build strips it from the copy and zeroes the PE checksum. The Windows copy uses a separate data directory, Windows credential isolation, the `agy-lab://` callback, a system tray entry, and the `com.local.agy-lab` AppUserModelID.
+
+The Windows build uses only Python and `asar`, so you can also run the same command (without `--installer`) on macOS against an original Windows installation directory; input hashes compute identically on both platforms.
+
+#### WSL Workspaces (Experimental)
+
+Currently supports 2.36.0 only. Builds with WSL support have been confirmed on Windows + Ubuntu to install and launch the bundled Linux language server inside the distro; sign-in and third-party model handoff have not yet been verified.
+
+WSL workspaces require bundling the matching version of the official Linux x64 language server at build time. The 2.36.0 file is published at <https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64>; the build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
+
+```powershell
+python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --wsl-server C:\path\to\language_server-linux-x64
+```
+
+The language server inside WSL also needs to reach Lab's model proxy on Windows: add `networkingMode=mirrored` under `[wsl2]` in `%UserProfile%\.wslconfig` (Windows 11 22H2+), run `wsl --shutdown`, and reopen Lab. When starting a WSL session, Lab probes the proxy from inside the distro (requires `bash` in the distro); if the probe fails, the WSL session still works using official Google models only, and Lab notifies you that third-party models are unavailable. Builds without `--wsl-server` cannot connect to WSL. Inside the distro, Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories; as on Windows, global rules and Skills are symlinked to the original app's `~/.gemini` copy inside the distro. SSH remote workspaces remain unsupported.
+
+### Linux x64
+
+**Experimental**: builds and launches while signed out, though post-login functionality has not yet been verified on a real Linux desktop (see the end of this section). Supports official Linux x64 Antigravity **2.36.0** only (ARM64 is not supported), and does not require installing or running the original app. Download [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz), the official `electron-v44.9.1-linux-x64.zip`, and its checksum manifest into `build/source/`, renaming the manifest as described above. After extracting, run from the repository root:
+
+```sh
+tar -xzf build/source/Antigravity.tar.gz -C build/source
+python3 scripts/build_app.py --source build/source/Antigravity-x64
+"dist/Antigravity Lab/Antigravity Lab"
+```
+
+Outputs a portable directory `dist/Antigravity Lab/`, and accepts `--zh /path/to/antigravity-zh` to build with the Chinese UI. The build verifies the original ASAR, unpacked resource tree, language server, and Electron ZIP; it does not carry over the original host binary or update config. It does not generate `.deb`, `.rpm`, or AppImage packages.
+
+The Linux build likewise uses only Python and `asar`, so you can build on macOS and copy the entire directory to Linux to run it (executable permissions from the archive are preserved). On macOS, run the Linux build script directly and pass `--output` to avoid the default macOS output path:
+
+```sh
+python3 scripts/platform_linux.py --source build/source/Antigravity-x64 --output "dist/linux/Antigravity Lab"
+```
+
+**Chromium Sandbox on Ubuntu 24.04 and Similar Systems**: If startup fails with `No usable sandbox` or `Operation not permitted` when creating a user namespace, inspect kernel logs for AppArmor denials and `sysctl kernel.apparmor_restrict_unprivileged_userns`. AppArmor may block Electron at the new path from creating the user namespace needed for sandboxing; the build keeps the regular executable permissions on `chrome-sandbox` from the official ZIP without elevating privileges or setting root SUID. Do not bypass this with `--no-sandbox` or by disabling restrictions globally. Administrators can follow [Chromium's documentation](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) to add an AppArmor profile with `userns,` specifically for the absolute path of a trusted Lab executable that regular users cannot modify. Alternatively, in an installation directory managed entirely by root and non-writable by regular users, an administrator who has confirmed `chrome-sandbox` came from the verified Electron ZIP can set it to `root:root` with mode `4755`; do not set SUID inside a writable portable directory.
+
+First launch writes a Lab launcher to `~/.local/share/applications/com.local.agy-lab.desktop` (or under `$XDG_DATA_HOME/applications/` if `XDG_DATA_HOME` is set) and registers `agy-lab://` via `xdg-mime`. The browser passes the callback URL to Lab as a command-line argument, and an already running copy handles it through Electron's single-instance event; the original launcher and `antigravity://` remain unchanged. After moving the output directory, run the executable once from its new path to update the launcher. The launcher currently has no icon and displays a generic icon in application lists.
+
+To uninstall, delete the output directory and `com.local.agy-lab.desktop` mentioned above (Lab does not remove it on its own); to remove data as well, delete the data directory below.
+
+Lab and language server data reside by default in `~/.config/AGY Lab/` (or `AGY Lab/` under `$XDG_CONFIG_HOME` if set). As on other platforms, only global rules and Skills are shared via symlinks; sessions and config files are separate.
+
+Verified in a Linux x64 Xvfb session with an isolated user directory for main window launch, language server startup, Lab data directory isolation, `agy-lab://` registration, and opening the Connections window via the desktop action. Without a system keyring, the Connections window displays the weak-protection warning. Real-account sign-in and callback, third-party model handoff, and Google multi-account switching are all **unverified**.
+
+### Optional: Chinese UI
+
+The Chinese UI comes from [antigravity-zh](https://github.com/Fanch-hui/antigravity-zh) (MIT license) by the same author. This repository contains only the integration code without bundling its source code or glossary—simply point the build to a checkout of it. The build executes code in that directory, so verify the source is trustworthy before using a copy from elsewhere:
+
+```sh
+git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-zh
+python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
+```
+
+The build runs the localization project's UI compatibility check first and stops if it fails; after a new version of Antigravity is released, wait until `antigravity-zh` supports that version before building with the Chinese UI. The translation script runs only after the main UI document is ready, opens no debugging ports, and does not affect built-in browser tabs.
+
+### Optional: Context & Usage Panel
+
+[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) is an Antigravity side-panel extension by the same author that shows context usage, generation speed, cache hits, and usage statistics. Its install script targets the original app; because Lab's data directory is separate, this repository provides `plugins/agy-context-speed.lab.patch` so the extension reads only Lab's own sessions and adds third-party model statistics (current session, this week, and this month usage plus equivalent API cost estimates—not subscription billing). The patch corresponds to upstream commit `58ea9dd`:
+
+```sh
+git clone https://github.com/Fanch-hui/agy-context-speed.git
+cd agy-context-speed
+git apply -p1 /path/to/agy-lab/plugins/agy-context-speed.lab.patch
+```
+
+Then, with Lab completely quit, manually install it into Lab's data directory (`~/Library/Application Support/AGY Lab/gemini/config` on macOS, `%APPDATA%\AGY Lab\gemini\config` on Windows, or `~/.config/AGY Lab/gemini/config` by default on Linux):
+
+1. Copy `plugin.json`, `sidecars/`, and `README.md` to `plugins/agy-context-speed/` inside that directory.
+2. Add `"sidecars": { "agy-context-speed/monitor": { "enabled": true } }` to `config.json` in that directory (if `sidecars` already exists, add only that entry).
+
+Do not run the extension's own install script on the patched copy—it installs to the original app's `~/.gemini`. After reopening Lab, open the panel from **⋮ → Extensions → Context & Speed** in the top-right corner of a conversation. Data from WSL sessions lives inside the distro and cannot be read by the panel.
+
+### Verification & FAQ
+
+- `npm test` runs the automated tests and does not require an Antigravity package or real accounts. The local HTTP server used in tests needs access to `127.0.0.1`. Real sign-in, UI behavior, and Orchestrator handoff require manual verification.
+- `python -m unittest discover -s test -v` runs the Python unit tests, including PE/ELF patching and build input validation, without requiring a real installer or PowerShell.
+- **Build fails after upgrading the original app**: This project validates against supported versions, input hashes, and patch anchors, and does not guarantee compatibility with newer versions. Use a supported version or wait for updates rather than bypassing verification.
+- **macOS reports that the app cannot be verified**: Lab is a locally built, ad-hoc signed copy rather than a Google-signed or Apple-notarized release. Confirm you trust the source files and build process first, then follow the macOS prompts; do not disable system-wide security checks.
+
+## Community
+
+Join the [LINUX DO](https://linux.do) community to discuss usage, report issues, and share configurations.
+
+## License
+
+This project's own source code is licensed under the [MIT License](LICENSE). Antigravity, Electron, `antigravity-zh`, and `agy-context-speed` remain subject to their respective license terms.
