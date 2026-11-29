@@ -1,6 +1,6 @@
 # AGY Lab
 
-面向 macOS Apple Silicon、Windows x64 和 Linux x64 的 Antigravity 本机实验副本，支持在原生模型选择器与 Orchestrator 中使用第三方模型，并可保存多个 Google 账号和 ChatGPT 账号、手动切换当前账号；Windows 构建可选支持 WSL 工作区（实验性）。Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录、凭据存储和 `agy-lab://` 登录回调，不覆盖原版配置或会话。
+面向 macOS（Apple Silicon 与 Intel）、Windows x64 和 Linux x64 的 Antigravity 本机实验副本，支持在原生模型选择器与 Orchestrator 中使用第三方模型，并可保存多个 Google 账号和 ChatGPT 账号、手动切换当前账号；Windows 构建可选支持 WSL 工作区（实验性）。Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录、凭据存储和 `agy-lab://` 登录回调，不覆盖原版配置或会话。
 
 > **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。仓库仅发布项目源码和本地构建脚本，不分发 Antigravity 二进制、`app.asar`、图标、Electron 压缩包或构建好的应用。请使用自己合法取得的 Antigravity 安装包在本机生成副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。
 
@@ -38,7 +38,7 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 
 换账号时不要使用主窗口自带的退出登录：它会让 Google 作废该账号的凭据，之后无法再切回。
 
-当前账号的凭据仍由语言服务管理；Lab 切换账号时只改写自己的登录条目。macOS 使用钥匙串，Windows 使用凭据管理器。Linux 多账号切换需要提供 `login` 密钥集合的 Secret Service，以及系统 Python 3 的 libsecret 绑定（例如 Debian/Ubuntu 的 `python3-gi`、`gir1.2-secret-1`）。没有 Secret Service 时，语言服务会使用 Lab 独立的本地文件存储，仍可登录单个账号，不支持多账号切换。其他账号的副本由 Lab 的 `safeStorage` 保存。macOS 已用真实账号验收；Windows 本地工作区与 Linux 桌面的账号切换尚未验收。WSL 工作区的登录保存在发行版内，不支持切换。
+当前账号的凭据仍由语言服务管理；Lab 切换账号时只改写自己的登录条目。macOS 使用钥匙串，Windows 使用凭据管理器。Linux 多账号切换需要提供 `login` 密钥集合的 Secret Service，以及系统 Python 3 的 libsecret 绑定（例如 Debian/Ubuntu 的 `python3-gi`、`gir1.2-secret-1`）。没有 Secret Service 时，语言服务会使用 Lab 独立的本地文件存储，仍可登录单个账号，不支持多账号切换。其他账号的副本由 Lab 的 `safeStorage` 保存。macOS Apple Silicon 已用真实账号验收；macOS Intel、Windows 本地工作区与 Linux 桌面的账号切换尚未验收。WSL 工作区的登录保存在发行版内，不支持切换。
 
 ### ChatGPT 账号
 
@@ -56,15 +56,19 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1)获取对应平台的 Electron zip 和 `SHASUMS256.txt`，放进 `build/source/`，将校验清单改名为 `electron-44.9.1-SHASUMS256.txt`。
 3. 按平台运行下方命令。已有成品不会被覆盖；需要并排构建时，可用 `--output` 指定 `dist/` 下的其他输出路径。
 
-### macOS Apple Silicon
+### macOS
 
-需要 `/Applications/Antigravity.app` 中带有效 Google 签名的 Antigravity **2.35.1、2.35.2 或 2.36.0**：
+需要带有效 Google 签名的 Antigravity：Apple Silicon 支持 **2.35.1、2.35.2 或 2.36.0**，Intel 只支持 **2.36.0**。Apple Silicon 默认使用 `/Applications/Antigravity.app`：
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app
 ```
 
 输出为 `dist/Antigravity Lab.app`。构建脚本校验原版应用签名和 Electron 压缩包，再对副本中的启动器及语言服务进行本地签名。
+
+构建 Intel 版时，`--source` 指向来自官方 Intel dmg 的 `Antigravity.app`，并将 `electron-v44.9.1-darwin-x64.zip` 放入 `build/source/`。构建脚本按源应用架构自动选择 Electron 压缩包；Apple Silicon 上也能构建 Intel 版，反之亦然。
+
+Intel 版已在 Apple Silicon 上完成构建、签名校验，并确认补丁后的语言服务能在 Rosetta 下启动；尚未在 Intel Mac 上运行，登录后的功能未验收。
 
 ### Windows x64
 

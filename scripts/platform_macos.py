@@ -15,11 +15,11 @@ from bundle_base import (
 )
 from bundle_context import patch_context_cap
 from bundle_login import MACOS_LAYOUTS, patch_login
+from bundle_macos_x64 import MACOS_X64_LAYOUTS, patch_macos_x64_server
 from renderer_patch import patch_renderer
 
 
 DEFAULT_SOURCE = Path("/Applications/Antigravity.app")
-DEFAULT_ARCHIVE = PROJECT_ROOT / "build" / "source" / "electron-v44.9.1-darwin-arm64.zip"
 DEFAULT_OUTPUT = PROJECT_ROOT / "dist" / f"{DISPLAY_NAME}.app"
 RESOURCES_EXPRESSION = 'require("path").dirname(require("electron").app.getAppPath())'
 PACKAGED_FILES = [
@@ -71,7 +71,17 @@ def brand_host(host, icon):
     shutil.copy2(icon, contents / "Resources" / info["CFBundleIconFile"])
 
 
-def make_launcher(staged, version):
+def macho_arch(path):
+    with path.open("rb") as stream:
+        header = stream.read(8)
+    if header == bytes.fromhex("cffaedfe0c000001"):
+        return "arm64"
+    if header == bytes.fromhex("cffaedfe07000001"):
+        return "x64"
+    raise RuntimeError(f"Unsupported Mach-O architecture: {path}")
+
+
+def make_launcher(staged, version, arch):
     contents = staged / "Contents"
     executable = contents / "MacOS" / "AGYLabLauncher"
     executable.parent.mkdir(parents=True)
@@ -95,7 +105,8 @@ def make_launcher(staged, version):
     with (contents / "Info.plist").open("wb") as stream:
         plistlib.dump(info, stream, sort_keys=False)
     run(
-        "clang", "-fobjc-arc", "-framework", "Foundation", "-framework", "AppKit",
+        "clang", "-arch", "arm64" if arch == "arm64" else "x86_64", "-mmacosx-version-min=13.0",
+        "-fobjc-arc", "-framework", "Foundation", "-framework", "AppKit",
         "-framework", "CoreServices", PROJECT_ROOT / "scripts" / "launcher.m",
         "-o", executable,
     )
@@ -103,7 +114,6 @@ def make_launcher(staged, version):
 
 def build(source, archive, checksums, output, zh_project=None):
     source = source.resolve(strict=True)
-    archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
     if zh_project is not None:
@@ -115,11 +125,16 @@ def build(source, archive, checksums, output, zh_project=None):
     with (source / "Contents" / "Info.plist").open("rb") as stream:
         source_info = plistlib.load(stream)
     version = source_info.get("CFBundleShortVersionString")
-    if version not in MACOS_LAYOUTS:
-        raise RuntimeError(f"Unsupported Antigravity {version}; expected one of {', '.join(MACOS_LAYOUTS)}")
-    run("codesign", "--verify", "--deep", "--strict", "-R", OFFICIAL_REQUIREMENT, source)
     original_resources = source / "Contents" / "Resources"
     original_server = original_resources / "bin" / "language_server"
+    arch = macho_arch(original_server)
+    layouts = MACOS_LAYOUTS if arch == "arm64" else MACOS_X64_LAYOUTS
+    if version not in layouts:
+        raise RuntimeError(f"Unsupported Antigravity {version} ({arch}); expected one of {', '.join(layouts)}")
+    if archive is None:
+        archive = PROJECT_ROOT / "build" / "source" / f"electron-v44.9.1-darwin-{arch}.zip"
+    archive = archive.resolve(strict=True)
+    run("codesign", "--verify", "--deep", "--strict", "-R", OFFICIAL_REQUIREMENT, source)
     run("codesign", "--verify", "--strict", original_server)
     verified_electron_archive(archive, checksums)
     asar = find_asar()
@@ -133,6 +148,9 @@ def build(source, archive, checksums, output, zh_project=None):
         host_extract.mkdir()
         run("ditto", "-x", "-k", archive, host_extract)
         host = host_extract / "Electron.app"
+        host_arch = macho_arch(host / "Contents" / "MacOS" / "Electron")
+        if host_arch != arch:
+            raise RuntimeError(f"Electron architecture {host_arch} does not match Antigravity architecture {arch}")
         with (host / "Contents" / "Frameworks" / "Electron Framework.framework" / "Resources" / "Info.plist").open("rb") as stream:
             host_info = plistlib.load(stream)
         if host_info.get("CFBundleVersion") != "44.9.1":
@@ -145,10 +163,13 @@ def build(source, archive, checksums, output, zh_project=None):
         app_root = scratch / "app"
         run(*asar, "extract", original_resources / "app.asar", app_root)
         install_lab(app_root, PROJECT_ROOT / "lab")
-        make_launcher(staged, version)
+        make_launcher(staged, version, arch)
         server = resources / "bin" / "language_server"
-        patch_login(server)
-        patch_context_cap(server)
+        if arch == "x64":
+            patch_macos_x64_server(server, version)
+        else:
+            patch_login(server)
+            patch_context_cap(server)
         renderer_source = patch_renderer(server)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
@@ -169,7 +190,7 @@ def build(source, archive, checksums, output, zh_project=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, default=DEFAULT_SOURCE)
-    parser.add_argument("--electron-archive", type=Path, default=DEFAULT_ARCHIVE)
+    parser.add_argument("--electron-archive", type=Path)
     parser.add_argument("--electron-checksums", type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
