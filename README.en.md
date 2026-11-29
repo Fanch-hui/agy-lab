@@ -52,6 +52,10 @@ The current account's credentials remain managed by the language server; when sw
 
 Added subscription models are shared across all ChatGPT accounts. If accounts have different plans, a model may be unavailable on another account—run **Fetch Subscription Models** again while that account is active. The first request after switching accounts will not hit the prompt cache.
 
+## Rules and Skills Shared with the Original App
+
+On startup, Lab links the global rules file `~/.gemini/GEMINI.md` and the global Skills directories to the original app's copies, so edits on either side show up in both; sessions, plugins and other configuration stay separate. Put global Skills in `~/.gemini/config/skills/<name>/SKILL.md`: this is where the original Antigravity reads them (`~/.gemini/skills` is linked too, but the original app does not load Skills from it). If the original app has none of these yet, Lab moves its own rules or Skills there before linking, or creates an empty Skills directory. A previous Lab copy that conflicts with the original is kept under a `*.lab-local` name. Changes take effect after restarting Lab.
+
 ## Local Build
 
 Requires Python 3.11+, Node.js 22.12+, and `@electron/asar`. Building on macOS also requires Xcode Command Line Tools.

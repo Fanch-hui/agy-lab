@@ -50,6 +50,10 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 
 已添加的订阅模型由所有 ChatGPT 账号共用。账号套餐不同时，某个模型可能在另一个账号上不可用，可用该账号重新 **获取订阅模型**。切换后首轮请求不会命中提示缓存。
 
+## 与原版共享的规则和 Skills
+
+Lab 启动时把全局规则 `~/.gemini/GEMINI.md` 和全局 Skills 目录链接到原版应用的同名位置，两边编辑互通；会话、插件和其他配置不共享。全局 Skills 放在 `~/.gemini/config/skills/<名字>/SKILL.md`（原版 Antigravity 读取这里；`~/.gemini/skills` 也会同步，但原版不从那里加载 Skills）。原版还没有这些位置时，Lab 会把自己已有的规则或 Skills 搬过去再链接，没有则建一个空的 Skills 目录。之前的 Lab 副本与原版冲突时，改名为 `*.lab-local` 保留。修改在重启 Lab 后生效。
+
 ## 本地构建
 
 需要 Python 3.11+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。

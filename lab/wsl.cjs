@@ -6,7 +6,12 @@ const MISSING_SERVER = '此 Lab 构建未包含 WSL 语言服务，请在构建�
 const LINK_SCRIPT = `lab="$HOME/.agy-lab/gemini"; orig="$HOME/.gemini"
 for rel in GEMINI.md skills config/skills; do
   src="$orig/$rel"; dst="$lab/$rel"
-  [ -e "$src" ] || continue
+  if [ ! -e "$src" ]; then
+    if [ -e "$dst" ] && [ ! -L "$dst" ]; then mkdir -p "$(dirname "$src")" && mv "$dst" "$src" || continue
+    elif [ "$rel" != GEMINI.md ]; then mkdir -p "$src" || continue
+    else continue
+    fi
+  fi
   if [ -L "$dst" ] && [ "$(readlink "$dst")" = "$src" ]; then continue; fi
   mkdir -p "$(dirname "$dst")"
   if [ -L "$dst" ]; then rm "$dst"; elif [ -e "$dst" ]; then mv "$dst" "$dst.lab-local.$$"; fi
