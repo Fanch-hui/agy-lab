@@ -3,13 +3,18 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
-const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage } = require('electron');
+const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog } = require('electron');
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
 require('./zh.cjs').enableChinese(app, session);
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
+const history = require('./history-sync.cjs');
+const historyMode = history.readMode(app.getPath('userData'));
+history.applyHistoryMode(
+  path.join(app.getPath('userData'), 'gemini', 'agy-lab'), path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
+if (historyMode === 'shared') history.warnIfOriginalRunning(app, dialog);
 const connections = require('./connections.cjs');
 const { generate } = require('./provider.cjs');
 const { probeTools } = require('./tool-probe.cjs');
@@ -95,6 +100,8 @@ register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
+register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: historyMode }));
+register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();

@@ -56,7 +56,17 @@ Added subscription models are shared across all ChatGPT accounts. If accounts ha
 
 ## Rules and Skills Shared with the Original App
 
-On startup, Lab links the global rules file `~/.gemini/GEMINI.md` and the global Skills directories to the original app's copies, so edits on either side show up in both; sessions, plugins and other configuration stay separate. Put global Skills in `~/.gemini/config/skills/<name>/SKILL.md`: this is where the original Antigravity reads them (`~/.gemini/skills` is linked too, but the original app does not load Skills from it). If the original app has none of these yet, Lab moves its own rules or Skills there before linking, or creates an empty Skills directory. A previous Lab copy that conflicts with the original is kept under a `*.lab-local` name. Changes take effect after restarting Lab.
+On startup, Lab links the global rules file `~/.gemini/GEMINI.md` and the global Skills directories to the original app's copies, so edits on either side show up in both; conversation history stays separate by default (see the next section), and plugins and other configuration stay separate. Put global Skills in `~/.gemini/config/skills/<name>/SKILL.md`: this is where the original Antigravity reads them (`~/.gemini/skills` is linked too, but the original app does not load Skills from it). If the original app has none of these yet, Lab moves its own rules or Skills there before linking, or creates an empty Skills directory. A previous Lab copy that conflicts with the original is kept under a `*.lab-local` name. Changes take effect after restarting Lab.
+
+## Syncing Conversation History with the Original App (Optional)
+
+In the **Accounts & Model Connections** (*账号与模型连接*) window, set **Conversation History** (*对话记录*) to **Separate** (*独立*, the default) or **Synced** (*同步*). The change takes effect after restarting Lab.
+
+- **Synced**: Lab links its conversations, conversation artifacts (`brain`), annotations, chapter titles and conversation locks (`presence`) to the directories of the same names in the original app's `~/.gemini/antigravity/`, so both apps see the same conversations. Lab's previous history is kept under `*.lab-local` names and is not merged into the original app's. The conversation summary database and index stay separate; the language server rebuilds them from the conversations directory on startup. The knowledge base, sign-in state and other data are not shared.
+- **Separate**: Lab's own history (`*.lab-local`) comes back; conversations made while synced stay only in the original app's directory.
+- Do not run both apps at once while synced: they may overwrite each other's conversation list. If the original app is running when Lab opens, Lab asks you to quit it first.
+- If Lab and the original app are signed in to different Google accounts, each will see the other account's conversations once synced. A third-party model conversation continued in Lab can only switch to one of the original app's models when opened there.
+- This affects local workspaces only; WSL and SSH host history stays separate.
 
 ## Local Build
 

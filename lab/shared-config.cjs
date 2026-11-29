@@ -69,8 +69,16 @@ function linkOne(labDir, originalDir, { rel, dir }, platform) {
     if (!seeded) return notes;
     notes.push(seeded);
   }
+  const linked = replaceWithLink(target, source, dir, platform);
+  if (linked) notes.push(linked.kept ? `linked; previous Lab copy kept at ${linked.kept}` : 'linked');
+  return notes;
+}
+
+// Points `target` at `source`, keeping a Lab copy at `target` as `*.lab-local`. Returns null
+// when it already points there, otherwise where the previous copy was kept (or null).
+function replaceWithLink(target, source, dir, platform) {
   const current = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (current?.isSymbolicLink() && sameLink(target, source)) return notes;
+  if (current?.isSymbolicLink() && sameLink(target, source)) return null;
 
   fs.mkdirSync(path.dirname(target), { recursive: true });
   // Create the link beside the target first, so a failed link never leaves the Lab without its copy.
@@ -85,8 +93,7 @@ function linkOne(labDir, originalDir, { rel, dir }, platform) {
     fs.renameSync(target, kept);
   }
   fs.renameSync(pending, target);
-  notes.push(kept ? `linked; previous Lab copy kept at ${kept}` : 'linked');
-  return notes;
+  return { kept };
 }
 
 function linkSharedConfig(labDir, originalDir, { platform = process.platform, log = console } = {}) {
@@ -100,4 +107,4 @@ function linkSharedConfig(labDir, originalDir, { platform = process.platform, lo
   }
 }
 
-module.exports = { linkSharedConfig, SHARED };
+module.exports = { linkSharedConfig, replaceWithLink, SHARED };
