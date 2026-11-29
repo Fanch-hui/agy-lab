@@ -94,6 +94,7 @@ register('save-discovered', connections.saveDiscoveredModels);
 register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
+register('set-wire-api', connections.setWireApi);
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();

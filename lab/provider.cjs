@@ -1,18 +1,16 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { usesOpenAIResponses } = require('./reasoning.cjs');
+const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream } = require('./provider-wire.cjs');
 const { generateResponses } = require('./responses.cjs');
-
-const OPENAI_ORIGIN = 'https://api.openai.com';
 
 function requestFor(connection, request, reasoningEffort, cacheKey) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
   const payload = { model: connection.model, messages: messagesFor(request), stream: true };
   // Compatible providers may reject parameters they do not know, so only OpenAI gets the key.
-  if (cacheKey && new URL(connection.baseUrl).origin === OPENAI_ORIGIN) payload.prompt_cache_key = cacheKey;
+  if (cacheKey && isOfficialOpenAI(connection)) payload.prompt_cache_key = cacheKey;
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;
@@ -69,7 +67,7 @@ function toolParts(calls) {
 
 // `cache` is used fully on the Responses path; Chat Completions take only its key.
 async function generate({ connection, request, signal, onChunk, reasoningEffort, cache }) {
-  if (usesOpenAIResponses(connection, request, reasoningEffort)) {
+  if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache });
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';

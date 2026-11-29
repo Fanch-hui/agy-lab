@@ -19,4 +19,5 @@ contextBridge.exposeInMainWorld('modelConnections', {
   remove: id => ipcRenderer.invoke('agy-lab:remove', id),
   setContext: (id, tokens) => ipcRenderer.invoke('agy-lab:set-context', id, tokens),
   setEfforts: (id, efforts) => ipcRenderer.invoke('agy-lab:set-efforts', id, efforts),
+  setWireApi: (id, value) => ipcRenderer.invoke('agy-lab:set-wire-api', id, value),
 });

@@ -69,11 +69,23 @@ function reasoningVariants(connection) {
   ];
 }
 
-function usesOpenAIResponses(connection, request, effort) {
+const OPENAI_ORIGIN = 'https://api.openai.com';
+
+function isOfficialOpenAI(connection) {
+  return new URL(connection.baseUrl).origin === OPENAI_ORIGIN;
+}
+
+// The subscription only speaks Responses and the official API picks its format per request,
+// so only other compatible providers let the user choose.
+function wireApiChoosable(connection) {
+  return connection.authType !== 'siwc' && !isOfficialOpenAI(connection);
+}
+
+function usesResponses(connection, request, effort) {
   if (connection?.authType === 'siwc') return true;
-  const official = new URL(connection.baseUrl).origin === 'https://api.openai.com';
-  return official && knownEfforts(connection.model).length > 0 &&
+  if (!isOfficialOpenAI(connection)) return connection.wireApi === 'responses';
+  return knownEfforts(connection.model).length > 0 &&
     (effort !== undefined || request.tools?.length > 0);
 }
 
-module.exports = { effortsFor, reasoningVariants, usesOpenAIResponses };
+module.exports = { effortsFor, reasoningVariants, usesResponses, isOfficialOpenAI, wireApiChoosable };

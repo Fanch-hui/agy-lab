@@ -6,9 +6,7 @@
 const { once } = require('node:events');
 const { injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
-const { usesOpenAIResponses } = require('./reasoning.cjs');
-
-const OPENAI_ORIGIN = 'https://api.openai.com';
+const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
 function writeError(response, status, message) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
@@ -32,8 +30,8 @@ function cacheFor(connection, request, effort, stability) {
     const session = request.sessionId ? `agy-lab-${digest(connection.id, connection.model, request.sessionId)}` : undefined;
     return { request, cache: { key, session } };
   }
-  if (!stability || new URL(connection.baseUrl).origin !== OPENAI_ORIGIN ||
-      !usesOpenAIResponses(connection, request, effort)) {
+  if (!stability || !isOfficialOpenAI(connection) ||
+      !usesResponses(connection, request, effort)) {
     return { request, cache: { key } };
   }
   const stable = stability.apply(connection.id, request);

@@ -32,7 +32,7 @@ function updateControls() {
   $('filter').disabled = busy;
   $('selectAll').disabled = busy || !visibleModels().length;
   $('models').querySelectorAll('input').forEach(control => { control.disabled = busy; });
-  $('list').querySelectorAll('input').forEach(control => { control.disabled = busy; });
+  $('list').querySelectorAll('input, select').forEach(control => { control.disabled = busy; });
   $('save').disabled = busy || !selectedModels.size;
   $('list').querySelectorAll('button').forEach(control => { control.disabled = busy; });
 }
@@ -124,6 +124,26 @@ function contextField(row) {
   });
   field.append('上下文', input, 'K');
   return field;
+}
+
+// Picks the request format of a compatible provider; it applies from the next request.
+function wireApiField(row) {
+  const select = document.createElement('select');
+  select.className = 'wire';
+  select.title = '接口格式';
+  select.disabled = busy;
+  for (const [value, label] of [['chat', 'Chat'], ['responses', 'Responses']]) {
+    select.append(new Option(label, value, false, (row.wireApi || 'chat') === value));
+  }
+  select.onchange = () => runBusy('正在保存…', async () => {
+    try {
+      await api.setWireApi(row.id, select.value);
+      $('status').textContent = `${row.model} 改用 ${select.value === 'responses' ? 'Responses' : 'Chat Completions'} 接口。`;
+    } finally {
+      await renderConnections();
+    }
+  });
+  return select;
 }
 
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -235,7 +255,9 @@ async function renderConnections() {
       $('status').textContent = '已移除 ' + row.model;
       await renderConnections();
     }), 'quiet danger');
-    item.append(title, effortsField(row), contextField(row), add, chat, tools, remove);
+    item.append(title);
+    if (row.wireApiChoosable) item.append(wireApiField(row));
+    item.append(effortsField(row), contextField(row), add, chat, tools, remove);
     $('list').append(item);
   }
 }
