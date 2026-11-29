@@ -181,3 +181,11 @@ test('sends compatible providers plain Responses requests and skips what cannot 
     { type: 'function_call_output', call_id: 'call_1', output: '{"content":"text"}' },
   ]);
 });
+
+test('states host updates to compatible providers as a user message', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+  const update = { systemUpdate: 'Note from the host application.' };
+  assert.equal(requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update).input.at(-1).role, 'user');
+  assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
+});

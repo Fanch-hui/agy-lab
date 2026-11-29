@@ -6,14 +6,18 @@ const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, routingHeaders } = require('./provider-wire.cjs');
 const { generateResponses } = require('./responses.cjs');
 
-function requestFor(connection, request, reasoningEffort, cacheKey) {
+// `cache.systemUpdate` states, after the history, what changed in the stable system prompt
+// and tool list; a user message is the one role every provider accepts there.
+function requestFor(connection, request, reasoningEffort, cache = {}) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
+  const messages = messagesFor(request);
+  if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
   // Without `include_usage` most providers stream no token counts at all.
   const payload = {
-    model: connection.model, messages: messagesFor(request), stream: true, stream_options: { include_usage: true },
+    model: connection.model, messages, stream: true, stream_options: { include_usage: true },
   };
   // Compatible providers may reject parameters they do not know, so only OpenAI gets the key.
-  if (cacheKey && isOfficialOpenAI(connection)) payload.prompt_cache_key = cacheKey;
+  if (cache.key && isOfficialOpenAI(connection)) payload.prompt_cache_key = cache.key;
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;
@@ -73,13 +77,12 @@ function cachedTokens(usage) {
   return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
 }
 
-// `cache` is used fully on the Responses path; Chat Completions take only its key and session.
 async function generate({ connection, request, signal, onChunk, reasoningEffort, cache }) {
   if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache });
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
-  const payload = requestFor(connection, request, reasoningEffort, cache?.key);
+  const payload = requestFor(connection, request, reasoningEffort, cache);
   const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...routingHeaders(connection, cache?.session) };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {

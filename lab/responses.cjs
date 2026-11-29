@@ -151,7 +151,8 @@ function requestFor(connection, request, effort, cache = {}) {
     throw new Error('The selected provider does not support this response format');
   }
   const input = inputFor(request);
-  if (cache.systemUpdate) input.push({ role: 'developer', content: cache.systemUpdate });
+  // Other providers may not accept developer messages after the history.
+  if (cache.systemUpdate) input.push({ role: isCompatible(connection) ? 'user' : 'developer', content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
   if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key);
   const payload = {

@@ -191,8 +191,8 @@ test('accepts unencrypted endpoints only on this machine or a private network', 
 test('sends a prompt cache key only to OpenAI chat completions', async () => {
   const { requestFor } = require('../lab/provider.cjs');
   const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
-  const official = requestFor({ model: 'm', baseUrl: 'https://api.openai.com/v1' }, request, undefined, 'k');
-  const compatible = requestFor({ model: 'm', baseUrl: 'https://example.test/v1' }, request, undefined, 'k');
+  const official = requestFor({ model: 'm', baseUrl: 'https://api.openai.com/v1' }, request, undefined, { key: 'k' });
+  const compatible = requestFor({ model: 'm', baseUrl: 'https://example.test/v1' }, request, undefined, { key: 'k' });
   assert.equal(official.prompt_cache_key, 'k');
   assert.equal(compatible.prompt_cache_key, undefined);
 });
