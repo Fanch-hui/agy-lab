@@ -19,6 +19,8 @@ function reportError(error) {
 function updateControls() {
   $('googleAccounts').querySelectorAll('button').forEach(control => { control.disabled = busy; });
   $('googleAdd').disabled = busy;
+  $('googleImport').querySelectorAll('input, button').forEach(control => { control.disabled = busy; });
+  $('googleImportOpen').disabled = busy;
   $('historyMode').disabled = busy;
   $('baseUrl').disabled = busy || sourceMode !== 'custom';
   $('apiKey').disabled = busy || sourceMode !== 'custom';

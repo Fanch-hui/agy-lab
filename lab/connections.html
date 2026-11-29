@@ -18,7 +18,13 @@
       <div class="card">
         <ul id="googleAccounts"></ul>
         <p id="googleEmpty" class="row muted">在主窗口登录 Google 后，账号会显示在这里。</p>
+        <form id="googleImport" class="row" hidden>
+          <input id="googleToken" type="password" autocomplete="off" required placeholder="Refresh Token 或导出的 JSON" aria-label="Refresh Token 或导出的 JSON">
+          <input id="googleImportEmail" type="email" autocomplete="off" placeholder="邮箱" aria-label="Google 邮箱">
+          <button id="googleImportSubmit" class="primary" type="submit">导入</button>
+        </form>
         <div class="row end">
+          <button id="googleImportOpen" type="button">导入…</button>
           <button id="googleAdd" type="button">添加 Google 账号</button>
         </div>
       </div>

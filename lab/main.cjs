@@ -28,6 +28,7 @@ let pendingSignIn;
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
+const { parseGoogleImport } = require('./google-import.cjs');
 let discovery;
 
 if (process.platform === 'linux') {
@@ -79,6 +80,7 @@ function googleEmail(email) {
 register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
+register('google-import', (text, email) => google.importAccounts(parseGoogleImport(text, email)));
 register('google-remove', email => google.remove(googleEmail(email)));
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(safeStorage.getSelectedStorageBackend(), app.getPath('userData')) : undefined);

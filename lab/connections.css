@@ -51,7 +51,7 @@ section, form { margin-bottom: 20px; }
 .field input { flex: 0 1 300px; }
 .field select { font: inherit; color: inherit; height: 26px; padding: 0 6px; border: 0; border-radius: 6px; background: var(--field); outline: none; }
 .field select:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 45%, transparent); }
-input[type="url"], input[type="password"], input[type="search"], input[type="number"] {
+input[type="url"], input[type="password"], input[type="email"], input[type="search"], input[type="number"] {
   font: inherit; color: inherit; min-width: 0; height: 26px; padding: 0 8px;
   border: 0; border-radius: 6px; background: var(--field); outline: none;
 }
@@ -85,7 +85,10 @@ button.danger { color: var(--danger); }
 #list .efforts > div { position: absolute; z-index: 1; top: 26px; right: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 .5px var(--control-line), 0 6px 20px rgba(0, 0, 0, .18); }
 #list .efforts button { justify-self: start; padding: 0; }
 #list:not(:empty) + #empty { display: none; }
-#siwcEmpty[hidden], #googleEmpty[hidden] { display: none; }
+#siwcEmpty[hidden], #googleEmpty[hidden], #googleImport[hidden] { display: none; }
+#googleImport { margin: 0; }
+#googleToken { flex: 3; }
+#googleImportEmail { flex: 2; }
 
 .check { display: flex; align-items: center; gap: 8px; cursor: default; }
 .check input { margin: 0; accent-color: var(--accent); }

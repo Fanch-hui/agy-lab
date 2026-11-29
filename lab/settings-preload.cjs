@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('modelConnections', {
   googleAccounts: () => ipcRenderer.invoke('agy-lab:google-accounts'),
   googleSwitch: email => ipcRenderer.invoke('agy-lab:google-switch', email),
   googleAdd: () => ipcRenderer.invoke('agy-lab:google-add'),
+  googleImport: (text, email) => ipcRenderer.invoke('agy-lab:google-import', text, email),
   googleRemove: email => ipcRenderer.invoke('agy-lab:google-remove', email),
   storageWarning: () => ipcRenderer.invoke('agy-lab:storage-warning'),
   siwcAccounts: () => ipcRenderer.invoke('agy-lab:siwc-accounts'),
