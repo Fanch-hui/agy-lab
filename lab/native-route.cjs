@@ -32,7 +32,7 @@ function cacheKeyFor(connection) {
 function cacheFor(connection, request, effort, stability) {
   const key = cacheKeyFor(connection);
   // Some providers route a conversation's calls to one cache only by a session header
-  // (`provider-wire.routingHeaders`); the prompt cache key alone lands them on random servers.
+  // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
   const session = request.sessionId ? `agy-lab-${digest(connection.id, connection.model, request.sessionId)}` : undefined;
   const plain = { request, cache: { key, session } };
   if (connection.authType === 'siwc' || !stability) return plain;

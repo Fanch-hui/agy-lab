@@ -217,10 +217,13 @@ test('asks for streamed usage and reads DeepSeek cache hits', async (context) =>
   assert.equal(chunks.at(-1).usageMetadata.cachedContentTokenCount, 64);
 });
 
-test('routes a conversation to one server only where the provider asks for it', () => {
-  const { routingHeaders } = require('../lab/provider-wire.cjs');
-  assert.deepEqual(routingHeaders({ baseUrl: 'https://api.x.ai/v1' }, 'agy-lab-s'), { 'x-grok-conv-id': 'agy-lab-s' });
-  assert.deepEqual(routingHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, 'agy-lab-s'), { 'session-id': 'agy-lab-s' });
-  assert.deepEqual(routingHeaders({ baseUrl: 'https://api.deepseek.com' }, 'agy-lab-s'), {});
-  assert.deepEqual(routingHeaders({ baseUrl: 'https://api.x.ai/v1' }, undefined), {});
+test('names Lab and the conversation to third parties, and keeps the subscription headers', () => {
+  const { clientHeaders } = require('../lab/provider-wire.cjs');
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://api.x.ai/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'x-grok-conv-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'http://127.0.0.1:3425/v1' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://api.deepseek.com' }, undefined), { 'user-agent': 'agy-lab' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, 'agy-lab-s'), { 'session-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, undefined), {});
 });

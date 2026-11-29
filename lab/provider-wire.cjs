@@ -226,14 +226,21 @@ async function httpError(response) {
 }
 
 const XAI_ORIGIN = 'https://api.x.ai';
+// Gateways that pool accounts, such as Magpie, name the caller by the first word of its
+// User-Agent; Node's own ("node") read as an unnamed script.
+const USER_AGENT = 'agy-lab';
 
-// Providers that keep their prompt cache per server route a conversation to one server by a
-// session header. `session` is a hash, never the language server's own session ID.
-function routingHeaders(connection, session) {
-  if (!session) return {};
-  if (connection.authType === 'siwc') return { 'session-id': session };
-  if (new URL(connection.baseUrl).origin === XAI_ORIGIN) return { 'x-grok-conv-id': session };
-  return {};
+// Headers that say who calls and which conversation a call belongs to. `session` is a hash,
+// never the language server's own session ID. The subscription keeps its own client headers.
+// `x-session-id` lets gateways keep a conversation on one account and group its usage;
+// xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`.
+function clientHeaders(connection, session) {
+  if (connection.authType === 'siwc') return session ? { 'session-id': session } : {};
+  const headers = { 'user-agent': USER_AGENT };
+  if (!session) return headers;
+  headers['x-session-id'] = session;
+  if (new URL(connection.baseUrl).origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
+  return headers;
 }
 
 function responseChunk(parts, finishReason) {
@@ -242,4 +249,4 @@ function responseChunk(parts, finishReason) {
   return { candidates: [candidate] };
 }
 
-module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, routingHeaders };
+module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders };
