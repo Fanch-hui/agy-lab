@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -179,19 +180,21 @@ process.stdout.write(JSON.stringify([run(false, false), run(true, false), run(tr
 
 class LinuxSourceTest(unittest.TestCase):
     def setUp(self):
-        self.source = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        contexts = ExitStack()
+        self.addCleanup(contexts.close)
+        self.source = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
         (self.source / "antigravity").touch()
         self.archive = self.write("app.asar", b"official archive")
         self.server = self.write("bin/language_server", b"official server")
         self.unpacked = self.write("app.asar.unpacked/assets/data.bin", b"official asset")
-        self.enterContext(patch("platform_linux.LINUX_APP_SHA256", {
+        contexts.enter_context(patch("platform_linux.LINUX_APP_SHA256", {
             "2.36.0": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
         }))
-        self.enterContext(patch("platform_linux.LINUX_X64_SERVER_SHA256", {
+        contexts.enter_context(patch("platform_linux.LINUX_X64_SERVER_SHA256", {
             "2.36.0": hashlib.sha256(self.server.read_bytes()).hexdigest(),
         }))
         tree_stream = b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()
-        self.enterContext(patch("platform_linux.ANTIGRAVITY_UNPACKED_TREE_SHA256", hashlib.sha256(tree_stream).hexdigest()))
+        contexts.enter_context(patch("platform_linux.ANTIGRAVITY_UNPACKED_TREE_SHA256", hashlib.sha256(tree_stream).hexdigest()))
 
     def write(self, relative, data):
         path = self.source / "resources" / relative

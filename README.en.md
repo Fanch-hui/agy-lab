@@ -72,9 +72,17 @@ In **Accounts & Model Connections → Conversation History and Projects** (*账�
 - If Lab and the original app are signed in to different Google accounts, each will see the other account's conversations once synced. A third-party model conversation continued in Lab can only switch to one of the original app's models when opened there.
 - This affects local workspaces only; WSL and SSH host history stays separate.
 
+## One-click standalone installation
+
+Install a supported official Antigravity version first. Extract the entire project ZIP to a writable folder. On macOS, double-click **Install.command**; on Windows x64, double-click **Install.cmd**. On Linux x64, run `sh Install.command` from the extracted folder. The installer identifies the original app, obtains and verifies the build materials, and builds a separate **Antigravity Lab** on your computer.
+
+The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. Existing destinations are preserved. Use `--install-dir` for a different parent or `--source` to locate a custom Antigravity installation.
+
+The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. Optional `--zh` and `--linux-server` builds are described below. RT import requires the [Google client configuration](#google-accounts).
+
 ## Local Build
 
-Requires Python 3.11+, Node.js 22.12+, and `@electron/asar`. Building on macOS also requires Xcode Command Line Tools.
+Requires Python 3.9+, Node.js 22.12+, and `@electron/asar`. Building on macOS also requires Xcode Command Line Tools.
 
 1. Run `npm install` at the repository root to install build tools; alternatively, use a globally installed `asar` on `PATH`.
 2. Download the Electron zip for your platform and `SHASUMS256.txt` from the [official Electron 44.9.1 release page](https://github.com/electron/electron/releases/tag/v44.9.1), place them in `build/source/`, and rename the checksum manifest to `electron-44.9.1-SHASUMS256.txt`.

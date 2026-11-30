@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 import hashlib
 import json
 import subprocess
@@ -90,7 +91,9 @@ class WindowsInstallerTest(unittest.TestCase):
 
 class WindowsArchiveTest(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        contexts = ExitStack()
+        self.addCleanup(contexts.close)
+        self.root = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
         self.archive = self.root / "electron.zip"
         self.destination = self.root / "extract"
 
@@ -113,15 +116,17 @@ class WindowsSourceTest(unittest.TestCase):
     unpacked_file = "app.asar.unpacked/nested/file.bin"
 
     def setUp(self):
-        self.source = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        contexts = ExitStack()
+        self.addCleanup(contexts.close)
+        self.source = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
         self.resources = self.source / "resources"
         official_files = {"app.asar": b"app archive", "bin/language_server.exe": b"language server"}
         for relative_path, contents in official_files.items():
             write_fixture(self.resources, relative_path, contents)
         write_fixture(self.resources, self.unpacked_file, b"unpacked")
         hashes = {name: hashlib.sha256(contents).hexdigest() for name, contents in official_files.items()}
-        self.enterContext(patch("platform_windows.WINDOWS_INPUT_SHA256", {"2.35.2": hashes}))
-        self.enterContext(patch("platform_windows.WINDOWS_UNPACKED_TREE_SHA256", {"2.35.2": unpacked_tree_digest()}))
+        contexts.enter_context(patch("platform_windows.WINDOWS_INPUT_SHA256", {"2.35.2": hashes}))
+        contexts.enter_context(patch("platform_windows.WINDOWS_UNPACKED_TREE_SHA256", {"2.35.2": unpacked_tree_digest()}))
 
     def test_accepts_exact_official_inputs(self):
         self.assertEqual(identify_verified_source(self.source), "2.35.2")

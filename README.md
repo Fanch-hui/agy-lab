@@ -6,6 +6,20 @@
 
 > **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。仓库仅发布项目源码和本地构建脚本，不分发 Antigravity 二进制、`app.asar`、图标、Electron 压缩包或构建好的应用。请使用自己合法取得的 Antigravity 安装包在本机生成副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。
 
+## 一键安装独立版
+
+先安装受支持版本的官方 Antigravity，再将本项目的 ZIP **完整解压**到可写目录：
+
+| 系统 | 启动安装器 | 默认安装位置 |
+| --- | --- | --- |
+| macOS | 双击 `Install.command` | `~/Applications/Antigravity Lab.app` |
+| Windows x64 | 双击 `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
+| Linux x64 | 在解压目录运行 `sh Install.command` | `~/.local/opt/Antigravity Lab` |
+
+安装器识别原版、下载并校验缺少的构建材料，在本机生成独立应用；构建完成后即可打开安装位置中的 **Antigravity Lab**，不必保留安装器。macOS 首次可能弹出 Apple 命令行工具安装窗口，装好后回到安装器按回车。Windows 和 Linux 缺少合适的 Python 时会在解压目录内准备，缺少 Node.js 时各平台也会在此准备。首次下载需要联网。
+
+自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。默认构建本地工作区版；中文界面和 macOS / Windows 的 Linux 远端服务可分别传入 `--zh`、`--linux-server`，用法和支持版本见[本地构建](#本地构建)。RT 导入仍取决于[构建时的 Google 客户端配置](#google-账号)。
+
 ## 连接第三方模型
 
 1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 账号与模型连接…**。在 Windows 和 Linux 上，这些入口位于系统托盘菜单；没有托盘（例如默认的 GNOME）时，可在应用启动器中右键点击 **Antigravity Lab → 账号与模型连接…**。
@@ -72,7 +86,7 @@ Lab 启动时把全局规则 `~/.gemini/GEMINI.md` 和全局 Skills 目录链接
 
 ## 本地构建
 
-需要 Python 3.11+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
+需要 Python 3.9+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
 
 1. 在仓库根目录运行 `npm install` 安装构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1)获取对应平台的 Electron zip 和 `SHASUMS256.txt`，放进 `build/source/`，将校验清单改名为 `electron-44.9.1-SHASUMS256.txt`。

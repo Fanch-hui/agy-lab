@@ -25,7 +25,7 @@ DEFAULT_OUTPUT = PROJECT_ROOT / "dist" / DISPLAY_NAME
 LINUX_APP_SHA256 = {"2.36.0": ANTIGRAVITY_2360_ASAR_SHA256}
 
 
-def identify_verified_source(source):
+def identify_source_version(source):
     if not (source / "antigravity").is_file():
         raise RuntimeError("The source must be an extracted Linux x64 Antigravity directory")
     resources = source / "resources"
@@ -33,7 +33,12 @@ def identify_verified_source(source):
     versions = [version for version, digest in LINUX_APP_SHA256.items() if digest == archive_digest]
     if len(versions) != 1:
         raise RuntimeError("resources/app.asar does not match a supported official Linux x64 SHA-256")
-    version = versions[0]
+    return versions[0]
+
+
+def identify_verified_source(source):
+    version = identify_source_version(source)
+    resources = source / "resources"
     server = resources / "bin" / LINUX_SERVER_NAME
     actual = sha256_file(server)
     expected = LINUX_X64_SERVER_SHA256[version]

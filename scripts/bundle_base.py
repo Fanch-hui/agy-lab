@@ -95,16 +95,16 @@ def bundle_chinese(project, renderer_source, scratch, app_root):
         app_root / "dist" / "lab" / "zh-runtime.js")
 
 
-def find_asar():
+def find_asar(search_path=None):
     local_mjs = PROJECT_ROOT / "node_modules" / "@electron" / "asar" / "bin" / "asar.mjs"
     if local_mjs.is_file():
-        node = shutil.which("node")
+        node = shutil.which("node", path=search_path)
         if node:
             return [node, str(local_mjs)]
     local_bin = PROJECT_ROOT / "node_modules" / ".bin" / "asar"
     if local_bin.is_file():
         return [str(local_bin)]
-    executable = shutil.which("asar")
+    executable = shutil.which("asar", path=search_path)
     if executable:
         return [executable]
     raise RuntimeError(
