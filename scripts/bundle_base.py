@@ -393,7 +393,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True):
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
     shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
-                    ignore=shutil.ignore_patterns("google-oauth-client.json"))
+                    ignore=shutil.ignore_patterns("google-oauth-client.json", "__pycache__", "*.pyc"))
     bundle_google_oauth_client(app_root / "dist" / "lab")
     patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)

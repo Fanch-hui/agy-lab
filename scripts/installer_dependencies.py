@@ -34,8 +34,6 @@ def archive_for_source(source):
 
 
 def check_build_tools(source):
-    if sys.version_info < (3, 9):
-        raise RuntimeError("安装需要 Python 3.9 或更新版本，请从 python.org 安装后重试。")
     if (Path(source) / "Contents" / "Resources" / "bin" / "language_server").is_file():
         xcrun = shutil.which("xcrun")
         if not xcrun or subprocess.run(

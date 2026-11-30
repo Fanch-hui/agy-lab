@@ -10,7 +10,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from bundle_base import DEFAULT_CHECKSUMS, extract_zip_safely, sha256_file
+from bundle_base import extract_zip_safely, sha256_file
 
 
 NODE_VERSION = "22.23.2"
@@ -115,7 +115,7 @@ def _extract_tar(archive, destination):
         source.extractall(destination)
 
 
-def prepare_project_node(cache_dir=DEFAULT_CHECKSUMS.parent):
+def prepare_project_node(cache_dir):
     target = node_platform()
     extension, expected_hash = NODE_ARCHIVES[target]
     folder = f"node-v{NODE_VERSION}-{target}"
@@ -152,7 +152,7 @@ def prepare_project_node(cache_dir=DEFAULT_CHECKSUMS.parent):
     return bin_dir
 
 
-def prepare_node_environment(need_npm, cache_dir=DEFAULT_CHECKSUMS.parent):
+def prepare_node_environment(need_npm, cache_dir):
     environment = os.environ.copy()
     search_path = environment.get("PATH", "")
     node = shutil.which("node", path=search_path)
