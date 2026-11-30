@@ -4,16 +4,6 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { labSlot } = require('./google-credential-slot.cjs');
 const restarter = require('./ls-restart.cjs');
-const { exchangeGoogleRefreshToken } = require('./google-oauth.cjs');
-
-const clientFile = path.join(__dirname, 'google-oauth-client.json');
-function exchangeWithGoogle(token) {
-  if (!fs.existsSync(clientFile)) throw new Error('此发行版未配置 RT 导入。请使用「添加 Google 账号」登录。');
-  let client;
-  try { client = JSON.parse(fs.readFileSync(clientFile, 'utf8')); }
-  catch { throw new Error('发行版的 Google OAuth 客户端配置无法读取。'); }
-  return exchangeGoogleRefreshToken(token, { client });
-}
 
 function credentialOf(slot, value) {
   try {
@@ -28,7 +18,7 @@ function credentialOf(slot, value) {
 }
 const emailOf = (slot, value) => credentialOf(slot, value).email;
 
-function createGoogleAccounts({ storageFile, encryption, slot, restartWith, exchange = exchangeWithGoogle }) {
+function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
   let mutating = false;
   let queue = Promise.resolve();
   function serialize(action) {
@@ -68,7 +58,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, exch
     const value = await slot.read();
     if (value === undefined) return { data, current: undefined };
     const { email: current, refreshToken, hasAccess } = credentialOf(slot, value);
-    // A slot left by the old importer cannot sign in. Never copy it over a repaired backup.
+    // An incomplete credential cannot sign in or replace a usable backup.
     if (!hasAccess) return { data, slotEmail: current };
     const matching = data.accounts.filter(row => credentialOf(slot, row.value).refreshToken === refreshToken);
     const saved = data.accounts.find(row => row.email === current) ?? matching[0];
@@ -86,7 +76,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, exch
     const { data, current } = await sync();
     return { supported: true, accounts: data.accounts.map(row => ({
       email: row.email, current: row.email === current,
-      ...(!credentialOf(slot, row.value).hasAccess && { needsVerification: true }),
+      ...(!credentialOf(slot, row.value).hasAccess && { needsSignIn: true }),
     })) };
   }
   function list() {
@@ -110,19 +100,8 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, exch
       const target = data.accounts.find(row => row.email === email);
       if (!target) throw new Error('该 Google 账号已移除。');
       if (current === email) return listNow();
-      const credential = credentialOf(slot, target.value);
-      if (target.imported || !credential.hasAccess) {
-        const verified = await verify(credential.refreshToken);
-        await restartWith(async () => {
-          // The outgoing account may have renewed its credentials during the Google request.
-          const latest = (await sync()).data;
-          saveVerified(latest, verified, latest.accounts.find(row => row.email === email));
-          writeStore(latest);
-          await slot.write(verified.value);
-        });
-      } else {
-        await restartWith(() => slot.write(target.value));
-      }
+      if (!credentialOf(slot, target.value).hasAccess) throw new Error('该账号需要重新登录，请选择「添加 Google 账号」。');
+      await restartWith(() => slot.write(target.value));
       return listNow();
     });
   }
@@ -131,50 +110,6 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, exch
       const { slotEmail } = await sync();
       if (slotEmail !== undefined) await restartWith(() => slot.remove());
       return listNow();
-    });
-  }
-  async function verify(refreshToken) {
-    const payload = await exchange(refreshToken);
-    return { email: payload.id_token_email, value: slot.valueOf(JSON.stringify(payload)), imported: true };
-  }
-  function saveVerified(data, verified, previous, keepExisting) {
-    const named = data.accounts.find(row => row.email.toLowerCase() === verified.email);
-    if (named && named !== previous && !credentialOf(slot, named.value).hasAccess) {
-      throw new Error('此邮箱已有另一条未验证的旧记录，请先验证或移除那条记录。');
-    }
-    if (named && named !== previous) {
-      if (previous) data.accounts = data.accounts.filter(row => row !== previous);
-      if (keepExisting?.(named)) return previous ? 'merged' : 'skipped';
-    }
-    const row = named ?? previous;
-    if (row) Object.assign(row, verified);
-    else data.accounts.push(verified);
-    return 'saved';
-  }
-  async function importAccounts(tokens) {
-    return mutation(async () => {
-      const { data, current } = await sync();
-      let imported = 0, changed = false;
-      const seenTokens = new Set(), verifiedEmails = new Set();
-      const keepExisting = row => row.email === current || !row.imported || verifiedEmails.has(row.email);
-      for (const [index, token] of tokens.entries()) {
-        if (seenTokens.has(token)) continue;
-        seenTokens.add(token);
-        const previous = data.accounts.find(row => credentialOf(slot, row.value).refreshToken === token);
-        if (previous && credentialOf(slot, previous.value).hasAccess) continue;
-        try {
-          const verified = await verify(token);
-          const outcome = saveVerified(data, verified, previous, keepExisting);
-          if (outcome === 'saved') imported++;
-          if (outcome !== 'skipped') changed = true;
-          verifiedEmails.add(verified.email);
-        } catch (error) {
-          if (tokens.length === 1) throw error;
-          throw new Error(`第 ${index + 1} 项：${error.message} 本次导入未保存。`);
-        }
-      }
-      if (changed) writeStore(data);
-      return { ...await listNow(), imported, skipped: tokens.length - imported };
     });
   }
   async function remove(email) {
@@ -187,7 +122,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, exch
       return listNow();
     });
   }
-  return { list, switchTo, prepareAdd, importAccounts, remove };
+  return { list, switchTo, prepareAdd, remove };
 }
 
 let singleton;
@@ -197,7 +132,7 @@ function defaults() {
     if (!slot) {
       const unsupported = async () => { throw new Error('此平台暂不支持切换 Google 账号。'); };
       singleton = { list: async () => ({ supported: false, accounts: [] }),
-        switchTo: unsupported, prepareAdd: unsupported, importAccounts: unsupported, remove: unsupported };
+        switchTo: unsupported, prepareAdd: unsupported, remove: unsupported };
     } else {
       const { app, safeStorage } = require('electron');
       singleton = createGoogleAccounts({ storageFile: path.join(app.getPath('userData'), 'google-accounts.json'), slot,
@@ -207,8 +142,8 @@ function defaults() {
   }
   return singleton;
 }
-module.exports = { createGoogleAccounts, canImport: () => fs.existsSync(clientFile),
-  ...Object.fromEntries(['list', 'switchTo', 'prepareAdd', 'importAccounts', 'remove'].map(key => [key, (...args) => {
+module.exports = { createGoogleAccounts,
+  ...Object.fromEntries(['list', 'switchTo', 'prepareAdd', 'remove'].map(key => [key, (...args) => {
     if (process.platform === 'win32' && require('./wsl.cjs').isActive()) {
       if (key === 'list') return Promise.resolve({ supported: false, accounts: [] });
       return Promise.reject(new Error('WSL 工作区暂不支持切换 Google 账号。'));

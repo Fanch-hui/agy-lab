@@ -37,7 +37,6 @@ let pendingSignIn;
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
-const { parseGoogleImport } = require('./google-import.cjs');
 let discovery;
 
 if (process.platform === 'linux') {
@@ -86,10 +85,9 @@ function googleEmail(email) {
   if (typeof email !== 'string') throw new Error('该 Google 账号已移除。');
   return email;
 }
-register('google-accounts', async () => ({ ...await google.list(), canImport: google.canImport() }));
+register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
-register('google-import', text => google.importAccounts(parseGoogleImport(text)));
 register('google-remove', email => google.remove(googleEmail(email)));
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(safeStorage.getSelectedStorageBackend(), app.getPath('userData')) : undefined);

@@ -7,8 +7,6 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { createGoogleAccounts } = require('../lab/google-accounts.cjs');
 const { createKeychainSlot } = require('../lab/google-credential-slot.cjs');
-const { parseGoogleImport } = require('../lab/google-import.cjs');
-const { exchangeGoogleRefreshToken } = require('../lab/google-oauth.cjs');
 
 function payload(email, refreshToken) {
   return { token: { refresh_token: refreshToken, access_token: 'access-fixture', token_type: 'Bearer',
@@ -23,7 +21,7 @@ function value(email, token = 'refresh-fixture') {
 function legacy(email, token) {
   return { email, value: encoded({ token: { refresh_token: token }, id_token_email: email }) };
 }
-function fixture(t, exchangeOverride) {
+function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-google-accounts-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const storageFile = path.join(directory, 'google-accounts.json');
@@ -46,25 +44,18 @@ function fixture(t, exchangeOverride) {
   const slot = {
     value: undefined, writes: 0, removals: 0,
     payloadOf: createKeychainSlot({ service: 'test', account: 'test' }).payloadOf,
-    valueOf: createKeychainSlot({ service: 'test', account: 'test' }).valueOf,
     async read() { return this.value; },
     async write(next) { this.writes++; this.value = next; },
     async remove() { this.removals++; this.value = undefined; },
   };
   const restart = { count: 0, gate: undefined };
   const restartWith = async action => { restart.count++; await restart.gate; return action(); };
-  const authorizations = new Map();
-  const exchange = async token => {
-    const verified = authorizations.get(token);
-    if (!verified) throw new Error('Google 未接受 Refresh Token。');
-    return verified;
-  };
-  const accounts = createGoogleAccounts({ storageFile, encryption, slot, restartWith, exchange: exchangeOverride ?? exchange });
+  const accounts = createGoogleAccounts({ storageFile, encryption, slot, restartWith });
   const stored = () => JSON.parse(encryption.decrypt(Buffer.from(JSON.parse(fs.readFileSync(storageFile)).encrypted, 'base64')));
   const seedStore = data => fs.writeFileSync(storageFile, JSON.stringify({
     version: 1, encrypted: encryption.encrypt(JSON.stringify(data)).toString('base64'),
   }));
-  return { accounts, slot, restart, storageFile, stored, seedStore, authorizations, writes: () => writes };
+  return { accounts, slot, restart, storageFile, stored, seedStore, writes: () => writes };
 }
 
 test('a Linux slot without Secret Service reports unsupported without touching stored accounts', async t => {
@@ -234,116 +225,48 @@ test('the default Windows manager checks WSL status on every call', async t => {
   assert.deepEqual(await defaults.list(), { supported: true, accounts: [] });
 });
 
-test('imports verified identities without switching, deduplicated by token and verified email', async t => {
-  const { accounts, slot, restart, stored, authorizations } = fixture(t);
-  slot.value = value('a@example.test', 'first');
-  authorizations.set('other', payload('a@example.test', 'other'));
-  authorizations.set('third', payload('c@example.test', 'rotated'));
-  const result = await accounts.importAccounts(['first', 'other', 'third', 'third']);
-  assert.deepEqual(result, { supported: true, imported: 1, skipped: 3, accounts: [
-    { email: 'a@example.test', current: true }, { email: 'c@example.test', current: false },
-  ] });
-  assert.equal(slot.writes, 0);
+test('keeps the current account when an incomplete older credential cannot be switched', async t => {
+  const { accounts, slot, seedStore, stored, restart } = fixture(t);
+  const old = legacy('old@example.test', 'old');
+  const current = { email: 'current@example.test', value: value('current@example.test', 'current') };
+  seedStore({ accounts: [old, current] });
+  slot.value = current.value;
+
+  assert.deepEqual((await accounts.list()).accounts, [
+    { email: old.email, current: false, needsSignIn: true },
+    { email: current.email, current: true },
+  ]);
+  await assert.rejects(accounts.switchTo(old.email), /需要重新登录/);
+  assert.equal(slot.value, current.value);
   assert.equal(restart.count, 0);
-  assert.equal(stored().accounts[1].value, value('c@example.test', 'rotated'));
-  // The first exchange rotated the RT. A switch must verify the saved token before stopping the server.
-  await assert.rejects(accounts.switchTo('c@example.test'), /Google 未接受/);
-  assert.equal(restart.count, 0);
-  assert.equal(slot.value, value('a@example.test', 'first'));
-  authorizations.set('rotated', payload('c@example.test', 'next'));
-  await accounts.switchTo('c@example.test');
-  assert.equal(slot.value, value('c@example.test', 'next'));
+  assert.deepEqual(stored().accounts, [old, current]);
+
+  await accounts.remove(old.email);
+  assert.equal(slot.value, current.value);
+  assert.deepEqual(stored().accounts, [current]);
 });
 
-test('does not save a partially verified batch or disturb the current account', async t => {
-  const { accounts, slot, authorizations, stored, restart } = fixture(t);
-  slot.value = value('current@example.test', 'current');
-  authorizations.set('good', payload('good@example.test', 'good'));
-  await assert.rejects(accounts.importAccounts(['good', 'bad']), /第 2 项.*未保存/);
-  assert.deepEqual(stored().accounts, [{ email: 'current@example.test', value: slot.value }]);
-  assert.equal(restart.count, 0);
-});
-
-test('reimport replaces a revoked token for an inactive imported account', async t => {
-  const { accounts, slot, authorizations } = fixture(t);
-  const email = 'renewed@example.test';
-  authorizations.set('original', payload(email, 'original'));
-  await accounts.importAccounts(['original']);
-  authorizations.delete('original');
-  authorizations.set('replacement', payload(email, 'replacement'));
-  const result = await accounts.importAccounts(['replacement']);
-  assert.deepEqual(result.accounts, [{ email, current: false }]);
-  await accounts.switchTo(email);
-  assert.equal(slot.value, value(email, 'replacement'));
-});
-
-test('switches a pasted manager export using fresh Google credentials and identity', async t => {
-  let exchanges = 0;
-  const exchange = token => exchangeGoogleRefreshToken(token, {
-    client: { client_id: 'desktop-fixture' },
-    fetchImpl: async (url, options) => {
-      if (url === 'https://oauth2.googleapis.com/token') {
-        assert.equal(options.body.get('refresh_token'), '1//export-fixture');
-        return Response.json({ access_token: 'access-' + ++exchanges, expires_in: 3600,
-          token_type: 'Bearer', id_token: 'id-' + exchanges, scope: 'https://www.googleapis.com/auth/aicode' });
-      }
-      assert.equal(url, 'https://openidconnect.googleapis.com/v1/userinfo');
-      assert.equal(options.headers.authorization, 'Bearer access-' + exchanges);
-      return Response.json({ email_verified: true, email: 'Real@example.test' });
-    },
-  });
-  const { accounts, slot } = fixture(t, exchange);
-  const input = JSON.stringify({ email: 'wrong@example.test', refresh_token: '1//export-fixture' });
-  assert.deepEqual((await accounts.importAccounts(parseGoogleImport(input))).accounts,
-    [{ email: 'real@example.test', current: false }]);
-  assert.equal(slot.value, undefined);
-  await accounts.switchTo('real@example.test');
-  const native = JSON.parse(slot.payloadOf(slot.value));
-  assert.equal(native.auth_method, 'consumer');
-  assert.equal(native.id_token_email, 'real@example.test');
-  assert.equal(native.id_token, 'id-2');
-  assert.equal(native.token.access_token, 'access-2');
-  assert.equal(native.token.refresh_token, '1//export-fixture');
-  assert.ok(Date.parse(native.token.expiry) > Date.now());
-});
-
-test('repairs an active RT-only legacy slot using the email Google verified', async t => {
-  const { accounts, slot, seedStore, stored, authorizations, restart } = fixture(t);
-  const old = legacy('typed@example.test', 'original');
+test('a new native login replaces an incomplete credential for the same account', async t => {
+  const { accounts, slot, seedStore, stored } = fixture(t);
+  const old = legacy('old@example.test', 'old');
   seedStore({ accounts: [old] });
   slot.value = old.value;
-  assert.deepEqual((await accounts.list()).accounts, [{ email: old.email, current: false, needsVerification: true }]);
-  await assert.rejects(accounts.switchTo(old.email), /Google 未接受/);
-  assert.equal(restart.count, 0);
-  assert.deepEqual(stored().accounts, [old]);
-  authorizations.set('original', payload('real@example.test', 'rotated'));
-  assert.deepEqual((await accounts.switchTo(old.email)).accounts, [{ email: 'real@example.test', current: true }]);
-  assert.equal(slot.value, value('real@example.test', 'rotated'));
-  assert.equal(stored().accounts.length, 1);
+
+  assert.deepEqual((await accounts.list()).accounts, [{ email: old.email, current: false, needsSignIn: true }]);
+  await accounts.prepareAdd();
+  const current = value(old.email, 'new');
+  slot.value = current;
+  assert.deepEqual((await accounts.list()).accounts, [{ email: old.email, current: true }]);
+  assert.deepEqual(stored().accounts, [{ email: old.email, value: current }]);
 });
 
-test('reimport repairs a backup even while the RT-only slot still holds the old credential', async t => {
-  const { accounts, slot, seedStore, authorizations, stored } = fixture(t);
-  const old = legacy('wrong@example.test', 'original');
-  seedStore({ accounts: [old] });
-  slot.value = old.value;
-  authorizations.set('original', payload('real@example.test', 'rotated'));
-  const result = await accounts.importAccounts(['original']);
-  assert.deepEqual(result.accounts, [{ email: 'real@example.test', current: false }]);
-  assert.equal(result.imported, 1);
-  assert.equal(slot.value, old.value);
-  assert.equal(stored().accounts[0].value, value('real@example.test', 'rotated'));
-});
-
-test('merges a verified legacy alias into an existing native account', async t => {
-  const { accounts, slot, seedStore, authorizations, stored } = fixture(t);
-  const old = legacy('bob@example.test', 'imported-alice');
-  const alice = { email: 'alice@example.test', value: value('alice@example.test', 'old-alice') };
-  seedStore({ accounts: [old, alice] });
-  authorizations.set('imported-alice', payload(alice.email, 'new-alice'));
-  await accounts.switchTo(old.email);
-  assert.equal(slot.value, value(alice.email, 'new-alice'));
-  assert.deepEqual(stored().accounts.map(row => row.email), [alice.email]);
+test('switches a previously saved complete account', async t => {
+  const { accounts, slot, seedStore } = fixture(t);
+  const saved = { email: 'saved@example.test', value: value('saved@example.test'), imported: true };
+  seedStore({ accounts: [saved] });
+  await accounts.switchTo(saved.email);
+  assert.equal(slot.value, saved.value);
+  assert.deepEqual((await accounts.list()).accounts, [{ email: saved.email, current: true }]);
 });
 
 test('cleans up duplicate token aliases saved by an earlier version', async t => {

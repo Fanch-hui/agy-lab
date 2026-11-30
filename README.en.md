@@ -39,11 +39,8 @@ Both Google and ChatGPT allow keeping multiple accounts signed in, with one "cur
 
 - **Remember account**: After signing in through the main window, the account appears under **Google Accounts** (*Google 账号*) marked as current.
 - **Add**: Click **Add Google Account** (*添加 Google 账号*); the main window becomes signed out (with the previous account saved), allowing you to sign in to another account in the main window.
-- **Import**: Click **Import Refresh Token** (*导入 Refresh Token*), paste a personal account’s refresh token or an export from an account manager such as Cockpit Tools or Antigravity Manager, then click **Verify with Google and import**. Lab obtains an access token and a verified email directly from Google before saving. Importing leaves the current account selected. Choose **Verify and switch** (*验证并切换*) to repair an entry saved by an older build. A verification failure leaves the current account in place. Tokens missing the desktop `aicode` scope need a new authorization.
 - **Switch**: Click **Switch** (*切换*) on the target account's row. The language server restarts, and the main window reloads into that account. Local conversation history is shared across all accounts.
 - **Remove**: Forgets the account locally only; it does not revoke Google authorization.
-
-**Packaging the installer**: Place the Google **installed** client JSON authorized for desktop redistribution at `build/source/google-oauth-client.json`, or set `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to its location. It must match the client that issued the RT and the client used for native renewal. After committing your code, run `python3 scripts/package_installer.py`. It packages the current commit as `dist/Antigravity-Lab-Installer.zip` and includes the client ID and optional client secret for the installed app. Packaging stops if the configuration is missing. A build from the GitHub source archive can still use **Add Google Account** for native sign-in without this configuration.
 
 Do not use the main window's built-in sign-out button when switching accounts: it causes Google to invalidate that account's credentials, preventing you from switching back to it later.
 
@@ -78,7 +75,9 @@ Install a supported official Antigravity version first. Extract the entire proje
 
 The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. Existing destinations are preserved. Use `--install-dir` for a different parent or `--source` to locate a custom Antigravity installation.
 
-The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. Optional `--zh` and `--linux-server` builds are described below. Installers built with the [packaging command](#google-accounts) include the RT import configuration.
+The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. Optional `--zh` and `--linux-server` builds are described below.
+
+To package the installer, run `python3 scripts/package_installer.py` from the repository root. It creates `dist/Antigravity-Lab-Installer.zip` from the current commit.
 
 ## Local Build
 

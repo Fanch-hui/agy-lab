@@ -85,9 +85,7 @@ button.danger { color: var(--danger); }
 #list .efforts > div { position: absolute; z-index: 1; top: 26px; right: 0; display: grid; gap: 6px; padding: 10px 12px; border-radius: 8px; background: var(--card); box-shadow: 0 0 0 .5px var(--control-line), 0 6px 20px rgba(0, 0, 0, .18); }
 #list .efforts button { justify-self: start; padding: 0; }
 #list:not(:empty) + #empty { display: none; }
-#siwcEmpty[hidden], #googleEmpty[hidden], #googleImport[hidden] { display: none; }
-#googleImport { margin: 0; }
-#googleToken { flex: 1; }
+#siwcEmpty[hidden], #googleEmpty[hidden] { display: none; }
 
 .check { display: flex; align-items: center; gap: 8px; cursor: default; }
 .check input { margin: 0; accent-color: var(--accent); }
