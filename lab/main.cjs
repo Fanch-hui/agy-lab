@@ -12,9 +12,18 @@ require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
 const history = require('./history-sync.cjs');
 const historyMode = history.readMode(app.getPath('userData'));
-history.applyHistoryMode(
-  path.join(app.getPath('userData'), 'gemini', 'agy-lab'), path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
-if (historyMode === 'shared') history.warnIfOriginalRunning(app, dialog);
+// Registered before the host's whenReady handler starts the language server.
+app.once('ready', () => {
+  if (historyMode === 'shared' && !history.confirmSharedStartup(dialog)) return app.exit(0);
+  try {
+    history.applyHistoryMode(
+      path.join(app.getPath('userData'), 'gemini', 'agy-lab'),
+      path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
+  } catch (error) {
+    try { dialog.showErrorBox('AGY Lab 无法启动', error.message); }
+    finally { app.exit(1); }
+  }
+});
 const connections = require('./connections.cjs');
 const { generate } = require('./provider.cjs');
 const { probeTools } = require('./tool-probe.cjs');
