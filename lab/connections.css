@@ -46,6 +46,11 @@ section, form { margin-bottom: 20px; }
 #siwcAccounts:not(:empty) ~ .row.end, #googleAccounts:not(:empty) ~ .row.end { border-top: 1px solid var(--line); }
 .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .end { justify-content: flex-end; }
+#googleImport { border-top: 1px solid var(--line); padding: 12px 14px; }
+#googleImport textarea { display: block; width: 100%; min-height: 60px; margin: 5px 0; padding: 8px; resize: vertical; font: inherit; color: inherit; background: var(--field); border: 1px solid var(--line); border-radius: 6px; }
+#googleImport .row { padding: 8px 0 0; min-height: 32px; flex-wrap: wrap; }
+#googleBackupStatus { overflow-wrap: anywhere; }
+#googleBackupChoice { max-width: 100%; margin-bottom: 6px; }
 
 .field { justify-content: space-between; gap: 16px; }
 .field input { flex: 0 1 300px; }

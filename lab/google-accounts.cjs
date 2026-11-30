@@ -53,22 +53,27 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
       fs.renameSync(temp, storageFile);
     } finally { fs.rmSync(temp, { force: true }); }
   }
+  function saveCredential(data, value) {
+    const { email, refreshToken } = credentialOf(slot, value);
+    const matching = data.accounts.filter(row => credentialOf(slot, row.value).refreshToken === refreshToken);
+    const saved = data.accounts.find(row => row.email === email)
+      ?? data.accounts.find(row => row.email.toLowerCase() === email.toLowerCase()) ?? matching[0];
+    const duplicates = new Set(matching.filter(row => row !== saved));
+    if (!saved || saved.value !== value || saved.email !== email || duplicates.size) {
+      if (saved) Object.assign(saved, { email, value });
+      else data.accounts.push({ email, value });
+      if (duplicates.size) data.accounts = data.accounts.filter(row => !duplicates.has(row));
+      writeStore(data);
+    }
+  }
   async function sync() {
     const data = readStore();
     const value = await slot.read();
     if (value === undefined) return { data, current: undefined };
-    const { email: current, refreshToken, hasAccess } = credentialOf(slot, value);
+    const { email: current, hasAccess } = credentialOf(slot, value);
     // An incomplete credential cannot sign in or replace a usable backup.
     if (!hasAccess) return { data, slotEmail: current };
-    const matching = data.accounts.filter(row => credentialOf(slot, row.value).refreshToken === refreshToken);
-    const saved = data.accounts.find(row => row.email === current) ?? matching[0];
-    const duplicates = new Set(matching.filter(row => row !== saved));
-    if (!saved || saved.value !== value || saved.email !== current || duplicates.size) {
-      if (saved) Object.assign(saved, { email: current, value });
-      else data.accounts.push({ email: current, value });
-      if (duplicates.size) data.accounts = data.accounts.filter(row => !duplicates.has(row));
-      writeStore(data);
-    }
+    saveCredential(data, value);
     return { data, current, slotEmail: current };
   }
   async function listNow() {
@@ -112,6 +117,22 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
       return listNow();
     });
   }
+  async function restore(profile) {
+    return mutation(async () => {
+      const value = slot.valueFromPayload(JSON.stringify(profile));
+      const { email, refreshToken, hasAccess } = credentialOf(slot, value);
+      if (!hasAccess) throw new Error('该账号缺少访问令牌，请重新登录。');
+      const { data, current } = await sync();
+      // Google verifies the access token. A backup cannot reassign a known refresh token.
+      if (data.accounts.some(row => {
+        const saved = credentialOf(slot, row.value);
+        return saved.hasAccess && row.email.toLowerCase() !== email.toLowerCase() && saved.refreshToken === refreshToken;
+      })) throw new Error('备份中的刷新令牌属于另一个已保存的账号。');
+      if (current?.toLowerCase() === email.toLowerCase()) return { email: current, current: true };
+      saveCredential(data, value);
+      return { email, current: false };
+    });
+  }
   async function remove(email) {
     return mutation(async () => {
       const { data, slotEmail } = await sync();
@@ -122,7 +143,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith }) {
       return listNow();
     });
   }
-  return { list, switchTo, prepareAdd, remove };
+  return { list, switchTo, prepareAdd, restore, remove };
 }
 
 let singleton;
@@ -132,7 +153,7 @@ function defaults() {
     if (!slot) {
       const unsupported = async () => { throw new Error('此平台暂不支持切换 Google 账号。'); };
       singleton = { list: async () => ({ supported: false, accounts: [] }),
-        switchTo: unsupported, prepareAdd: unsupported, remove: unsupported };
+        switchTo: unsupported, prepareAdd: unsupported, restore: unsupported, remove: unsupported };
     } else {
       const { app, safeStorage } = require('electron');
       singleton = createGoogleAccounts({ storageFile: path.join(app.getPath('userData'), 'google-accounts.json'), slot,
@@ -143,7 +164,7 @@ function defaults() {
   return singleton;
 }
 module.exports = { createGoogleAccounts,
-  ...Object.fromEntries(['list', 'switchTo', 'prepareAdd', 'remove'].map(key => [key, (...args) => {
+  ...Object.fromEntries(['list', 'switchTo', 'prepareAdd', 'restore', 'remove'].map(key => [key, (...args) => {
     if (process.platform === 'win32' && require('./wsl.cjs').isActive()) {
       if (key === 'list') return Promise.resolve({ supported: false, accounts: [] });
       return Promise.reject(new Error('WSL 工作区暂不支持切换 Google 账号。'));

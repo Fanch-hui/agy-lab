@@ -39,6 +39,7 @@ Both Google and ChatGPT allow keeping multiple accounts signed in, with one "cur
 
 - **Remember account**: After signing in through the main window, the account appears under **Google Accounts** (*Google 账号*) marked as current.
 - **Add**: Click **Add Google Account** (*添加 Google 账号*); the main window becomes signed out (with the previous account saved), allowing you to sign in to another account in the main window.
+- **Import account JSON** (*导入账号 JSON…*): Paste or select a complete personal Antigravity backup containing a valid `access_token` and the same grant's `refresh_token`. For a multi-account file, select each account individually. Lab checks the access token's email, client, scope, and expiry directly with Google before saving the encrypted backup. Click **Switch** to use it. A bare refresh token and Cockpit’s usual email-and-RT export are currently unsupported.
 - **Switch**: Click **Switch** (*切换*) on the target account's row. The language server restarts, and the main window reloads into that account. Local conversation history is shared across all accounts.
 - **Remove**: Forgets the account locally only; it does not revoke Google authorization.
 

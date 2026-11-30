@@ -37,6 +37,8 @@ let pendingSignIn;
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
+const googleBackup = require('./google-backup.cjs');
+let pendingRestore;
 let discovery;
 
 if (process.platform === 'linux') {
@@ -88,6 +90,18 @@ function googleEmail(email) {
 register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
+register('google-backup-preview', googleBackup.preview);
+register('google-backup-restore', async (text, index) => {
+  if (pendingRestore) throw new Error('正在导入 Google 账号。');
+  const operation = new AbortController();
+  pendingRestore = operation;
+  try {
+    const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(20000)]);
+    const profile = await googleBackup.verifyBackup(text, index, { signal });
+    signal.throwIfAborted();
+    return await google.restore(profile);
+  } finally { pendingRestore = undefined; }
+});
 register('google-remove', email => google.remove(googleEmail(email)));
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(safeStorage.getSelectedStorageBackend(), app.getPath('userData')) : undefined);
@@ -159,6 +173,7 @@ function openConnections() {
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.webContents.on('will-navigate', event => event.preventDefault());
   settingsWindow.on('closed', () => {
+    pendingRestore?.abort();
     pendingTest?.abort();
     pendingSignIn?.abort();
     discovery?.abort();

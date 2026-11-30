@@ -44,6 +44,7 @@ function fixture(t) {
   const slot = {
     value: undefined, writes: 0, removals: 0,
     payloadOf: createKeychainSlot({ service: 'test', account: 'test' }).payloadOf,
+    valueFromPayload: createKeychainSlot({ service: 'test', account: 'test' }).valueFromPayload,
     async read() { return this.value; },
     async write(next) { this.writes++; this.value = next; },
     async remove() { this.removals++; this.value = undefined; },
@@ -218,7 +219,7 @@ test('the default Windows manager checks WSL status on every call', async t => {
   assert.deepEqual(await defaults.list(), { supported: true, accounts: [] });
   active = true;
   assert.deepEqual(await defaults.list(), { supported: false, accounts: [] });
-  for (const action of [() => defaults.switchTo('a'), () => defaults.prepareAdd(), () => defaults.remove('a')]) {
+  for (const action of [() => defaults.switchTo('a'), () => defaults.prepareAdd(), () => defaults.restore({}), () => defaults.remove('a')]) {
     await assert.rejects(action(), { message: 'WSL 工作区暂不支持切换 Google 账号。' });
   }
   active = false;
@@ -288,4 +289,66 @@ test('cleans up duplicate token aliases saved by an earlier version', async t =>
   const saved = writes();
   await accounts.list();
   assert.equal(writes(), saved);
+});
+
+test('restores an encrypted backup and switches only on request', async t => {
+  const { accounts, slot, restart, storageFile, stored } = fixture(t);
+  const profile = { ...payload('imported@example.test', 'imported-refresh'), auth_method: 'consumer' };
+
+  assert.deepEqual(await accounts.restore(profile), { email: 'imported@example.test', current: false });
+  assert.equal(slot.value, undefined);
+  assert.equal(slot.writes, 0);
+  assert.equal(restart.count, 0);
+  assert.doesNotMatch(fs.readFileSync(storageFile, 'utf8'), /imported@example\.test|imported-refresh/);
+  assert.deepEqual(stored().accounts, [{ email: 'imported@example.test', value: encoded(profile) }]);
+  assert.deepEqual((await accounts.list()).accounts, [{ email: 'imported@example.test', current: false }]);
+
+  await accounts.switchTo('imported@example.test');
+  assert.equal(slot.value, encoded(profile));
+  assert.equal(restart.count, 1);
+});
+
+test('restoring replaces a saved incomplete account and removes matching token aliases', async t => {
+  const { accounts, slot, restart, seedStore, stored } = fixture(t);
+  slot.value = value('current@example.test', 'current');
+  seedStore({ accounts: [
+    legacy('saved@example.test', 'old'),
+    legacy('alias@example.test', 'shared'),
+  ] });
+  const profile = { ...payload('saved@example.test', 'shared'), auth_method: 'consumer' };
+
+  assert.deepEqual(await accounts.restore(profile), { email: 'saved@example.test', current: false });
+  assert.deepEqual(stored().accounts, [
+    { email: 'saved@example.test', value: encoded(profile) },
+    { email: 'current@example.test', value: slot.value },
+  ]);
+  assert.equal(slot.writes, 0);
+  assert.equal(restart.count, 0);
+});
+
+test('restoring preserves the current native credential and rejects credentials mixed across accounts', async t => {
+  const { accounts, slot, stored, restart } = fixture(t);
+  const current = value('current@example.test', 'current-token');
+  slot.value = current;
+  await accounts.list();
+
+  assert.deepEqual(await accounts.restore(payload('current@example.test', 'other-token')),
+    { email: 'current@example.test', current: true });
+  await assert.rejects(accounts.restore(payload('alias@example.test', 'current-token')), /另一个已保存/);
+  assert.deepEqual(stored().accounts, [{ email: 'current@example.test', value: current }]);
+  assert.equal(slot.value, current);
+  assert.equal(slot.writes, 0);
+  assert.equal(restart.count, 0);
+});
+
+test('restores in native JSON format for a Windows-style slot', async t => {
+  const { accounts, slot, stored } = fixture(t);
+  slot.payloadOf = text => text;
+  slot.valueFromPayload = text => text;
+  const profile = { ...payload('saved@example.test', 'saved-token'), auth_method: 'consumer' };
+
+  await accounts.restore(profile);
+  assert.equal(stored().accounts[0].value, JSON.stringify(profile));
+  await accounts.switchTo('saved@example.test');
+  assert.equal(slot.value, JSON.stringify(profile));
 });
