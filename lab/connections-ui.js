@@ -20,7 +20,8 @@ function updateControls() {
   $('googleAccounts').querySelectorAll('button').forEach(control => { control.disabled = busy; });
   $('googleAdd').disabled = busy;
   $('googleImportOpen').disabled = busy;
-  $('googleImport').querySelectorAll('button, textarea, select').forEach(control => { control.disabled = busy; });
+  $('googleImport').querySelectorAll('button, textarea, select, input[type="file"]').forEach(control => { control.disabled = busy; });
+  $('googleBackupRows').inert = busy;
   $('historyMode').disabled = busy;
   $('baseUrl').disabled = busy || sourceMode !== 'custom';
   $('apiKey').disabled = busy || sourceMode !== 'custom';

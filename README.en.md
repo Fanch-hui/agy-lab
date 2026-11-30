@@ -39,9 +39,11 @@ Both Google and ChatGPT allow keeping multiple accounts signed in, with one "cur
 
 - **Remember account**: After signing in through the main window, the account appears under **Google Accounts** (*Google 账号*) marked as current.
 - **Add**: Click **Add Google Account** (*添加 Google 账号*); the main window becomes signed out (with the previous account saved), allowing you to sign in to another account in the main window.
-- **Import account JSON** (*导入账号 JSON…*): Paste or select a complete personal Antigravity backup containing a valid `access_token` and the same grant's `refresh_token`. For a multi-account file, select each account individually. Lab checks the access token's email, client, scope, and expiry directly with Google before saving the encrypted backup. Click **Switch** to use it. A bare refresh token and Cockpit’s usual email-and-RT export are currently unsupported.
+- **Import RT / JSON** (*导入 RT / JSON…*): Paste a bare refresh token, a Cockpit-style email-and-RT record, or a complete personal Antigravity backup, or select a file. If a file contains multiple accounts, select each one individually. Complete backups are checked with Google using their `access_token`; for a bare RT or an expired access token, Lab renews it with the same grant's RT and checks the email, client, `aicode` permission, and expiry. An email in the file is only a cross-check. Importing encrypts and saves the account without switching; click **Switch** to use it. Missing or expiring target credentials are renewed first, and a failed renewal leaves the current account signed in.
 - **Switch**: Click **Switch** (*切换*) on the target account's row. The language server restarts, and the main window reloads into that account. Local conversation history is shared across all accounts.
 - **Remove**: Forgets the account locally only; it does not revoke Google authorization.
+
+**Distribution configuration**: When building from source, place the Google **installed** client JSON authorized for desktop redistribution at `build/source/google-oauth-client.json`, or point `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to it. It must match the client that issued the RT and the client used for native renewal. The build writes the configuration into the Lab copy, and `python3 scripts/package_installer.py` includes it in the installer. Builds without it can still use **Add Google Account** for native sign-in, but cannot import RTs.
 
 Do not use the main window's built-in sign-out button when switching accounts: it causes Google to invalidate that account's credentials, preventing you from switching back to it later.
 
@@ -78,7 +80,7 @@ The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Pr
 
 The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. Optional `--zh` and `--linux-server` builds are described below.
 
-To package the installer, run `python3 scripts/package_installer.py` from the repository root. It creates `dist/Antigravity-Lab-Installer.zip` from the current commit.
+To package the installer, run `python3 scripts/package_installer.py` from the repository root. It creates `dist/Antigravity-Lab-Installer.zip` from the current commit and includes the RT import configuration from `build/source/google-oauth-client.json`.
 
 ## Local Build
 

@@ -20,7 +20,7 @@
 
 自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。默认构建本地工作区版；中文界面和 macOS / Windows 的 Linux 远端服务可分别传入 `--zh`、`--linux-server`，用法和支持版本见[本地构建](#本地构建)。
 
-制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`，从当前提交生成 `dist/Antigravity-Lab-Installer.zip`。
+制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`，从当前提交生成 `dist/Antigravity-Lab-Installer.zip`，并带上 `build/source/google-oauth-client.json` 里的 RT 导入配置。
 
 ## 连接第三方模型
 
@@ -53,9 +53,11 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 
 - **记住账号**：在主窗口登录后，该账号会出现在「Google 账号」一栏并标为当前。
 - **添加**：点 **添加 Google 账号**，主窗口变为未登录（原账号已保存），再在主窗口登录另一个账号。
-- **导入账号 JSON**：选择文件或粘贴完整的 Antigravity 个人账号备份（需要仍有效的 `access_token` 和同一授权的 `refresh_token`）。如果文件有多个账号，可逐个选择。Lab 直接向 Google 核对访问令牌的邮箱、客户端、权限和期限，再加密保存。点账号旁的 **切换** 才会用于主窗口。单独的 RT 和 Cockpit 常规导出的「邮箱 + RT」文件暂不支持。
+- **导入 RT / JSON**：选择文件或粘贴单独的 Refresh Token、Cockpit 风格的「邮箱 + RT」记录，或完整的 Antigravity 个人账号备份。文件有多个账号时可逐个勾选。完整备份会先用 `access_token` 向 Google 核对；只有 RT、或 `access_token` 已过期时，Lab 会用同一授权的 RT 换取新访问令牌，并核对邮箱、客户端、`aicode` 权限和期限。文件里的邮箱只作交叉核对。导入只加密保存，不切换当前账号；点账号旁的 **切换** 才会用于主窗口，目标凭据缺失或即将过期时会先续期，续期失败不会退出当前账号。
 - **切换**：在目标账号一行点 **切换**，语言服务会重启，主窗口重新加载后即为该账号。本地的历史对话所有账号共用。
 - **移除**：只在本机忘记该账号，不会撤销 Google 授权。
+
+**发行版配置**：从源码自行构建时，将获准随桌面应用分发的 Google **installed** 客户端 JSON 放在 `build/source/google-oauth-client.json`，或用 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 指定位置；客户端须与 RT 的签发和原生续期一致。构建会把配置写入 Lab 副本，`python3 scripts/package_installer.py` 生成的安装器也自带这份配置。没有配置的源码构建仍可用「添加 Google 账号」原生登录，但不能导入 RT。
 
 换账号时不要使用主窗口自带的退出登录：它会让 Google 作废该账号的凭据，之后无法再切回。
 

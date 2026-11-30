@@ -91,15 +91,28 @@ register('google-accounts', google.list);
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
 register('google-backup-preview', googleBackup.preview);
-register('google-backup-restore', async (text, index) => {
+register('google-backup-import', async (text, indexes) => {
   if (pendingRestore) throw new Error('正在导入 Google 账号。');
+  if (!Array.isArray(indexes) || !indexes.length || !indexes.every(Number.isInteger)) {
+    throw new Error('请选择要导入的账号。');
+  }
   const operation = new AbortController();
   pendingRestore = operation;
   try {
-    const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(20000)]);
-    const profile = await googleBackup.verifyBackup(text, index, { signal });
-    signal.throwIfAborted();
-    return await google.restore(profile);
+    const results = [];
+    for (const index of [...new Set(indexes)]) {
+      try {
+        const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(20000)]);
+        const profile = await googleBackup.verifyBackup(text, index, { signal });
+        signal.throwIfAborted();
+        const saved = await google.restore(profile);
+        results.push({ index, email: saved.email, current: saved.current });
+      } catch (error) {
+        if (operation.signal.aborted) throw error;
+        results.push({ index, error: error.message });
+      }
+    }
+    return { ...await google.list(), results };
   } finally { pendingRestore = undefined; }
 });
 register('google-remove', email => google.remove(googleEmail(email)));
