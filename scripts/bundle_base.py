@@ -2,6 +2,8 @@
 """Shared steps for building the isolated AGY Lab app."""
 
 import hashlib
+import json
+import os
 import plistlib
 import re
 import shutil
@@ -360,12 +362,39 @@ def patch_updater(app_root):
     update_file(path, transform)
 
 
+def bundle_google_oauth_client(lab_root):
+    config_file = os.environ.get("AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE")
+    if config_file is None:
+        return
+    try:
+        config = json.loads(Path(config_file).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        raise RuntimeError("Could not read the Google OAuth client configuration") from None
+
+    installed = config.get("installed") if isinstance(config, dict) and "web" not in config else None
+    if not isinstance(installed, dict):
+        raise RuntimeError("Google OAuth configuration must contain an installed client")
+    client_id = installed.get("client_id")
+    client_secret = installed.get("client_secret")
+    if not isinstance(client_id, str) or not client_id.strip():
+        raise RuntimeError("Google OAuth configuration has an invalid client ID")
+    if "client_secret" in installed and (not isinstance(client_secret, str) or not client_secret.strip()):
+        raise RuntimeError("Google OAuth configuration has an invalid client secret")
+
+    client = {"client_id": client_id}
+    if client_secret is not None:
+        client["client_secret"] = client_secret
+    (lab_root / "google-oauth-client.json").write_text(json.dumps(client), encoding="utf-8")
+
+
 def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True):
     from bundle_ssh import patch_ssh  # bundle_ssh builds on this module's helpers
 
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
-    shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False)
+    shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
+                    ignore=shutil.ignore_patterns("google-oauth-client.json"))
+    bundle_google_oauth_client(app_root / "dist" / "lab")
     patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)
     patch_language_server(app_root)

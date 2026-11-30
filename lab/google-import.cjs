@@ -4,7 +4,6 @@
 // Messages never quote the input, since it holds long-lived refresh tokens.
 
 const tokenPattern = /^[\x21-\x7e]{10,4096}$/;
-const emailPattern = /^[^\s@]+@[^\s@]+$/;
 
 function firstString(...values) {
   return values.find(value => typeof value === 'string' && value.trim())?.trim();
@@ -17,25 +16,16 @@ function itemsOf(text) {
   if (Array.isArray(data?.accounts)) return data.accounts;
   return [data];
 }
-function parseGoogleImport(text, email) {
+function parseGoogleImport(text) {
   if (typeof text !== 'string' || !text.trim()) throw new Error('请粘贴 Refresh Token 或导出的 JSON。');
   const items = itemsOf(text.trim());
   if (!items.length) throw new Error('没有可导入的账号。');
   const single = items.length === 1;
-  const seen = new Set();
-  const accounts = [];
-  items.forEach((item, index) => {
+  return items.map((item, index) => {
     const where = single ? '' : `第 ${index + 1} 项`;
     const token = firstString(item?.refresh_token, item?.refreshToken, item?.token?.refresh_token, item?.token?.refreshToken);
     if (!token || !tokenPattern.test(token)) throw new Error(`${where}缺少有效的 Refresh Token。`);
-    const address = firstString(item?.email, item?.id_token_email, single ? email : undefined)?.toLowerCase();
-    if (!address || !emailPattern.test(address)) {
-      throw new Error(single ? '请填写这个 Refresh Token 对应的 Google 邮箱。' : `${where}缺少有效的邮箱。`);
-    }
-    if (seen.has(address) || seen.has(token)) return;
-    seen.add(address).add(token);
-    accounts.push({ email: address, refreshToken: token });
+    return token;
   });
-  return accounts;
 }
 module.exports = { parseGoogleImport };

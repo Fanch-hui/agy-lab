@@ -39,9 +39,11 @@ Both Google and ChatGPT allow keeping multiple accounts signed in, with one "cur
 
 - **Remember account**: After signing in through the main window, the account appears under **Google Accounts** (*Google 账号*) marked as current.
 - **Add**: Click **Add Google Account** (*添加 Google 账号*); the main window becomes signed out (with the previous account saved), allowing you to sign in to another account in the main window.
-- **Import**: Click **Import Refresh Token** (*导入 Refresh Token*) and paste the JSON exported by an Antigravity account manager (such as Cockpit Tools or Antigravity Manager), or a single refresh token starting with `1//` together with its email. Accounts whose email or token is already saved are skipped. Importing does not change the current account or contact Google; the language server exchanges the token when you switch to that account. Only tokens issued to Antigravity work; others show as signed out after switching. Not yet verified with real accounts.
+- **Import**: Click **Import Refresh Token** (*导入 Refresh Token*), paste a personal account’s refresh token or an export from an account manager such as Cockpit Tools or Antigravity Manager, then click **Verify with Google and import**. Lab obtains an access token and a verified email directly from Google before saving. Importing leaves the current account selected. Choose **Verify and switch** (*验证并切换*) to repair an entry saved by an older build. A verification failure leaves the current account in place. Tokens missing the desktop `aicode` scope need a new authorization.
 - **Switch**: Click **Switch** (*切换*) on the target account's row. The language server restarts, and the main window reloads into that account. Local conversation history is shared across all accounts.
 - **Remove**: Forgets the account locally only; it does not revoke Google authorization.
+
+**Distribution configuration**: The OAuth desktop client must match the one that issued the RT and the one the native language server will use for renewal. At build time, set `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to a Google **installed** client JSON authorized for desktop redistribution. Its client ID and optional client secret will be present in the built app. Web clients and service accounts are unsuitable. Builds without a configured client offer native sign-in through **Add Google Account**.
 
 Do not use the main window's built-in sign-out button when switching accounts: it causes Google to invalidate that account's credentials, preventing you from switching back to it later.
 

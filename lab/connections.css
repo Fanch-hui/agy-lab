@@ -87,8 +87,7 @@ button.danger { color: var(--danger); }
 #list:not(:empty) + #empty { display: none; }
 #siwcEmpty[hidden], #googleEmpty[hidden], #googleImport[hidden] { display: none; }
 #googleImport { margin: 0; }
-#googleToken { flex: 3; }
-#googleImportEmail { flex: 2; }
+#googleToken { flex: 1; }
 
 .check { display: flex; align-items: center; gap: 8px; cursor: default; }
 .check input { margin: 0; accent-color: var(--accent); }
