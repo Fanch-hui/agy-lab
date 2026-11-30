@@ -28,14 +28,38 @@ function normalizeBaseUrl(baseUrl) {
 const INTEGER_KEYWORDS = new Set([
   'minItems', 'maxItems', 'minLength', 'maxLength', 'minProperties', 'maxProperties',
 ]);
+const SUBSCHEMA_KEYS = new Set([
+  'items', 'additionalProperties', 'additionalItems', 'unevaluatedProperties', 'unevaluatedItems',
+  'contains', 'not', 'if', 'then', 'else', 'propertyNames', 'contentSchema',
+]);
+const SUBSCHEMA_ARRAY_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems']);
+const SUBSCHEMA_MAP_KEYS = new Set([
+  'properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependencies',
+]);
 
+function isPlainObject(value) {
+  if (!value || typeof value !== 'object') return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+// 仅转换 Gemini Schema 结构关键字，跳过 const/enum/default 等业务数据节点且保持属性名原样。
 function schemaForOpenAI(schema) {
-  if (Array.isArray(schema)) return schema.map(schemaForOpenAI);
-  if (!schema || typeof schema !== 'object') return schema;
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return schema;
   return Object.fromEntries(Object.entries(schema).map(([key, value]) => {
     if (key === 'type' && typeof value === 'string') return [key, value.toLowerCase()];
+    if (key === 'type' && Array.isArray(value)) {
+      return [key, value.map((type) => typeof type === 'string' ? type.toLowerCase() : type)];
+    }
     if (INTEGER_KEYWORDS.has(key) && typeof value === 'string' && /^\d+$/.test(value)) return [key, Number(value)];
-    return [key, schemaForOpenAI(value)];
+    if ((key === 'items' || SUBSCHEMA_ARRAY_KEYS.has(key)) && Array.isArray(value)) {
+      return [key, value.map(schemaForOpenAI)];
+    }
+    if (SUBSCHEMA_KEYS.has(key)) return [key, schemaForOpenAI(value)];
+    if (SUBSCHEMA_MAP_KEYS.has(key) && isPlainObject(value)) {
+      return [key, Object.fromEntries(Object.entries(value).map(([name, subschema]) => [name, schemaForOpenAI(subschema)]))];
+    }
+    return [key, value];
   }));
 }
 
@@ -149,8 +173,9 @@ function toolsFor(request) {
         function: {
           name: declaration.name,
           ...(declaration.description ? { description: declaration.description } : {}),
-          parameters: schemaForOpenAI(
-            declaration.parametersJsonSchema ?? declaration.parameters ?? { type: 'object', properties: {} },
+          // 标准 JSON Schema 优先原样保留，仅对 Gemini 旧版 parameters 执行兼容转换。
+          parameters: declaration.parametersJsonSchema ?? (
+            declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
           ),
         },
       });

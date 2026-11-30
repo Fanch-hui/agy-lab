@@ -19,6 +19,86 @@ test('converts Gemini integer keywords encoded as strings', () => {
   assert.deepEqual(properties.maxItems, { type: 'integer', description: '12' });
 });
 
+for (const schemaField of ['parametersJsonSchema', 'parameters']) {
+  test(`preserves literal values and the input schema in ${schemaField}`, () => {
+    const record = { type: 'UPDATE', minItems: '007' };
+    const values = {
+      const: record,
+      enum: [record, [record, 'UPDATE'], '007'],
+      default: [record, '007'],
+      example: { operations: [record], type: 'UPDATE' },
+      examples: ['UPDATE', record, [record, '007']],
+    };
+    const schema = schemaField === 'parameters'
+      ? { type: 'OBJECT', properties: {
+        type: { type: 'OBJECT', const: values.const },
+        default: { type: 'ARRAY', minItems: '2', default: values.default },
+        maxItems: { type: 'OBJECT', example: values.example },
+        const: { type: 'ARRAY', maxItems: '3', examples: values.examples },
+        enum: { type: 'STRING', minLength: '1', enum: values.enum },
+      } }
+      : { type: 'object', properties: { steps: { type: 'array', minItems: 2, ...values } } };
+    const original = structuredClone(schema);
+    const [tool] = toolsFor({ tools: [{ functionDeclarations: [{ name: 'update_steps', [schemaField]: schema }] }] });
+    assert.deepEqual(schema, original);
+    if (schemaField === 'parametersJsonSchema') {
+      assert.deepEqual(tool.function.parameters, original);
+    } else {
+      assert.deepEqual(tool.function.parameters, { type: 'object', properties: {
+        type: { ...original.properties.type, type: 'object' },
+        default: { ...original.properties.default, type: 'array', minItems: 2 },
+        maxItems: { ...original.properties.maxItems, type: 'object' },
+        const: { ...original.properties.const, type: 'array', maxItems: 3 },
+        enum: { ...original.properties.enum, type: 'string', minLength: 1 },
+      } });
+    }
+  });
+}
+
+test('converts Gemini subschemas without treating map keys as schema keywords', () => {
+  const child = { type: 'ARRAY', minItems: '7', maxItems: '9' };
+  const schema = {
+    type: 'OBJECT', minProperties: '1', maxProperties: '10',
+    properties: {
+      type: child, default: child, maxItems: child, const: child, enum: child,
+      tuple: { type: 'ARRAY', items: [child] },
+      label: { type: 'STRING', minLength: '2', maxLength: '12' },
+      count: { type: 'INTEGER' }, active: { type: 'BOOLEAN' },
+    },
+    items: child, prefixItems: [child], additionalProperties: child, contains: child,
+    not: child, if: child, then: child, else: child,
+    allOf: [child], anyOf: [child], oneOf: [child],
+    $defs: { type: child }, definitions: { default: child }, patternProperties: { maxItems: child },
+    dependentSchemas: { const: child }, dependencies: { enum: child, tuple: ['type', 'default'] },
+  };
+  const original = structuredClone(schema);
+  const [tool] = toolsFor({ tools: [{ functionDeclarations: [{ name: 'update_steps', parameters: schema }] }] });
+  assert.deepEqual(schema, original);
+  const result = tool.function.parameters;
+  const converted = { type: 'array', minItems: 7, maxItems: 9 };
+  assert.equal(result.type, 'object');
+  assert.equal(result.minProperties, 1);
+  assert.equal(result.maxProperties, 10);
+  for (const key of ['type', 'default', 'maxItems', 'const', 'enum']) {
+    assert.deepEqual(result.properties[key], converted, `properties.${key}`);
+  }
+  assert.deepEqual(result.properties.tuple, { type: 'array', items: [converted] });
+  assert.deepEqual(result.properties.label, { type: 'string', minLength: 2, maxLength: 12 });
+  assert.deepEqual(result.properties.count, { type: 'integer' });
+  assert.deepEqual(result.properties.active, { type: 'boolean' });
+  for (const key of ['items', 'additionalProperties', 'contains', 'not', 'if', 'then', 'else']) {
+    assert.deepEqual(result[key], converted, key);
+  }
+  for (const key of ['prefixItems', 'allOf', 'anyOf', 'oneOf']) {
+    assert.deepEqual(result[key], [converted], key);
+  }
+  assert.deepEqual(result.$defs, { type: converted });
+  assert.deepEqual(result.definitions, { default: converted });
+  assert.deepEqual(result.patternProperties, { maxItems: converted });
+  assert.deepEqual(result.dependentSchemas, { const: converted });
+  assert.deepEqual(result.dependencies, { enum: converted, tuple: ['type', 'default'] });
+});
+
 test('pairs tool results sent in model-role contents', () => {
   const messages = messagesFor({ contents: [
     { role: 'user', parts: [{ text: 'run tests' }] },
