@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { mergeProjects } = require('./history-projects.cjs');
+const { sameLink } = require('./shared-config.cjs');
 
 const HISTORY = ['conversations', 'brain', 'annotations', 'chapter_titles', 'presence'];
 const MODES = ['separate', 'shared'];
@@ -36,6 +37,14 @@ function writeMode(userData, mode) {
   return mode;
 }
 
+function isDirectoryTarget(targetPath) {
+  try {
+    return fs.statSync(targetPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
   const changes = [];
   const entries = HISTORY.map(rel => ({
@@ -48,25 +57,27 @@ function prepareChanges(labAppDir, originalAppDir, mode, staging, platform) {
   for (const { rel, target, source } of entries) {
     const current = fs.lstatSync(target, { throwIfNoEntry: false });
     const backup = `${target}.lab-local`;
-    const savedLink = path.join(staging, `${rel}.previous`);
+    const backupStat = fs.lstatSync(backup, { throwIfNoEntry: false });
     if (mode === 'separate') {
-      const replacement = fs.lstatSync(backup, { throwIfNoEntry: false }) ? backup : null;
-      if (current?.isSymbolicLink() || (!current && replacement)) {
-        changes.push({ rel, target, previous: current ? savedLink : null, replacement, backup });
+      // 仅撤销指向原版目录的共享链接；用户自行创建的链接（含相对和悬空链接）保持原样。
+      if (current?.isSymbolicLink() && sameLink(target, source, platform)) {
+        const savedLink = path.join(staging, `${rel}.previous`);
+        changes.push({ rel, target, previous: savedLink, replacement: backupStat ? backup : null, backup });
+      } else if (!current && backupStat) {
+        changes.push({ rel, target, previous: null, replacement: backup, backup });
       }
       continue;
     }
     fs.mkdirSync(source, { recursive: true });
-    if (current?.isSymbolicLink() &&
-        path.resolve(path.dirname(target), fs.readlinkSync(target)) === path.resolve(source)) continue;
-    if (current && !current.isSymbolicLink() && fs.lstatSync(backup, { throwIfNoEntry: false })) {
+    if (current?.isSymbolicLink() && sameLink(target, source, platform)) continue;
+    if (current && backupStat) {
       throw new Error(`无法保留 ${target}：${backup} 已存在。`);
     }
     const replacement = path.join(staging, `${rel}.link`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.symlinkSync(source, replacement, platform === 'win32' ? 'junction' : 'dir');
-    changes.push({ rel, target, previous: current ? (current.isSymbolicLink() ? savedLink : backup) : null,
-      replacement, backup, source });
+    fs.symlinkSync(path.resolve(source), replacement, platform === 'win32' ? 'junction' : 'dir');
+    // 将已有目录或用户自建链接一同备份到 *.lab-local，切回独立模式时完整还原。
+    changes.push({ rel, target, previous: current ? backup : null, replacement, backup, source });
   }
   return changes;
 }
@@ -101,7 +112,7 @@ function applyHistoryMode(labAppDir, originalAppDir, mode, { platform = process.
         fs.renameSync(change.target, change.previous);
         change.moved = true;
       }
-      if (mode === 'shared' && change.rel === 'projects' && fs.existsSync(change.backup)) {
+      if (mode === 'shared' && change.rel === 'projects' && isDirectoryTarget(change.backup)) {
         mergeProjects(change.backup, change.source, addedProjects);
       }
       if (change.replacement) {

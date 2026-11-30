@@ -271,3 +271,239 @@ test('detects the original app by its own executable only', () => {
   assert.equal(originalRunning('win32', run(0, 'INFO: No tasks are running')), false);
   assert.equal(originalRunning('darwin', () => ({ error: new Error('missing') })), false);
 });
+
+function externalDirectory(context) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-history-external-'));
+  context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+function linkDirectory(source, target) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.symlinkSync(source, target, process.platform === 'win32' ? 'junction' : 'dir');
+  return fs.readlinkSync(target);
+}
+
+function linkState(target) {
+  const entry = fs.lstatSync(target, { throwIfNoEntry: false });
+  return !entry ? undefined : entry.isSymbolicLink() ? fs.readlinkSync(target) : null;
+}
+
+function assertLink(target, linkText, resolved) {
+  const actual = linkState(target);
+  assert.equal(actual, linkText, `expected an unchanged directory link at ${target}`);
+  assert.equal(path.resolve(path.dirname(target), actual), resolved);
+}
+
+function assertAbsent(target) {
+  assert.equal(fs.lstatSync(target, { throwIfNoEntry: false }), undefined, `expected no entry at ${target}`);
+}
+
+function historyStaging(lab) {
+  return fs.readdirSync(lab).filter(name => name.startsWith('.agy-history-'));
+}
+
+for (const dangling of [false, true]) {
+  test(`keeps an ${dangling ? 'absolute dangling' : 'absolute external'} history link on repeated separate startup`, context => {
+    const { lab, original } = fixture(context);
+    const owner = externalDirectory(context);
+    const external = dangling ? path.join(owner, 'not-created') : owner;
+    if (!dangling) fs.writeFileSync(path.join(external, 'user.db'), 'external history');
+    const target = path.join(lab, 'brain');
+    const linkText = linkDirectory(external, target);
+
+    applyHistoryMode(lab, original, 'separate', { log: quiet });
+    applyHistoryMode(lab, original, 'separate', { log: quiet });
+
+    assertLink(target, linkText, external);
+    assertAbsent(`${target}.lab-local`);
+    if (dangling) assertAbsent(external);
+    else assert.equal(fs.readFileSync(path.join(target, 'user.db'), 'utf8'), 'external history');
+  });
+}
+
+test('keeps the native relative history link text and its meaning on repeated separate startup', context => {
+  const { lab, original } = fixture(context);
+  const external = path.join(path.dirname(lab), 'custom-dir');
+  fs.mkdirSync(external);
+  fs.writeFileSync(path.join(external, 'user.db'), 'relative history');
+  const target = path.join(lab, 'brain');
+  const relative = path.relative(path.dirname(target), external);
+  try {
+    fs.symlinkSync(relative, target, 'dir');
+  } catch (error) {
+    if (error.code !== 'EPERM' && error.code !== 'ENOTSUP') throw error;
+    context.skip(`relative directory symlinks unavailable: ${error.code}`);
+    return;
+  }
+  const linkText = fs.readlinkSync(target);
+  assert.equal(path.isAbsolute(linkText), false);
+
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+
+  assertLink(target, linkText, external);
+  assert.equal(fs.readFileSync(path.join(target, 'user.db'), 'utf8'), 'relative history');
+  assertAbsent(`${target}.lab-local`);
+});
+
+test('does not move or unlink a user link with a relative readlink result', context => {
+  const { lab, original } = fixture(context);
+  const target = path.join(lab, 'brain');
+  const relative = '../custom-dir';
+  const external = path.resolve(path.dirname(target), relative);
+  fs.mkdirSync(external);
+  const { lstatSync, readlinkSync, renameSync, unlinkSync, rmSync } = fs;
+  const mutations = [];
+  let present = true;
+  context.mock.method(fs, 'lstatSync', (file, options) =>
+    file === target && present ? { isSymbolicLink: () => true } : lstatSync(file, options));
+  context.mock.method(fs, 'readlinkSync', (file, options) =>
+    file === target && present ? relative : readlinkSync(file, options));
+  context.mock.method(fs, 'renameSync', (from, to) => {
+    if (from !== target) return renameSync(from, to);
+    mutations.push('rename');
+    present = false;
+  });
+  context.mock.method(fs, 'unlinkSync', file => {
+    if (file !== target) return unlinkSync(file);
+    mutations.push('unlink');
+    present = false;
+  });
+  context.mock.method(fs, 'rmSync', (file, options) => {
+    if (file !== target) return rmSync(file, options);
+    mutations.push('remove');
+    present = false;
+  });
+
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+
+  assert.deepEqual(mutations, []);
+  assertLink(target, relative, external);
+  assertAbsent(`${target}.lab-local`);
+});
+
+for (const kind of ['external history', 'dangling history', 'external projects', 'dangling projects']) {
+  test(`backs up and restores a user-owned ${kind} link across history mode changes`, context => {
+    const { lab, original, labProjects, originalProjects } = fixture(context);
+    const owner = externalDirectory(context);
+    const dangling = kind.startsWith('dangling');
+    const projects = kind.endsWith('projects');
+    const external = dangling ? path.join(owner, 'not-created') : owner;
+    const target = projects ? labProjects : path.join(lab, 'brain');
+    const source = projects ? originalProjects : path.join(original, 'brain');
+    const backup = `${target}.lab-local`;
+    const project = { id: 'custom-project', name: 'Custom project', settings: { shellSetupScript: 'echo custom' } };
+    if (!dangling && projects) writeProject(external, project);
+    const linkText = linkDirectory(external, target);
+    const projectFile = path.join(originalProjects, `${project.id}.json`);
+    const state = mode => {
+      applyHistoryMode(lab, original, mode, { log: quiet });
+      const link = linkState(target);
+      return {
+        mode, link: mode === 'shared' && link ? path.resolve(path.dirname(target), link) : link,
+        backup: linkState(backup),
+        project: projects && fs.existsSync(projectFile) ? readProject(originalProjects, project.id) : undefined,
+      };
+    };
+    const merged = projects && !dangling ? project : undefined;
+    const separate = { mode: 'separate', link: linkText, backup: undefined, project: merged };
+    const shared = { mode: 'shared', link: source, backup: linkText, project: merged };
+
+    assert.deepEqual(['separate', 'shared', 'shared', 'separate', 'separate'].map(state), [
+      { ...separate, project: undefined }, shared, shared, separate, separate,
+    ]);
+    if (dangling) assertAbsent(external);
+    if (projects && !dangling) assert.deepEqual(readProject(target, project.id), project);
+  });
+}
+
+test('separate removes app-managed history and projects links even without backups', context => {
+  const { lab, original, labProjects, originalProjects } = fixture(context);
+  const source = path.join(original, 'brain');
+  const target = path.join(lab, 'brain');
+  const project = { id: 'original-project', name: 'Original project' };
+  fs.mkdirSync(source);
+  fs.writeFileSync(path.join(source, 'original.db'), 'original history');
+  writeProject(originalProjects, project);
+  linkDirectory(source, target);
+  linkDirectory(originalProjects, labProjects);
+
+  applyHistoryMode(lab, original, 'separate', { log: quiet });
+
+  for (const managed of [target, labProjects]) {
+    assertAbsent(managed);
+    assertAbsent(`${managed}.lab-local`);
+  }
+  assert.equal(fs.readFileSync(path.join(source, 'original.db'), 'utf8'), 'original history');
+  assert.deepEqual(readProject(originalProjects, project.id), project);
+});
+
+test('refuses to share a user history link when a Lab backup already exists', context => {
+  const { lab, original } = fixture(context);
+  const external = externalDirectory(context);
+  const target = path.join(lab, 'brain');
+  const backup = `${target}.lab-local`;
+  const linkText = linkDirectory(external, target);
+  fs.mkdirSync(backup);
+  fs.writeFileSync(path.join(backup, 'saved.db'), 'existing backup');
+
+  assert.throws(() => applyHistoryMode(lab, original, 'shared', { log: quiet }), /\u5df2\u5b58\u5728/u);
+  assertLink(target, linkText, external);
+  assert.equal(fs.lstatSync(backup).isDirectory(), true);
+  assert.equal(fs.readFileSync(path.join(backup, 'saved.db'), 'utf8'), 'existing backup');
+  assert.deepEqual(historyStaging(lab), []);
+});
+
+for (const failRollback of [false, true]) {
+  const title = failRollback ? 'keeps and reports user link recovery material when rollback fails'
+    : 'restores all user links and clears staging when sharing fails midway';
+  test(title, context => {
+    const { lab, original } = fixture(context);
+    const external = externalDirectory(context);
+    const missing = path.join(external, 'not-created');
+    const brain = path.join(lab, 'brain');
+    const annotations = path.join(lab, 'annotations');
+    const brainLink = linkDirectory(external, brain);
+    const annotationsLink = linkDirectory(missing, annotations);
+    const installError = new Error('injected annotations link installation failure');
+    const rollbackError = new Error('injected brain link restore failure');
+    const { renameSync } = fs;
+    let recovery;
+    context.mock.method(fs, 'renameSync', (from, to) => {
+      if (to === annotations && path.basename(from) === 'annotations.link') throw installError;
+      if (failRollback && to === brain &&
+          (from === `${brain}.lab-local` || path.basename(from) === 'brain.previous')) {
+        recovery = from;
+        throw rollbackError;
+      }
+      return renameSync(from, to);
+    });
+
+    let reported;
+    assert.throws(() => applyHistoryMode(lab, original, 'shared', { log: quiet }), error => {
+      reported = error.message;
+      assert.ok(reported.includes(installError.message));
+      return true;
+    });
+    assertLink(annotations, annotationsLink, missing);
+    assertAbsent(`${annotations}.lab-local`);
+    assert.equal(fs.readFileSync(path.join(lab, 'conversations', 'l.db'), 'utf8'), 'lab');
+    assertAbsent(path.join(lab, 'conversations.lab-local'));
+    if (failRollback) {
+      assert.match(reported, /\u56de\u6eda\u672a\u5b8c\u6210.*\u4e2d\u95f4\u6587\u4ef6\u4fdd\u7559\u5728/u);
+      assert.ok(reported.includes(rollbackError.message));
+      const staging = historyStaging(lab);
+      assert.equal(staging.length, 1);
+      assert.ok(reported.includes(path.join(lab, staging[0])));
+      assert.ok(recovery, 'expected a recovery move to fail');
+      assertLink(recovery, brainLink, external);
+      assertAbsent(brain);
+    } else {
+      assertLink(brain, brainLink, external);
+      assertAbsent(`${brain}.lab-local`);
+      assert.deepEqual(historyStaging(lab), []);
+    }
+  });
+}
