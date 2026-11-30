@@ -156,6 +156,70 @@ test('rejects invalid tool arguments and an unfinished stream', async (context) 
   await assert.rejects(generate(options), /before a finish event/);
 });
 
+for (const { reason, finishReason, label, argumentsText, text = [] } of [
+  { reason: 'length', finishReason: 'MAX_TOKENS', label: 'incomplete', argumentsText: '{"path":"/tmp/a' },
+  { reason: 'length', finishReason: 'MAX_TOKENS', label: 'valid', argumentsText: '{"path":"/tmp/a"}' },
+  { reason: 'length', finishReason: 'MAX_TOKENS', label: 'empty', argumentsText: '' },
+  { reason: 'content_filter', finishReason: 'SAFETY', label: 'incomplete', argumentsText: '{"path":"/tmp/a', text: ['Already ', 'streamed.'] },
+  { reason: 'content_filter', finishReason: 'SAFETY', label: 'valid', argumentsText: '{"path":"/tmp/a"}', text: ['Already ', 'streamed.'] },
+]) {
+  test(`drops tool calls with ${label} arguments on ${reason}`, async (context) => {
+    const baseUrl = await serverFor((request, response) => {
+      request.resume();
+      sendEvents(response, [
+        ...text.map((content) => streamEvent({ content })),
+        streamEvent({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'read_file', arguments: argumentsText } }] }),
+        streamEvent({}, reason),
+        { choices: [], usage: {
+          prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, prompt_tokens_details: { cached_tokens: 4 },
+        } },
+        '[DONE]',
+      ]);
+    }, context);
+    const chunks = [];
+    await generate({ connection: { baseUrl, model: 'test' }, request: { contents: [] }, onChunk: (chunk) => chunks.push(chunk) });
+
+    assert.deepEqual(chunks.at(-1), { usageMetadata: {
+      promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15, cachedContentTokenCount: 4,
+    } });
+    const candidates = chunks.slice(0, -1).map((chunk) => chunk.candidates[0]);
+    assert.deepEqual(candidates.slice(0, -1).map((candidate) => candidate.content.parts), text.map((value) => [{ text: value }]));
+    assert.equal(candidates.at(-1).finishReason, finishReason);
+    assert.deepEqual(candidates.at(-1).content.parts, []);
+  });
+}
+
+for (const { label, argumentsTail } of [
+  { label: 'valid', argumentsTail: '"/tmp/a"}' },
+  { label: 'invalid', argumentsTail: '"/tmp/a' },
+]) {
+  test(`handles ${label} accumulated tool arguments on stop`, async (context) => {
+    const baseUrl = await serverFor((request, response) => {
+      request.resume();
+      sendEvents(response, [
+        streamEvent({ tool_calls: [{ index: 0, id: 'call_a', function: { name: 'read_', arguments: '{"path":' } }] }),
+        streamEvent({ tool_calls: [{ index: 0, function: { name: 'file', arguments: argumentsTail } }] }),
+        streamEvent({}, 'stop'),
+        '[DONE]',
+      ]);
+    }, context);
+    const chunks = [];
+    const result = generate({ connection: { baseUrl, model: 'test' }, request: { contents: [] }, onChunk: (chunk) => chunks.push(chunk) });
+
+    if (label === 'invalid') {
+      await assert.rejects(result, /invalid arguments/);
+      assert.deepEqual(chunks, []);
+    } else {
+      await result;
+      assert.deepEqual(chunks, [{ candidates: [{
+        index: 0,
+        content: { role: 'model', parts: [{ functionCall: { id: 'call_a', name: 'read_file', args: { path: '/tmp/a' } } }] },
+        finishReason: 'STOP',
+      }] }]);
+    }
+  });
+}
+
 test('does not follow redirects and rejects unencrypted remote endpoints', async (context) => {
   const baseUrl = await serverFor((request, response) => {
     request.resume();
