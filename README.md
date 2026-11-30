@@ -18,9 +18,9 @@
 
 安装器识别原版、下载并校验缺少的构建材料，在本机生成独立应用；构建完成后即可打开安装位置中的 **Antigravity Lab**，不必保留安装器。macOS 首次可能弹出 Apple 命令行工具安装窗口，装好后回到安装器按回车。Windows 和 Linux 缺少合适的 Python 时会在解压目录内准备，缺少 Node.js 时各平台也会在此准备。首次下载需要联网。
 
-自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。默认构建本地工作区版；中文界面和 macOS / Windows 的 Linux 远端服务可分别传入 `--zh`、`--linux-server`，用法和支持版本见[本地构建](#本地构建)。
+自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。安装包已内置 SSH 远程主机所需的 Linux 语言服务和中文界面资源：macOS / Windows 上原版为 2.36.0 时默认就支持 SSH（无需另外传入 `--linux-server`），交互运行时会询问是否启用中文界面，回车即保持英文；非交互运行默认不启用中文，可用 `--zh` 指定自己的汉化项目或 `--no-zh` 明确关闭。`--no-ssh` 可构建不支持 SSH 的版本。各功能用法和支持版本见[本地构建](#本地构建)。
 
-制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`，从当前提交生成 `dist/Antigravity-Lab-Installer.zip`。默认安装包不包含 RT 导入配置；需要该功能时加 `--google-import`，并在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 提供客户端配置。
+制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`，从当前提交生成 `dist/Antigravity-Lab-Installer.zip`。打包默认内嵌 SSH 语言服务和中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）及 `build/source/linux-server-2.36.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定）；脚本会按登记的哈希核验语言服务。默认安装包不包含 RT 导入配置；需要该功能时加 `--google-import`，并在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 提供客户端配置。RT 导入和上述内置资源互不依赖，可按需组合。
 
 ## 连接第三方模型
 
@@ -180,7 +180,7 @@ macOS 和 Windows 构建需要加入官方 Linux x64 语言服务（与 WSL 共�
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
 ```
 
-不需要 SSH 时加 `--no-ssh`（三个平台都支持）：所有 SSH 连接（新建、命令行 `--ssh-host`、恢复上次的窗口、自动重连）在第一步就被拒绝并给出提示，不会开启转发，也不会生成令牌。界面里的 SSH 入口来自语言服务内置的界面，仍会显示。macOS 上 `--no-ssh` 不能和 `--linux-server` 同时使用；Windows 上 `--linux-server` 仍用于 WSL。macOS 和 Windows 不带 `--linux-server`（也没有 `--no-ssh`）时，连接会在上传语言服务这一步报错。
+一键安装包已内嵌这份语言服务：macOS / Windows 上安装原版 2.36.0 时自动启用 SSH，不必自己传 `--linux-server`；原版是其他版本时内嵌服务不匹配，仍按未携带处理。不需要 SSH 时安装时传 `--no-ssh`（三个平台都支持）：所有 SSH 连接（新建、命令行 `--ssh-host`、恢复上次的窗口、自动重连）在第一步就被拒绝并给出提示，不会开启转发，也不会生成令牌。界面里的 SSH 入口来自语言服务内置的界面，仍会显示。macOS 上 `--no-ssh` 不能和 `--linux-server` 同时使用；Windows 上 `--linux-server` 仍用于 WSL。自行构建且不带 `--linux-server`（也没有 `--no-ssh`）时，连接会在上传语言服务这一步报错。
 
 #### 主机要求
 
@@ -214,7 +214,7 @@ git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-z
 python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
 ```
 
-构建先运行汉化项目的界面兼容性检查，不通过即停止；Antigravity 出新版本后，需要等 antigravity-zh 适配该版本才能带中文界面构建。翻译脚本只在应用主界面文档准备就绪后运行，不开启调试端口，也不作用于内置浏览器标签页。
+一键安装器已把汉化项目的 `src/`、`runtime/`、`locales/` 内嵌进 ZIP，安装时交互询问是否启用，无需自己检出；传入 `--zh /path/to/antigravity-zh` 则改用指定的检出目录，`--no-zh` 明确关闭。构建先运行汉化项目的界面兼容性检查，不通过即停止；Antigravity 出新版本后，需要等 antigravity-zh 适配该版本才能带中文界面构建。翻译脚本只在应用主界面文档准备就绪后运行，不开启调试端口，也不作用于内置浏览器标签页。
 
 ### 可选：上下文与用量面板
 

@@ -16,6 +16,7 @@ import build_app  # noqa: E402
 from bundle_base import extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from package_installer import package_installer  # noqa: E402
+from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT  # noqa: E402
 from platform_linux import LINUX_APP_SHA256, identify_verified_source  # noqa: E402
 
 
@@ -65,6 +66,30 @@ class InstallerPackageTest(unittest.TestCase):
                 config = json.loads(archive.read(config_name))
             self.assertEqual(config, {"installed": client})
             self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
+
+    def test_embeds_ssh_server_and_chinese_resources(self):
+        prefix = "Antigravity-Lab-Installer/"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            server = root / "language_server-linux-x64"
+            server.write_bytes(b"fake linux server")
+            zh = root / "antigravity-zh"
+            for name in ("src", "runtime", "locales"):
+                (zh / name).mkdir(parents=True)
+            (zh / "src" / "runtime-script.mjs").write_text("// runtime")
+            (zh / "runtime" / "translator.js").write_text("// translator")
+            (zh / "locales" / "desktop-0.json").write_text("[]")
+            output = root / "installer.zip"
+            with patch("package_installer.ssh_server_version", return_value="2.36.0"):
+                package_installer(output, ssh_server=server, zh_project=zh)
+            with zipfile.ZipFile(output) as archive:
+                names = set(archive.namelist())
+                manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+            self.assertIn(prefix + SSH_SERVER.as_posix(), names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/runtime/translator.js", names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/locales/desktop-0.json", names)
+            self.assertEqual(manifest, {"ssh_server_version": "2.36.0"})
 
 
 class DesktopMainPatchTest(unittest.TestCase):
