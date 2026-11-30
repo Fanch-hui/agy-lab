@@ -440,3 +440,29 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   const row = proxy.inventory.snapshot().find(item => item.path === '/agy-lab-external/v1internal:streamGenerateContent');
   assert.equal(row.recentCalls.at(-1).unofferedCalls, 1);
 });
+
+test('recovers cleanly from corrupt slot, signature and stability files and preserves null signature tombstones', context => {
+  const directory = temporaryDirectory(context);
+  const slotFile = path.join(directory, 'slots.json');
+  const sigFile = path.join(directory, 'signatures.json');
+  const catFile = path.join(directory, 'catalog.json');
+  fs.writeFileSync(slotFile, '{not-json');
+  fs.writeFileSync(sigFile, '{"not":"an-array"}');
+  fs.writeFileSync(catFile, '["bad"]');
+
+  const slotTable = new SlotTable(slotFile);
+  assert.deepEqual(slotTable.assign(['agy-ext-test'], []), { 'agy-ext-test': 1200 });
+
+  const signatures = new SignatureStore(sigFile);
+  assert.equal(signatures.entries.size, 0);
+
+  fs.writeFileSync(sigFile, JSON.stringify([['k1', 'sig'], ['k2', null], ['bad', 123]]));
+  const reloaded = new SignatureStore(sigFile);
+  assert.equal(reloaded.entries.get('k1'), 'sig');
+  assert.equal(reloaded.entries.get('k2'), null);
+  assert.equal(reloaded.entries.has('bad'), false);
+
+  const stability = new PromptStability(catFile);
+  const applied = stability.apply('conn-1', { tools: [{ functionDeclarations: [{ name: 'read_file' }] }] });
+  assert.deepEqual(applied.allowedTools, ['read_file']);
+});

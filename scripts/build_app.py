@@ -14,6 +14,10 @@ def is_windows_source():
 
 
 def main():
+    if sys.version_info < (3, 11):
+        raise SystemExit(
+            f"AGY Lab requires Python 3.11+ (current: {sys.version.split()[0]})."
+        )
     if sys.platform == "win32" or (sys.platform == "darwin" and is_windows_source()):
         from platform_windows import main as platform_main
     elif sys.platform == "darwin":

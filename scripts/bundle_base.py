@@ -5,6 +5,7 @@ import hashlib
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
 import zipfile
 from pathlib import Path
@@ -61,7 +62,12 @@ def extract_zip_safely(archive, destination, *, preserve_unix_modes=False):
     destination = destination.resolve()
     with zipfile.ZipFile(archive) as zip_file:
         for member in zip_file.infolist():
-            target = (destination / member.filename).resolve()
+            if stat.S_ISLNK(member.external_attr >> 16):
+                raise RuntimeError(f"Electron archive contains a symlink: {member.filename!r}")
+            normalized = member.filename.replace("\\", "/")
+            if normalized.startswith("/") or ":" in normalized.split("/", 1)[0]:
+                raise RuntimeError(f"Electron archive contains an unsafe path: {member.filename!r}")
+            target = (destination / normalized).resolve()
             if not target.is_relative_to(destination):
                 raise RuntimeError(f"Electron archive contains an unsafe path: {member.filename!r}")
             if member.is_dir():
