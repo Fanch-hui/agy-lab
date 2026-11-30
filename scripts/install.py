@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from bundle_base import DISPLAY_NAME, PROJECT_ROOT
-from bundled_resources import ZH_ROOT, bundled_server
+from bundled_resources import ZH_ROOT, bundled_server, read_manifest
 from installer_dependencies import prepare_dependencies
 
 
@@ -132,6 +132,8 @@ def install_standalone(source, parent, zh=None, linux_server=None, ssh=True):
     target = destination_for(source, parent)
     version = source_version(source)
     print(f"原版：Antigravity {version}（{source}）\n安装位置：{target}", flush=True)
+    if ssh and linux_server is None and read_manifest().get("ssh_disabled"):
+        ssh = False
     if ssh and linux_server is None and sys.platform != "linux":
         linux_server = bundled_server(version)
     archive, checksums, build_env = prepare_dependencies(source)

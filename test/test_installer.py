@@ -33,6 +33,25 @@ class StandaloneInstallTest(unittest.TestCase):
             self.assertEqual((existing / "previous").read_text(), "keep")
             self.assertEqual(archive.read_bytes(), b"official")
 
+    def test_ssh_disabled_manifest_builds_without_ssh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / MANIFEST
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"ssh_disabled": True}), encoding="utf-8")
+            commands = []
+            with patch.object(bundled_resources, "PROJECT_ROOT", root), \
+                 patch.object(install, "PROJECT_ROOT", root), \
+                 patch.object(install, "source_version", return_value="2.36.0"), \
+                 patch.object(install, "destination_for", return_value=root / "installed"), \
+                 patch.object(install, "prepare_dependencies", return_value=(root / "a", root / "b", {})), \
+                 patch.object(install, "publish"), \
+                 patch.object(install.subprocess, "run", side_effect=lambda command, **kw: commands.append(command)):
+                install.install_standalone(root / "official", root / "apps")
+            self.assertEqual(len(commands), 1)
+            self.assertIn("--no-ssh", commands[0])
+            self.assertNotIn("--linux-server", commands[0])
+
     def test_failed_cross_volume_install_does_not_publish_partial_application(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

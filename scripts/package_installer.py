@@ -13,7 +13,7 @@ from bundled_resources import (
 )
 
 
-def package_installer(output, google_import=False, ssh_server=None, zh_project=None):
+def package_installer(output, google_import=False, ssh_server=None, zh_project=None, ssh=True):
     client = None
     if google_import:
         client = read_google_oauth_client()
@@ -37,6 +37,8 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
             if ssh_server is not None:
                 archive.write(ssh_server, prefix + SSH_SERVER.as_posix())
                 manifest["ssh_server_version"] = ssh_server_version(ssh_server)
+            else:
+                manifest["ssh_disabled"] = True
             if zh_project is not None:
                 for source, relative in zh_files(zh_project):
                     archive.write(source, prefix + relative.as_posix())
@@ -44,14 +46,17 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
         staged.replace(output)
 
 
-def resolve_bundles(ssh_server=None, zh_project=None):
+def resolve_bundles(ssh_server=None, zh_project=None, ssh=True):
     """Resolve the SSH server and Chinese UI resources to embed in the package."""
-    if ssh_server is None:
-        ssh_server = find_ssh_server()
+    if ssh:
         if ssh_server is None:
-            raise RuntimeError("找不到 2.36.0 的 Linux x64 语言服务，无法内嵌 SSH。请放在 build/source/linux-server-2.36.0/ 或用 --linux-server 指定。")
-    if ssh_server_version(ssh_server) is None:
-        raise RuntimeError("内嵌的 Linux 语言服务哈希与登记值不符，请确认文件来源。")
+            ssh_server = find_ssh_server()
+            if ssh_server is None:
+                raise RuntimeError("找不到 2.36.0 的 Linux x64 语言服务，无法内嵌 SSH。请放在 build/source/linux-server-2.36.0/ 或用 --linux-server 指定。")
+        if ssh_server_version(ssh_server) is None:
+            raise RuntimeError("内嵌的 Linux 语言服务哈希与登记值不符，请确认文件来源。")
+    else:
+        ssh_server = None
     if zh_project is None:
         zh_project = find_zh_project()
         if zh_project is None:
@@ -64,14 +69,15 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "dist/Antigravity-Lab-Installer.zip")
     parser.add_argument("--google-import", action="store_true", help="include the RT import client configuration")
     parser.add_argument("--linux-server", type=Path, help="Linux x64 language server to embed for SSH")
+    parser.add_argument("--no-ssh", action="store_true", help="build a slim package without SSH support or its language server")
     parser.add_argument("--zh-project", type=Path, help="antigravity-zh checkout to embed for the Chinese UI")
     args = parser.parse_args()
     try:
-        ssh_server, zh_project = resolve_bundles(args.linux_server, args.zh_project)
+        ssh_server, zh_project = resolve_bundles(args.linux_server, args.zh_project, ssh=not args.no_ssh)
         if zh_project is not None and not all((zh_project / name).is_dir() for name in ZH_SUBDIRS):
             raise RuntimeError(f"汉化项目缺少目录：{', '.join(name for name in ZH_SUBDIRS if not (zh_project / name).is_dir())}")
         package_installer(args.output, google_import=args.google_import,
-                          ssh_server=ssh_server, zh_project=zh_project)
+                          ssh_server=ssh_server, zh_project=zh_project, ssh=not args.no_ssh)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print(f"已生成安装包：{args.output}")

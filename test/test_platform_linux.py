@@ -92,6 +92,26 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertEqual(manifest, {"ssh_server_version": "2.36.0"})
 
 
+    def test_slim_package_omits_ssh_but_keeps_chinese(self):
+        prefix = "Antigravity-Lab-Installer/"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            zh = root / "antigravity-zh"
+            for name in ("src", "runtime", "locales"):
+                (zh / name).mkdir(parents=True)
+            (zh / "src" / "runtime-script.mjs").write_text("// runtime")
+            (zh / "runtime" / "translator.js").write_text("// translator")
+            (zh / "locales" / "desktop-0.json").write_text("[]")
+            output = root / "installer.zip"
+            package_installer(output, ssh=False, zh_project=zh)
+            with zipfile.ZipFile(output) as archive:
+                names = set(archive.namelist())
+                manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+            self.assertNotIn(prefix + SSH_SERVER.as_posix(), names)
+            self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
+            self.assertEqual(manifest, {"ssh_disabled": True})
+
+
 class DesktopMainPatchTest(unittest.TestCase):
     def test_linux_owns_protocol_registration_but_reuses_upstream_uri_dispatch(self):
         original = """\"use strict\";

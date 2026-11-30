@@ -20,7 +20,21 @@
 
 自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。安装包已内置 SSH 远程主机所需的 Linux 语言服务和中文界面资源：macOS / Windows 上原版为 2.36.0 时默认就支持 SSH（无需另外传入 `--linux-server`），交互运行时会询问是否启用中文界面，回车即保持英文；非交互运行默认不启用中文，可用 `--zh` 指定自己的汉化项目或 `--no-zh` 明确关闭。`--no-ssh` 可构建不支持 SSH 的版本。各功能用法和支持版本见[本地构建](#本地构建)。
 
-制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`，从当前提交生成 `dist/Antigravity-Lab-Installer.zip`。打包默认内嵌 SSH 语言服务和中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）及 `build/source/linux-server-2.36.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定）；脚本会按登记的哈希核验语言服务。默认安装包不包含 RT 导入配置；需要该功能时加 `--google-import`，并在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 提供客户端配置。RT 导入和上述内置资源互不依赖，可按需组合。
+发布提供三个安装包，安装时都会询问是否启用中文界面：
+
+| 安装包 | SSH 远程主机 | RT / JSON 导入 |
+| --- | --- | --- |
+| `Antigravity-Lab-Installer.zip` | 内置（原版 2.36.0 自动启用） | 否 |
+| `Antigravity-Lab-Installer-Google-Import.zip` | 内置（原版 2.36.0 自动启用） | 是 |
+| `Antigravity-Lab-Installer-Lite.zip` | 不支持（精简版，约 3 MB） | 否 |
+
+制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个包默认都内嵌中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）。前两个包还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.36.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`，不内嵌语言服务、安装时构建为不支持 SSH 的版本。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
+
+```sh
+python3 scripts/package_installer.py --output dist/0.7.7/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/0.7.7/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/0.7.7/Antigravity-Lab-Installer-Lite.zip
+```
 
 ## 连接第三方模型
 
@@ -180,7 +194,7 @@ macOS 和 Windows 构建需要加入官方 Linux x64 语言服务（与 WSL 共�
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
 ```
 
-一键安装包已内嵌这份语言服务：macOS / Windows 上安装原版 2.36.0 时自动启用 SSH，不必自己传 `--linux-server`；原版是其他版本时内嵌服务不匹配，仍按未携带处理。不需要 SSH 时安装时传 `--no-ssh`（三个平台都支持）：所有 SSH 连接（新建、命令行 `--ssh-host`、恢复上次的窗口、自动重连）在第一步就被拒绝并给出提示，不会开启转发，也不会生成令牌。界面里的 SSH 入口来自语言服务内置的界面，仍会显示。macOS 上 `--no-ssh` 不能和 `--linux-server` 同时使用；Windows 上 `--linux-server` 仍用于 WSL。自行构建且不带 `--linux-server`（也没有 `--no-ssh`）时，连接会在上传语言服务这一步报错。
+一键安装包中的 `Antigravity-Lab-Installer.zip` 和 `Google-Import.zip` 已内嵌这份语言服务：macOS / Windows 上安装原版 2.36.0 时自动启用 SSH，不必自己传 `--linux-server`；原版是其他版本时内嵌服务不匹配，仍按未携带处理。`Antigravity-Lab-Installer-Lite.zip` 是精简版，不内嵌语言服务，安装时自动构建为不支持 SSH 的版本（体积约 3 MB，其余功能相同）。不需要 SSH 时也可在任意包安装时传 `--no-ssh`（三个平台都支持）：所有 SSH 连接（新建、命令行 `--ssh-host`、恢复上次的窗口、自动重连）在第一步就被拒绝并给出提示，不会开启转发，也不会生成令牌。界面里的 SSH 入口来自语言服务内置的界面，仍会显示。macOS 上 `--no-ssh` 不能和 `--linux-server` 同时使用；Windows 上 `--linux-server` 仍用于 WSL。自行构建且不带 `--linux-server`（也没有 `--no-ssh`）时，连接会在上传语言服务这一步报错。
 
 #### 主机要求
 

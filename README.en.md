@@ -80,7 +80,21 @@ The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Pr
 
 The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. The package already embeds the Linux language server needed for SSH remote hosts and the Chinese UI resources: with Antigravity 2.36.0, SSH is enabled by default on macOS / Windows (no separate `--linux-server` needed), and an interactive run asks whether to enable the Chinese UI (press Enter to stay in English). Non-interactive runs skip Chinese by default; use `--zh` to point at your own checkout or `--no-zh` to turn it off explicitly. Pass `--no-ssh` to build without SSH. See [Local Build](#local-build) for versions and details.
 
-To package the installer, run `python3 scripts/package_installer.py` from the repository root. It creates `dist/Antigravity-Lab-Installer.zip` from the current commit. Packaging embeds the SSH server and Chinese resources by default, so it needs `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`) and `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`); the server is verified against its registered hash. The default package has no RT import configuration; pass `--google-import` and provide a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to include the feature. RT import and the embedded resources are independent and can be combined as needed.
+Three installer packages are published; each asks whether to enable the Chinese UI at install time:
+
+| Package | SSH remote hosts | RT / JSON import |
+| --- | --- | --- |
+| `Antigravity-Lab-Installer.zip` | embedded (enabled automatically with Antigravity 2.36.0) | No |
+| `Antigravity-Lab-Installer-Google-Import.zip` | embedded (enabled automatically with Antigravity 2.36.0) | Yes |
+| `Antigravity-Lab-Installer-Lite.zip` | unsupported (slim build, about 3 MB) | No |
+
+To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). The first two also embed the SSH language server and need `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for the slim package: no language server is embedded and installs are built without SSH support. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
+
+```sh
+python3 scripts/package_installer.py --output dist/0.7.7/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/0.7.7/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/0.7.7/Antigravity-Lab-Installer-Lite.zip
+```
 
 ## Local Build
 
@@ -176,7 +190,7 @@ macOS and Windows builds need the official Linux x64 language server (shared wit
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
 ```
 
-The one-click installer embeds this language server: on macOS / Windows, installing Antigravity 2.36.0 enables SSH automatically with no separate `--linux-server`; other original versions do not match the embedded server and are treated as if it were absent. To build without SSH, pass `--no-ssh` during installation (all three platforms): every SSH connection (new, `--ssh-host` on the command line, restored windows, automatic reconnects) is refused at the first step with an explanation; no forward is opened and no token is created. The SSH entry in the UI comes from the language server's built-in UI and still shows. On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. Manual builds without `--linux-server` (and without `--no-ssh`) fail when connecting, at the step that uploads the language server.
+The `Antigravity-Lab-Installer.zip` and `Google-Import.zip` one-click packages embed this language server: on macOS / Windows, installing Antigravity 2.36.0 enables SSH automatically with no separate `--linux-server`; other original versions do not match the embedded server and are treated as if it were absent. `Antigravity-Lab-Installer-Lite.zip` is the slim build: it embeds no language server and installs are built without SSH support (about 3 MB, all other features the same). To build any package without SSH, pass `--no-ssh` during installation (all three platforms): every SSH connection (new, `--ssh-host` on the command line, restored windows, automatic reconnects) is refused at the first step with an explanation; no forward is opened and no token is created. The SSH entry in the UI comes from the language server's built-in UI and still shows. On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. Manual builds without `--linux-server` (and without `--no-ssh`) fail when connecting, at the step that uploads the language server.
 
 #### Host Requirements
 
