@@ -140,6 +140,49 @@ test('does not execute a tool call from a token-limited incomplete response', as
   assert.equal(chunks[0].candidates[0].finishReason, 'MAX_TOKENS');
 });
 
+for (const { reason, finishReason, args } of [
+  { reason: 'max_output_tokens', finishReason: 'MAX_TOKENS', args: '{"path":"sample' },
+  { reason: 'content_filter', finishReason: 'SAFETY', args: '{"path":"sample.txt"}' },
+]) {
+  test(`suppresses function calls and emits usage for incomplete responses with ${reason}`, async context => {
+    const baseUrl = await serverFor((request, response) => {
+      request.resume();
+      sendEvents(response, [{ type: 'response.incomplete', response: {
+        status: 'incomplete', incomplete_details: { reason }, output: [{
+          type: 'function_call', call_id: 'call_test', name: 'read_file', arguments: args,
+        }],
+        usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15,
+          input_tokens_details: { cached_tokens: 4 }, output_tokens_details: { reasoning_tokens: 2 } },
+      } }]);
+    }, context);
+    const chunks = [];
+    await generateResponses({
+      connection: { baseUrl, model: 'gpt-6-luna' }, request: { contents: [] },
+      onChunk: chunk => chunks.push(chunk),
+    });
+    assert.deepEqual(chunks, [
+      { candidates: [{ index: 0, content: { role: 'model', parts: [] }, finishReason }] },
+      { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, totalTokenCount: 15,
+        cachedContentTokenCount: 4, thoughtsTokenCount: 2 } },
+    ]);
+  });
+}
+
+test('rejects invalid JSON function arguments in a completed response', async context => {
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    sendEvents(response, [{ type: 'response.completed', response: {
+      status: 'completed', output: [{
+        type: 'function_call', call_id: 'call_test', name: 'read_file', arguments: '{"path":',
+      }],
+    } }]);
+  }, context);
+  await assert.rejects(generateResponses({
+    connection: { baseUrl, model: 'gpt-6-luna' }, request: { contents: [] },
+    onChunk() {},
+  }), { name: 'SyntaxError', message: 'Unexpected end of JSON input' });
+});
+
 test('sends compatible providers plain Responses requests and skips what cannot be replayed', async context => {
   const received = [];
   const baseUrl = await serverFor(async (request, response) => {

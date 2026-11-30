@@ -127,10 +127,13 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
       }
       if (choice.finish_reason) {
         if (finished) throw new Error('The model returned multiple finish events');
+        const reason = finishReasonFor(choice.finish_reason);
         if (choice.finish_reason === 'tool_calls' && !calls.size) {
           throw new Error('The model reported tool calls without returning any');
         }
-        await onChunk(responseChunk(toolParts(calls), finishReasonFor(choice.finish_reason)));
+        // 仅在正常完成时解析工具参数，避免截断或过滤时解析半截 JSON 或转发未完成调用。
+        const parts = reason === 'STOP' ? toolParts(calls) : [];
+        await onChunk(responseChunk(parts, reason));
         finished = true;
       }
     }
