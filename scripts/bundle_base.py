@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+INSTALLER_OAUTH_CONFIG = Path("build/source/google-oauth-client.json")
 DEFAULT_CHECKSUMS = PROJECT_ROOT / "build" / "source" / "electron-44.9.1-SHASUMS256.txt"
 ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
@@ -362,10 +363,12 @@ def patch_updater(app_root):
     update_file(path, transform)
 
 
-def bundle_google_oauth_client(lab_root):
+def read_google_oauth_client():
     config_file = os.environ.get("AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE")
     if config_file is None:
-        return
+        config_file = PROJECT_ROOT / INSTALLER_OAUTH_CONFIG
+        if not config_file.exists():
+            return None
     try:
         config = json.loads(Path(config_file).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, ValueError):
@@ -384,7 +387,13 @@ def bundle_google_oauth_client(lab_root):
     client = {"client_id": client_id}
     if client_secret is not None:
         client["client_secret"] = client_secret
-    (lab_root / "google-oauth-client.json").write_text(json.dumps(client), encoding="utf-8")
+    return client
+
+
+def bundle_google_oauth_client(lab_root):
+    client = read_google_oauth_client()
+    if client is not None:
+        (lab_root / "google-oauth-client.json").write_text(json.dumps(client), encoding="utf-8")
 
 
 def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True):

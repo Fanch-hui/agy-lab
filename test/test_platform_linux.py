@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import build_app  # noqa: E402
 from bundle_base import bundle_google_oauth_client, extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
+from package_installer import package_installer  # noqa: E402
 from platform_linux import LINUX_APP_SHA256, identify_verified_source  # noqa: E402
 
 
@@ -49,7 +50,8 @@ class GoogleOAuthBuildTest(unittest.TestCase):
             destination = root / "lab"
             destination.mkdir()
             bundled = destination / "google-oauth-client.json"
-            bundle_google_oauth_client(destination)
+            with patch("bundle_base.PROJECT_ROOT", root):
+                bundle_google_oauth_client(destination)
             self.assertFalse(bundled.exists())
 
             config = root / "client.json"
@@ -66,6 +68,34 @@ class GoogleOAuthBuildTest(unittest.TestCase):
             config.write_text(json.dumps({"installed": {"client_id": "test-public-client"}}), encoding="utf-8")
             bundle_google_oauth_client(destination)
             self.assertEqual(json.loads(bundled.read_text(encoding="utf-8")), {"client_id": "test-public-client"})
+
+    def test_installer_carries_client_to_a_build_with_no_publisher_environment(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ):
+            root = Path(temporary)
+            source = root / "publisher.json"
+            client = {"client_id": "fixture-desktop"}
+            source.write_text(json.dumps({"installed": {**client, "project_id": "discard"}}), encoding="utf-8")
+            os.environ["AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE"] = str(source)
+            output = root / "installer.zip"
+            package_installer(output)
+
+            del os.environ["AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE"]
+            with zipfile.ZipFile(output) as archive:
+                archive.extractall(root)
+            installation = root / "Antigravity-Lab-Installer"
+            with patch("bundle_base.PROJECT_ROOT", installation):
+                bundle_google_oauth_client(installation / "lab")
+            bundled = installation / "lab/google-oauth-client.json"
+            self.assertEqual(json.loads(bundled.read_text(encoding="utf-8")), client)
+
+    def test_missing_release_client_preserves_previous_installer(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):
+            root = Path(temporary)
+            output = root / "installer.zip"
+            output.write_bytes(b"previous delivery")
+            with patch("bundle_base.PROJECT_ROOT", root), self.assertRaisesRegex(RuntimeError, "RT"):
+                package_installer(output)
+            self.assertEqual(output.read_bytes(), b"previous delivery")
 
     def test_rejects_invalid_configuration_without_exposing_input(self):
         with tempfile.TemporaryDirectory() as temporary, patch.dict(os.environ, {}, clear=True):

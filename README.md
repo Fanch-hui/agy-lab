@@ -18,7 +18,7 @@
 
 安装器识别原版、下载并校验缺少的构建材料，在本机生成独立应用；构建完成后即可打开安装位置中的 **Antigravity Lab**，不必保留安装器。macOS 首次可能弹出 Apple 命令行工具安装窗口，装好后回到安装器按回车。Windows 和 Linux 缺少合适的 Python 时会在解压目录内准备，缺少 Node.js 时各平台也会在此准备。首次下载需要联网。
 
-自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。默认构建本地工作区版；中文界面和 macOS / Windows 的 Linux 远端服务可分别传入 `--zh`、`--linux-server`，用法和支持版本见[本地构建](#本地构建)。RT 导入仍取决于[构建时的 Google 客户端配置](#google-账号)。
+自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。默认构建本地工作区版；中文界面和 macOS / Windows 的 Linux 远端服务可分别传入 `--zh`、`--linux-server`，用法和支持版本见[本地构建](#本地构建)。通过下述[打包命令](#google-账号)生成的安装器自带 RT 导入配置。
 
 ## 连接第三方模型
 
@@ -55,7 +55,7 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 - **切换**：在目标账号一行点 **切换**，语言服务会重启，主窗口重新加载后即为该账号。本地的历史对话所有账号共用。
 - **移除**：只在本机忘记该账号，不会撤销 Google 授权。
 
-**发行版配置**：在线导入需要签发该 RT 的桌面 OAuth 客户端配置，并须与原生语言服务后续续期使用的客户端一致。发行方构建时将 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 指向获准随桌面应用分发的 Google **installed** 客户端 JSON。构建产物会包含该客户端的 ID 及可选客户端密钥；网页和服务账号配置不适用。没有配置的发行版可用 **添加 Google 账号** 完成原生登录。
+**制作安装包**：将获准随桌面应用分发的 Google **installed** 客户端 JSON 放在 `build/source/google-oauth-client.json`，或用 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 指定位置。客户端须与 RT 签发和原生续期使用的客户端一致。提交代码后运行 `python3 scripts/package_installer.py`，会从当前提交生成 `dist/Antigravity-Lab-Installer.zip`，把客户端 ID 及可选客户端密钥带入安装器和最终应用；缺少配置时打包会停止。直接下载 GitHub 源码自行构建时，未配置 RT 仍可用 **添加 Google 账号** 登录。
 
 换账号时不要使用主窗口自带的退出登录：它会让 Google 作废该账号的凭据，之后无法再切回。
 
