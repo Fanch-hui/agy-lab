@@ -45,16 +45,24 @@ class BuildDispatchTest(unittest.TestCase):
 class InstallerPackageTest(unittest.TestCase):
     def test_packages_the_installer(self):
         client = {"client_id": "fixture-client", "client_secret": "fixture-secret"}
+        prefix = "Antigravity-Lab-Installer/"
+        config_name = prefix + "build/source/google-oauth-client.json"
         with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "installer.zip"
-            with patch("package_installer.read_google_oauth_client", return_value=client):
-                package_installer(output)
-            with zipfile.ZipFile(output) as archive:
+            default = Path(temporary) / "installer.zip"
+            package_installer(default)
+            with zipfile.ZipFile(default) as archive:
                 names = set(archive.namelist())
-                config = json.loads(archive.read("Antigravity-Lab-Installer/build/source/google-oauth-client.json"))
-            prefix = "Antigravity-Lab-Installer/"
             self.assertIn(prefix + "Install.command", names)
             self.assertIn(prefix + "scripts/install.py", names)
+            self.assertNotIn(config_name, names)
+            self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
+
+            optional = Path(temporary) / "installer-google-import.zip"
+            with patch("package_installer.read_google_oauth_client", return_value=client):
+                package_installer(optional, google_import=True)
+            with zipfile.ZipFile(optional) as archive:
+                names = set(archive.namelist())
+                config = json.loads(archive.read(config_name))
             self.assertEqual(config, {"installed": client})
             self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
 

@@ -38,6 +38,7 @@ const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-accounts.cjs');
 const google = require('./google-accounts.cjs');
 const googleBackup = require('./google-backup.cjs');
+const googleOAuth = require('./google-oauth.cjs');
 let pendingRestore;
 let discovery;
 
@@ -87,11 +88,15 @@ function googleEmail(email) {
   if (typeof email !== 'string') throw new Error('该 Google 账号已移除。');
   return email;
 }
-register('google-accounts', google.list);
+register('google-accounts', async () => ({ ...await google.list(), importAvailable: googleOAuth.isConfigured() }));
 register('google-switch', email => google.switchTo(googleEmail(email)));
 register('google-add', google.prepareAdd);
-register('google-backup-preview', googleBackup.preview);
+register('google-backup-preview', text => {
+  if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
+  return googleBackup.preview(text);
+});
 register('google-backup-import', async (text, indexes) => {
+  if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
   if (pendingRestore) throw new Error('正在导入 Google 账号。');
   if (!Array.isArray(indexes) || !indexes.length || !indexes.every(Number.isInteger)) {
     throw new Error('请选择要导入的账号。');
@@ -112,7 +117,7 @@ register('google-backup-import', async (text, indexes) => {
         results.push({ index, error: error.message });
       }
     }
-    return { ...await google.list(), results };
+    return { ...await google.list(), importAvailable: true, results };
   } finally { pendingRestore = undefined; }
 });
 register('google-remove', email => google.remove(googleEmail(email)));

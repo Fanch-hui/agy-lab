@@ -20,7 +20,7 @@
 
 自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。默认构建本地工作区版；中文界面和 macOS / Windows 的 Linux 远端服务可分别传入 `--zh`、`--linux-server`，用法和支持版本见[本地构建](#本地构建)。
 
-制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`，从当前提交生成 `dist/Antigravity-Lab-Installer.zip`，并带上 `build/source/google-oauth-client.json` 里的 RT 导入配置。
+制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`，从当前提交生成 `dist/Antigravity-Lab-Installer.zip`。默认安装包不包含 RT 导入配置；需要该功能时加 `--google-import`，并在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 提供客户端配置。
 
 ## 连接第三方模型
 
@@ -57,7 +57,7 @@ Google 和 ChatGPT 都可以保留多个账号的登录，同一时间各只使�
 - **切换**：在目标账号一行点 **切换**，语言服务会重启，主窗口重新加载后即为该账号。本地的历史对话所有账号共用。
 - **移除**：只在本机忘记该账号，不会撤销 Google 授权。
 
-**发行版配置**：从源码自行构建时，将获准随桌面应用分发的 Google **installed** 客户端 JSON 放在 `build/source/google-oauth-client.json`，或用 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 指定位置；客户端须与 RT 的签发和原生续期一致。构建会把配置写入 Lab 副本，`python3 scripts/package_installer.py` 生成的安装器也自带这份配置。没有配置的源码构建仍可用「添加 Google 账号」原生登录，但不能导入 RT。
+**发行版配置**：RT / JSON 导入是可选功能，默认构建不启用。需要时，将获准随桌面应用分发的 Google **installed** 客户端 JSON 放在 `build/source/google-oauth-client.json`，或用 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` 指定位置；客户端须与 RT 的签发和原生续期一致。构建会把配置写入 Lab 副本；没有配置时界面不显示「导入 RT / JSON…」，只能使用「添加 Google 账号」原生登录。`python3 scripts/package_installer.py` 默认生成不带导入功能的安装包，加 `--google-import` 才会把配置打进 ZIP。
 
 换账号时不要使用主窗口自带的退出登录：它会让 Google 作废该账号的凭据，之后无法再切回。
 

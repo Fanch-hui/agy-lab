@@ -43,7 +43,7 @@ Both Google and ChatGPT allow keeping multiple accounts signed in, with one "cur
 - **Switch**: Click **Switch** (*切换*) on the target account's row. The language server restarts, and the main window reloads into that account. Local conversation history is shared across all accounts.
 - **Remove**: Forgets the account locally only; it does not revoke Google authorization.
 
-**Distribution configuration**: When building from source, place the Google **installed** client JSON authorized for desktop redistribution at `build/source/google-oauth-client.json`, or point `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to it. It must match the client that issued the RT and the client used for native renewal. The build writes the configuration into the Lab copy, and `python3 scripts/package_installer.py` includes it in the installer. Builds without it can still use **Add Google Account** for native sign-in, but cannot import RTs.
+**Distribution configuration**: RT / JSON import is optional and disabled in default builds. To enable it, place the Google **installed** client JSON authorized for desktop redistribution at `build/source/google-oauth-client.json`, or point `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to it. It must match the client that issued the RT and the client used for native renewal. The build writes the configuration into the Lab copy; without it the interface hides **Import RT / JSON** and only **Add Google Account** native sign-in is available. `python3 scripts/package_installer.py` builds a package without import support unless `--google-import` is passed.
 
 Do not use the main window's built-in sign-out button when switching accounts: it causes Google to invalidate that account's credentials, preventing you from switching back to it later.
 
@@ -80,7 +80,7 @@ The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Pr
 
 The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. Optional `--zh` and `--linux-server` builds are described below.
 
-To package the installer, run `python3 scripts/package_installer.py` from the repository root. It creates `dist/Antigravity-Lab-Installer.zip` from the current commit and includes the RT import configuration from `build/source/google-oauth-client.json`.
+To package the installer, run `python3 scripts/package_installer.py` from the repository root. It creates `dist/Antigravity-Lab-Installer.zip` from the current commit. The default package has no RT import configuration; pass `--google-import` and provide a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to include the feature.
 
 ## Local Build
 
