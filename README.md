@@ -76,6 +76,8 @@ Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）�
 
 `google` 模式按次保存请求清单，位置为 CLI 数据目录下 `request-inventories/`，子目录按时间和进程号命名。各目录内的 `cloud-request-inventory.json` 记录请求统计；有第三方调用时另存 `external-calls.jsonl`。正在运行的记录均保留，已结束且有请求记录的保留最近 10 次。
 
+**导出 CLI 会话错误：** 在终端运行 `agy-lab errors`，会把最近出错的会话（含子会话）导出为当前目录下的脱敏文本，并打印文件路径。`agy-lab errors --list` 列出有错误的会话；`agy-lab errors 会话ID` 导出指定会话，`agy-lab errors --all --output 错误报告.txt` 导出全部会话到指定的新文件。两个模式都直接读取 CLI 已保存的会话，范围为最近 7 天、最多 500 条错误。导出使用 Node.js 内置的 [SQLite 模块](https://nodejs.org/download/release/v22.23.0/docs/api/sqlite.html)（22.x 系列需 22.13 或更新版）。
+
 **手机或浏览器接管当前 CLI 会话：** 在 `google` 模式登录后，运行 `agy-lab --remote-control`；可加 `--model MODEL_ID` 指定第三方模型。用同一 Google 账号打开终端显示的链接，选择运行 Lab 的电脑。保持电脑在线、终端开启；输入 `/remote-control off` 可断开远控并保留本地对话。网页中的 **Remote Conversations** 是 Google 托管的云端会话，不能用 Lab 添加的模型；`agy-lab` 也不接受云端启动参数 `--remote-agent`。[官方远控说明](https://antigravity.google/docs/remote-control/)
 
 ## 连接第三方模型

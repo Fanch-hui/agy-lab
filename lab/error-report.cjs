@@ -94,6 +94,20 @@ function conversationGroupId(record) {
   return record.rootConversationId || record.parentConversationId || record.conversationId;
 }
 
+function errorScopes(records, currentId) {
+  const groups = new Map();
+  let current = currentId;
+  for (const record of records) {
+    const id = conversationGroupId(record);
+    if (record.conversationId === currentId || record.parentConversationId === currentId) current = id;
+    if (!groups.has(id)) {
+      groups.set(id, { id, count: 0, latest: record.occurredAt ?? record.observedAt });
+    }
+    groups.get(id).count++;
+  }
+  return { current, groups: [...groups.values()] };
+}
+
 function isUsefulErrorText(message) {
   return Boolean(message && message !== HIDDEN_DUMP && message !== HIDDEN);
 }
@@ -147,4 +161,4 @@ function formatErrorReport(records, { exportedAt, appVersion, platform } = {}) {
   return [header, ...sections].join('\n\n') + '\n';
 }
 
-module.exports = { redactErrorText, formatErrorReport, conversationGroupId, hasErrorDetails };
+module.exports = { redactErrorText, formatErrorReport, conversationGroupId, errorScopes, hasErrorDetails };

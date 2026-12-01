@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
-const { conversationGroupId, formatErrorReport } = require('./error-report.cjs');
+const { conversationGroupId, errorScopes, formatErrorReport } = require('./error-report.cjs');
 const { trackConversationErrors } = require('./error-tracking.cjs');
 
 // Executed only in the host's conversation view. Its native pane exposes the conversation ID.
@@ -18,20 +18,6 @@ function visibleConversationId() {
   }
   const id = pane?.getAttribute('data-cascade-id');
   return id && id !== 'conversation' ? id : null;
-}
-
-function scopeOptions(records, currentId) {
-  const groups = new Map();
-  let current = currentId;
-  for (const record of records) {
-    const id = conversationGroupId(record);
-    if (record.conversationId === currentId || record.parentConversationId === currentId) current = id;
-    if (!groups.has(id)) {
-      groups.set(id, { id, count: 0, latest: record.occurredAt ?? record.observedAt });
-    }
-    groups.get(id).count++;
-  }
-  return { current, groups: [...groups.values()] };
 }
 
 async function saveReport(window, records) {
@@ -63,7 +49,7 @@ function installErrorExport() {
       return action(...args);
     });
   }
-  handle('agy-lab:error-scopes', () => scopeOptions(list(), currentId));
+  handle('agy-lab:error-scopes', () => errorScopes(list(), currentId));
   handle('agy-lab:save-errors', scope => {
     const records = list();
     return saveReport(picker, scope === '*' ? records : records.filter(row => conversationGroupId(row) === scope));
