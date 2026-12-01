@@ -55,6 +55,10 @@ dist/agy-cli/agy-lab --model MODEL_ID
 dist/agy-cli/agy-lab --continue --model MODEL_ID -p "继续上一次任务"
 ```
 
+`agy-lab discover <连接 ID>` 列出该服务商提供的模型及推理档位，加 `--add <模型>...` 按同一地址和密钥写入新连接；`agy-lab models --refresh` 从服务商更新已有连接的推理档位，并只补充未设置的上下文。
+
+ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行以添加多个账号），`agy-lab chatgpt` 查看账号，`use <序号>` 切换，`logout <序号>` 移除。登录后运行 `agy-lab discover chatgpt --add <模型>`，或手动添加 `{"id": "...", "auth": "chatgpt", "model": "..."}`。凭据以密文保存在配置目录，密钥存放在系统钥匙串（macOS 钥匙串、Windows DPAPI、Linux Secret Service 的 `secret-tool`），与桌面 Lab 的账号互不相通。
+
 ## 连接第三方模型
 
 1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 账号与模型连接…**。在 Windows 和 Linux 上，这些入口位于系统托盘菜单；没有托盘（例如默认的 GNOME）时，可在应用启动器中右键点击 **Antigravity Lab → 账号与模型连接…**。

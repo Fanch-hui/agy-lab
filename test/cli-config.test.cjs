@@ -18,7 +18,7 @@ function writeConnections(directory, rows) {
   fs.writeFileSync(path.join(directory, 'connections.json'), JSON.stringify(rows));
 }
 
-test('initializes an independent editable example without overwriting it', context => {
+test('initializes an independent editable example without overwriting it', async context => {
   const dir = path.join(directory(context), 'settings');
   assert.equal(configDirectory({ AGY_LAB_CLI_HOME: dir }), dir);
   const file = initializeCliConfig(dir);
@@ -26,13 +26,13 @@ test('initializes an independent editable example without overwriting it', conte
   const original = fs.readFileSync(file, 'utf8');
   const connections = openCliConnections(dir, {});
   assert.equal(connections.listConnections()[0].id, 'example');
-  assert.throws(() => connections.getConnection('example'), /AGY_LAB_MODEL_API_KEY/);
+  await assert.rejects(connections.getConnection('example'), /AGY_LAB_MODEL_API_KEY/);
   assert.throws(() => initializeCliConfig(dir), /配置文件已存在/);
   assert.equal(fs.readFileSync(file, 'utf8'), original);
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o077, 0);
 });
 
-test('resolves only the selected provider credential and preserves independent models', context => {
+test('resolves only the selected provider credential and preserves independent models', async context => {
   const dir = directory(context);
   const env = { WORK_KEY: 'local-test-key' };
   writeConnections(dir, [
@@ -51,9 +51,9 @@ test('resolves only the selected provider credential and preserves independent m
     wireApi: 'responses', contextTokens: 128000, effortOverride: ['low', 'high'],
   });
   assert.deepEqual(connections.credentialEnvNames(), ['WORK_KEY', 'OTHER_KEY']);
-  assert.equal(connections.getConnection('work').apiKey, 'local-test-key');
-  assert.equal(connections.getConnection('local').apiKey, '');
-  assert.throws(() => connections.getConnection('other'), /OTHER_KEY/);
+  assert.equal((await connections.getConnection('work')).apiKey, 'local-test-key');
+  assert.equal((await connections.getConnection('local')).apiKey, '');
+  await assert.rejects(connections.getConnection('other'), /OTHER_KEY/);
   assert.doesNotMatch(JSON.stringify(rows), /local-test-key/);
   assert.equal(variantsFor(rows[0]).variants[0].id, 'agy-ext-work-low');
   assert.equal(variantsFor(rows[1]).variants[0].id, 'agy-ext-local');
@@ -72,6 +72,10 @@ test('reports invalid connection data and preserves a missing configuration', co
     [[{ ...row, wireApi: 'messages' }], /只支持 chat 或 responses/],
     [[{ ...row, contextTokens: 100 }], /8000 至 10000000/],
     [[{ ...row, effortOverride: ['high', 'high'] }], /推理档位/],
+    [[{ ...row, reasoningEfforts: ['huge'] }], /推理档位/],
+    [[{ ...row, auth: 'google' }], /只支持 chatgpt/],
+    [[{ ...row, auth: 'chatgpt' }], /不能设置 baseUrl/],
+    [[{ id: 'sub', model: 'gpt', auth: 'chatgpt', apiKeyEnv: 'KEY' }], /不能设置 apiKeyEnv/],
   ];
   for (const [rows, message] of invalid) {
     writeConnections(dir, rows);
@@ -79,4 +83,23 @@ test('reports invalid connection data and preserves a missing configuration', co
   }
   fs.writeFileSync(path.join(dir, 'connections.json'), '{ broken json');
   assert.throws(() => openCliConnections(dir, {}), /不是有效的 JSON/);
+});
+
+test('subscription connections take the signed-in token and never an environment key', async context => {
+  const dir = directory(context);
+  writeConnections(dir, [{ id: 'sub', model: 'gpt-6.2', auth: 'chatgpt', reasoningEfforts: ['low', 'high'] }]);
+  const signal = new AbortController().signal;
+  const connections = openCliConnections(dir, {}, {
+    chatgptToken: async current => {
+      assert.equal(current, signal);
+      return 'test-subscription-token';
+    },
+  });
+  const [row] = connections.listConnections();
+  assert.equal(row.authType, 'siwc');
+  assert.equal(row.baseUrl, 'https://api.openai.com/v1');
+  assert.deepEqual(connections.credentialEnvNames(), []);
+  assert.equal((await connections.getConnection('sub', signal)).apiKey, 'test-subscription-token');
+  assert.deepEqual(variantsFor(row).variants.map(variant => variant.id), ['agy-ext-sub-low', 'agy-ext-sub-high']);
+  await assert.rejects(openCliConnections(dir, {}).getConnection('sub'), /ChatGPT 订阅不可用/);
 });

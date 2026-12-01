@@ -3,12 +3,17 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const { REASONING_EFFORTS } = require('./model-discovery.cjs');
+const { SIWC_RESOURCE_URL } = require('./siwc.cjs');
 const { contextTokensOf } = require('./native-models.cjs');
 
 const CONFIG_FILE = 'connections.json';
-const FIELDS = new Set(['id', 'model', 'label', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens', 'effortOverride']);
+const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
+  'effortOverride', 'reasoningEfforts']);
+// A ChatGPT subscription connection uses the signed-in account instead of an address and key.
+const CHATGPT = 'chatgpt';
 
 function configDirectory(env = process.env) {
   return path.resolve(env.AGY_LAB_CLI_HOME || path.join(os.homedir(), '.agy-lab-cli'));
@@ -43,7 +48,15 @@ function parseConnection(value, index) {
     throw invalid('的 id 需为 1 至 12 位小写字母或数字。');
   }
   if (typeof value.model !== 'string' || !value.model.trim()) throw invalid('缺少 model。');
-  if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) throw invalid('缺少 baseUrl。');
+  const chatgpt = value.auth === CHATGPT;
+  if (value.auth !== undefined && !chatgpt) throw invalid('的 auth 只支持 chatgpt。');
+  if (chatgpt) {
+    for (const key of ['baseUrl', 'apiKeyEnv', 'wireApi']) {
+      if (value[key] !== undefined) throw invalid(`是 ChatGPT 订阅连接，不能设置 ${key}。`);
+    }
+  } else if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) {
+    throw invalid('缺少 baseUrl。');
+  }
   if (value.label !== undefined && (typeof value.label !== 'string' || !value.label.trim())) {
     throw invalid('的 label 需为非空文字。');
   }
@@ -57,31 +70,35 @@ function parseConnection(value, index) {
   if (value.contextTokens !== undefined && !contextTokensOf(value.contextTokens)) {
     throw invalid('的 contextTokens 需为 8000 至 10000000 的整数。');
   }
-  if (value.effortOverride !== undefined && (!Array.isArray(value.effortOverride) ||
-      value.effortOverride.some(effort => !REASONING_EFFORTS.includes(effort)) ||
-      new Set(value.effortOverride).size !== value.effortOverride.length)) {
-    throw invalid('的 effortOverride 包含无效或重复的推理档位。');
+  for (const key of ['effortOverride', 'reasoningEfforts']) {
+    const efforts = value[key];
+    if (efforts !== undefined && (!Array.isArray(efforts) || efforts.some(effort => !REASONING_EFFORTS.includes(effort)) ||
+        new Set(efforts).size !== efforts.length)) {
+      throw invalid(`的 ${key} 包含无效或重复的推理档位。`);
+    }
   }
   return {
     id: value.id,
     model: value.model.trim(),
-    baseUrl: normalizeBaseUrl(value.baseUrl.trim()),
+    baseUrl: chatgpt ? SIWC_RESOURCE_URL : normalizeBaseUrl(value.baseUrl.trim()),
+    ...(chatgpt ? { authType: 'siwc' } : {}),
     ...(value.label !== undefined ? { label: value.label.trim() } : {}),
     ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
     ...(value.wireApi === 'responses' ? { wireApi: 'responses' } : {}),
     ...(value.contextTokens !== undefined ? { contextTokens: contextTokensOf(value.contextTokens) } : {}),
     ...(value.effortOverride !== undefined ? { effortOverride: [...value.effortOverride] } : {}),
+    ...(value.reasoningEfforts?.length ? { reasoningEfforts: [...value.reasoningEfforts] } : {}),
   };
 }
 
-function openCliConnections(directory, env = process.env) {
+function readRows(directory) {
   const file = path.join(directory, CONFIG_FILE);
   let raw;
   try {
     raw = fs.readFileSync(file, 'utf8');
   } catch (error) {
-    if (error.code === 'ENOENT') raw = '[]';
-    else throw error;
+    if (error.code === 'ENOENT') return [];
+    throw error;
   }
   let values;
   try {
@@ -90,26 +107,57 @@ function openCliConnections(directory, env = process.env) {
     throw new Error(`模型配置文件不是有效的 JSON：${file}`);
   }
   if (!Array.isArray(values)) throw new Error(`模型配置文件须是 JSON 数组：${file}`);
+  return values;
+}
+
+function parseRows(values) {
   const connections = values.map(parseConnection);
   if (new Set(connections.map(row => row.id)).size !== connections.length) {
     throw new Error('模型配置中的 id 不能重复。');
   }
+  return connections;
+}
+
+// Rewrites the file as the user would: their own entries and fields stay as written.
+function writeRows(directory, values) {
+  parseRows(values);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, CONFIG_FILE);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temp, JSON.stringify(values, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temp, file);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+}
+
+function openCliConnections(directory, env = process.env, { chatgptToken } = {}) {
+  const connections = parseRows(readRows(directory));
   const publicConnection = ({ apiKeyEnv, ...row }) => ({ ...row });
+  const subscriptionToken = signal => {
+    if (!chatgptToken) throw new Error('ChatGPT 订阅不可用。');
+    return chatgptToken(signal);
+  };
   return {
     listConnections() {
       return connections.map(publicConnection);
     },
-    getConnection(id) {
+    async getConnection(id, signal) {
       const row = connections.find(connection => connection.id === id);
       if (!row) throw new Error('该模型连接已移除。');
+      if (row.authType === 'siwc') {
+        return { ...publicConnection(row), apiKey: await subscriptionToken(signal) };
+      }
       const apiKey = row.apiKeyEnv ? env[row.apiKeyEnv] : '';
       if (row.apiKeyEnv && !apiKey) throw new Error(`请先设置模型密钥环境变量 ${row.apiKeyEnv}。`);
       return { ...publicConnection(row), apiKey };
     },
+    chatgptToken: subscriptionToken,
     credentialEnvNames() {
       return [...new Set(connections.map(row => row.apiKeyEnv).filter(Boolean))];
     },
   };
 }
 
-module.exports = { configDirectory, initializeCliConfig, openCliConnections };
+module.exports = { CHATGPT, configDirectory, initializeCliConfig, openCliConnections, parseRows, readRows, writeRows };

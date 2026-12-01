@@ -94,7 +94,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
     };
     connections = require(modulePath);
   } finally { Module._load = originalLoad; delete require.cache[modulePath]; }
-  const accounts = require('../lab/siwc-accounts.cjs');
+  const accounts = require('../lab/siwc-desktop.cjs');
   const baseUrl = 'https://api.openai.com/v1';
   const models = [{ id: 'gpt-5.4' }];
   const [key] = connections.saveDiscoveredModels({ baseUrl, apiKey: 'test-key', models });

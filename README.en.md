@@ -25,6 +25,10 @@ dist/agy-cli/agy-lab --model MODEL_ID
 dist/agy-cli/agy-lab --continue --model MODEL_ID -p "Continue the previous task"
 ```
 
+`agy-lab discover <connection ID>` lists the provider's models and reasoning levels; add `--add <model>...` to save new connections with the same address and key. `agy-lab models --refresh` updates reasoning levels of saved connections and fills in context sizes that are not set.
+
+ChatGPT subscription: `agy-lab chatgpt login` authorizes in the browser (repeat it to add more accounts), `agy-lab chatgpt` lists accounts, `use <number>` switches and `logout <number>` removes one. Then run `agy-lab discover chatgpt --add <model>`, or add `{"id": "...", "auth": "chatgpt", "model": "..."}` by hand. Credentials are stored encrypted in the configuration directory with the key in the system keychain (macOS Keychain, Windows DPAPI, Linux Secret Service via `secret-tool`), separate from desktop Lab's accounts.
+
 ## Connecting Third-Party Models
 
 > Note: Lab's built-in menus and Connections window are currently labeled in Chinese; original UI labels are noted below alongside English translations.

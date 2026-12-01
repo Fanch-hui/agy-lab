@@ -9,7 +9,7 @@ const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEffort
 const { effortsFor, wireApiChoosable } = require('./reasoning.cjs');
 
 const siwc = require('./siwc.cjs');
-const accounts = require('./siwc-accounts.cjs');
+const accounts = require('./siwc-desktop.cjs');
 const { DEFAULT_CONTEXT_TOKENS, contextTokensOf } = require('./native-models.cjs');
 
 function filename() {
