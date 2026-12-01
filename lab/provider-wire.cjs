@@ -183,7 +183,7 @@ async function* sseData(body) {
   }
 }
 
-const CONNECT_RETRIES = 3;
+const CONNECT_RETRIES = 5;
 const CONNECT_RETRY_DELAY_MS = 1000;
 
 // The network error under undici's generic "fetch failed", e.g. "ECONNRESET: other side closed".
@@ -194,9 +194,7 @@ function networkCause(error) {
   return [code, cause.message].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index).join(': ');
 }
 
-// Sends a streaming request. A failure before any response arrives means the provider produced
-// nothing, so it is retried up to three times with doubling delays; once a response exists,
-// failures are never repeated here.
+// Retry connection failures with doubling delays only until the first HTTP response arrives.
 async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS } = {}) {
   for (let attempt = 1; ; attempt += 1) {
     try {

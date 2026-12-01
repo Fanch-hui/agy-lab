@@ -128,22 +128,22 @@ test('places attachments after all parallel tool results and before later messag
   ]);
 });
 
-test('retries a request that failed before any response, up to three times', async () => {
+test('retries a request that failed before any response, up to five times', async () => {
   const { postStream } = require('../lab/provider-wire.cjs');
   const reset = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('other side closed'), { code: 'ECONNRESET' }) });
   let calls = 0;
   const ok = { ok: true };
   const recovered = await postStream('https://example.test', {}, {
-    delay: 0, fetch: async () => { calls += 1; if (calls < 3) throw reset(); return ok; },
+    delay: 0, fetch: async () => { calls += 1; if (calls < 6) throw reset(); return ok; },
   });
   assert.equal(recovered, ok);
-  assert.equal(calls, 3);
+  assert.equal(calls, 6);
 
   calls = 0;
   await assert.rejects(postStream('https://example.test', {}, {
     delay: 0, fetch: async () => { calls += 1; throw reset(); },
-  }), /fetch failed \(ECONNRESET: other side closed\)，已自动重试 3 次/);
-  assert.equal(calls, 4);
+  }), /fetch failed \(ECONNRESET: other side closed\)，已自动重试 5 次/);
+  assert.equal(calls, 6);
 });
 
 test('does not retry a request the caller cancelled', async () => {
