@@ -36,6 +36,20 @@ test('the CLI initializes its own catalogue and asks headless users to select a 
   assert.deepEqual(fs.readdirSync(env.AGY_LAB_CLI_HOME), ['connections.json']);
 });
 
+test('CLI mode and ChatGPT management can run with a malformed model catalogue', async t => {
+  const dir = temporary(t);
+  const env = { HOME: dir, AGY_LAB_CLI_HOME: dir, PATH: process.env.PATH };
+  const launcher = path.resolve(__dirname, '../lab/cli-launcher.cjs');
+  const cli = (...args) => run(process.execPath, [launcher, ...args], { env });
+  fs.writeFileSync(path.join(dir, 'mode.json'), '{"mode":"google"}');
+  fs.writeFileSync(path.join(dir, 'connections.json'), '{');
+  assert.match((await cli('mode')).stdout, /当前：google/);
+  assert.match((await cli('mode', 'local')).stdout, /已切换为 local/);
+  assert.match((await cli('mode')).stdout, /当前：local/);
+  await assert.rejects(cli('chatgpt', 'login', '1', 'extra'), /agy-lab chatgpt \[list/);
+  await assert.rejects(cli('models'), /不是有效的 JSON/);
+});
+
 test('the fast command accepts a listed model ID and sets its subscription connection', async t => {
   const dir = temporary(t);
   const env = { HOME: dir, AGY_LAB_CLI_HOME: dir, PATH: process.env.PATH };
@@ -58,14 +72,14 @@ test('the fast command accepts a listed model ID and sets its subscription conne
   await assert.rejects(cli('fast', 'api', 'on'), /仅适用于 ChatGPT 订阅/);
 });
 
-test('a local CLI session keeps its sole Standard default and can select Fast explicitly', {
+test('local CLI model selection keeps Standard defaults and falls back when a saved Fast model is disabled', {
   skip: process.platform === 'win32',
 }, async t => {
   const dir = temporary(t);
   const env = { PATH: process.env.PATH, AGY_LAB_CLI_HOME: dir };
-  fs.writeFileSync(path.join(dir, 'connections.json'), JSON.stringify([
-    { id: 'luna', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'], fastMode: true },
-  ]));
+  const connectionFile = path.join(dir, 'connections.json');
+  const connection = { id: 'luna', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'], fastMode: true };
+  fs.writeFileSync(connectionFile, JSON.stringify([connection]));
   fs.mkdirSync(path.join(dir, 'bin'));
   fs.writeFileSync(path.join(dir, 'bin', 'agy'), `#!${process.execPath}
 const settings = require('node:fs').readFileSync(process.argv[process.argv.indexOf('--settings') + 1], 'utf8');
@@ -73,12 +87,28 @@ const choices = Object.keys(JSON.parse(settings).customModelsConfig.customModels
 console.log(JSON.stringify({ choices, selected: process.argv[process.argv.indexOf('--model') + 1] }));
 `, { mode: 0o755 });
   const launcher = path.resolve(__dirname, '../lab/cli-launcher.cjs');
-  const session = async (...args) => JSON.parse((await run(process.execPath, [
-    '-e', 'require(process.argv[1]).main(process.argv.slice(3), process.argv[2])', launcher, dir, '-p', 'test', ...args,
-  ], { env })).stdout);
+  const cli = (...args) => run(process.execPath, [
+    '-e', 'require(process.argv[1]).main(process.argv.slice(3), process.argv[2]).then(code => { process.exitCode = code; }, error => { console.error(error.message); process.exitCode = 1; })',
+    launcher, dir, ...args,
+  ], { env });
+  const session = async (...args) => JSON.parse((await cli('-p', 'test', ...args)).stdout);
   const choices = ['agy-ext-luna-high', 'agy-ext-luna-fast-high'];
   assert.deepEqual(await session(), { choices, selected: choices[0] });
   assert.deepEqual(await session('--model', choices[1]), { choices, selected: choices[1] });
+
+  const profile = path.join(dir, 'gemini', 'agy-lab-cli');
+  fs.mkdirSync(profile, { recursive: true });
+  const settings = path.join(profile, 'settings.json');
+  fs.writeFileSync(settings, JSON.stringify({ model: choices[1] }));
+  fs.writeFileSync(connectionFile, JSON.stringify([{ ...connection, effortOverride: ['low', 'high'] }]));
+  await cli('fast', choices[1], 'off');
+  const standard = ['agy-ext-luna-low', 'agy-ext-luna-high'];
+  assert.deepEqual(await session(), { choices: standard, selected: 'agy-ext-luna-high' });
+  await assert.rejects(session('--model', choices[1]), /模型不可用/);
+
+  fs.writeFileSync(settings, JSON.stringify({ model: 'gemini-stale' }));
+  await assert.rejects(session(), /agy-lab models/);
+  assert.deepEqual(JSON.parse((await cli()).stdout), { choices: standard, selected: standard[0] });
 });
 
 // Set AGY_TEST_CLI to a local official binary; the test moves the built product before executing it.

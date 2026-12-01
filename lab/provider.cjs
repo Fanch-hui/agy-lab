@@ -136,7 +136,9 @@ async function readCompletions(response, onChunk, apiKey) {
         if (choice.finish_reason === 'tool_calls' && !calls.size) {
           throw new Error('The model reported tool calls without returning any');
         }
-        await onChunk(responseChunk(toolParts(calls), finishReasonFor(choice.finish_reason)));
+        const finishReason = finishReasonFor(choice.finish_reason);
+        const parts = finishReason === 'STOP' ? toolParts(calls) : [];
+        await onChunk(responseChunk(parts, finishReason));
         finished = true;
       }
     }

@@ -58,7 +58,7 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
   };
 }
 
-function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability }) {
+function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped }) {
   function matches(model) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return typeof model === 'string' && model.startsWith(MODEL_PREFIX);
@@ -150,7 +150,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       response.end();
     } catch (error) {
       if (controller.signal.aborted) return result;
-      if (result.requestedServiceTier) result.failed = true;
+      result.failed = true;
       const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
       // A non-retryable status keeps the language server from repeating a billed request.
       if (!response.headersSent) writeError(response, 400, message);
@@ -162,7 +162,9 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
   }
 
   function rewriteCatalogue(catalogue) {
-    return injectCatalogue(catalogue, listConnections(), slotTable).catalogue;
+    const result = injectCatalogue(catalogue, listConnections(), slotTable);
+    onCatalogueSkipped?.(result.skipped);
+    return result.catalogue;
   }
 
   return { matches, handle, rewriteCatalogue };

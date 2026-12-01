@@ -74,7 +74,7 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
 });
 
-test('reclaims retired placeholders while preserving live models and the last complete catalogue', context => {
+test('reclaims retired placeholders while preserving live assignments under capacity pressure', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
   const retired = Array.from({ length: 450 }, (_, i) => ['retired-' + i, 1200 + i]);
   fs.writeFileSync(file, JSON.stringify(Object.fromEntries([...retired, ['still-active', 1650]])));
@@ -82,13 +82,43 @@ test('reclaims retired placeholders while preserving live models and the last co
   const expected = { 'new-effort': 1201, 'still-active': 1650 };
   assert.deepEqual(table.assign(['new-effort', 'still-active'], [1200]), expected);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
-  assert.throws(() => table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), /编号已用完/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
+  const limited = { 'still-active': 1650 };
+  assert.deepEqual(table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), limited);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file)), limited);
   assert.deepEqual(table.assign(Object.keys(expected), [1200]), expected);
 
   const original = officialCatalogue();
   assert.deepEqual(injectCatalogue(original, [], new SlotTable(file)).catalogue, original);
   assert.deepEqual(JSON.parse(fs.readFileSync(file)), {});
+});
+
+test('publishes only assigned Standard and Fast variants when placeholders run out', context => {
+  const slots = new SlotTable();
+  const original = officialCatalogue();
+  for (let slot = 1201; slot <= 1647; slot++) original.models[`official-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
+  const standard = { id: 'luna', model: 'gpt-6-luna', authType: 'siwc', effortOverride: ['low', 'high'] };
+  const before = injectCatalogue(original, [standard], slots).catalogue;
+  const omitted = { id: 'extra', model: 'coder', baseUrl: 'https://models.example.test', effortOverride: ['high'] };
+  const enabled = { ...standard, fastMode: true };
+  const errors = context.mock.method(console, 'error', () => {});
+  const { catalogue, variants, skipped } = injectCatalogue(original, [enabled, omitted], slots);
+
+  const standardIds = ['agy-ext-luna-low', 'agy-ext-luna-high'];
+  const ids = [...standardIds, 'agy-ext-luna-fast-low'];
+  for (const id of standardIds) assert.deepEqual(catalogue.models[id], before.models[id]);
+  assert.equal(catalogue.models['agy-ext-luna-fast-low'].model, 'MODEL_PLACEHOLDER_M1650');
+  assert.equal(catalogue.models['agy-ext-luna-fast-high'], undefined);
+  assert.equal(catalogue.models['agy-ext-extra-high'], undefined);
+  assert.deepEqual(catalogue.groupedModels['agy-ext-luna'], before.groupedModels['agy-ext-luna']);
+  assert.deepEqual(catalogue.groupedModels['agy-ext-luna-fast'].supportedThinkingLevels,
+    [{ thinkingSuffix: 'low', thinkingDisplayName: 'Low' }]);
+  assert.equal(catalogue.groupedModels['agy-ext-extra'], undefined);
+  assert.deepEqual([...variants.keys()], ids);
+  assert.deepEqual(skipped.map(item => [item.connectionId, item.id]), [
+    ['luna', 'agy-ext-luna-fast-high'], ['extra', 'agy-ext-extra-high'],
+  ]);
+  assert.deepEqual(catalogue.agentModelSorts[0].groups[0].modelIds, ['gemini-4-neon-low', ...ids]);
+  assert.match(errors.mock.calls[0].arguments[0], /agy-ext-luna-fast-high.*agy-ext-extra-high/);
 });
 
 test('keeps signatures scoped to the call history, connection and session', context => {
@@ -252,6 +282,9 @@ test('reports upstream HTTP and partial-stream errors in the same Cloud Code gen
   const failure = JSON.parse(block).error;
   assert.equal(failure.status, 'FAILED_PRECONDITION');
   assert.match(failure.message, /local-coder.*HTTP 200.*code=overloaded.*request_id=req-partial.*Service is overloaded/);
+  const { statuses, recentCalls } = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
+  assert.deepEqual(statuses, { 200: 1, 400: 1 });
+  assert.deepEqual(recentCalls.map(call => call.failed), [true, true]);
 });
 
 test('preserves the ChatGPT subscription error and its upstream request ID', async context => {

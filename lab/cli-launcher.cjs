@@ -9,7 +9,7 @@ const { configDirectory, initializeCliConfig, openCliConnections } = require('./
 const { createCliChatgpt, runChatgptCommand } = require('./cli-chatgpt.cjs');
 const { createModelCatalog, runDiscoverCommand, runFastCommand } = require('./cli-models.cjs');
 const { startCliCloudProxy, startCliRuntime } = require('./cli-runtime.cjs');
-const { variantsFor } = require('./native-models.cjs');
+const { MODEL_PREFIX, variantsFor } = require('./native-models.cjs');
 const HELP = `agy-lab init                    创建模型配置并显示文件路径
 agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新推理档位和上下文
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
@@ -76,13 +76,18 @@ function sessionOptions(args) {
 
 function selectModel(models, requested, profile, headless) {
   const file = path.join(profile, 'settings.json');
-  let choice = requested;
-  if (!choice && fs.existsSync(file)) choice = JSON.parse(fs.readFileSync(file, 'utf8')).model;
-  if (choice) {
-    const matches = models.filter(({ id, label }) => id === choice || id === 'agy-ext-' + choice || label === choice);
+  const saved = requested === undefined && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).model : undefined;
+  const choice = requested ?? saved;
+  if (typeof choice === 'string' && choice) {
+    const modelId = choice.startsWith(MODEL_PREFIX) ? choice : MODEL_PREFIX + choice;
+    const matches = models.filter(({ id, label }) => id === modelId || label === choice);
     if (matches.length === 1) return matches[0].id;
-    if (/orchestrator/i.test(choice)) throw new Error(ROLE_LIMIT);
-    throw new Error('模型不可用或名称不唯一。' + MODEL_HINT);
+    if (requested !== undefined) {
+      if (/orchestrator/i.test(requested)) throw new Error(ROLE_LIMIT);
+      throw new Error('模型不可用或名称不唯一。' + MODEL_HINT);
+    }
+    const standardId = modelId.replace(/^(agy-ext-[a-z0-9]+)-fast(?=-|$)/, '$1');
+    if (standardId !== modelId && models.some(({ id, serviceTier }) => id === standardId && !serviceTier)) return standardId;
   }
   // Offering a faster copy must not make a formerly unambiguous headless command prompt for a model.
   const standard = models.filter(model => !model.serviceTier);
@@ -190,7 +195,6 @@ async function main(args, directory = __dirname) {
   // The keychain is touched only when a ChatGPT command or connection needs it.
   let chatgpt;
   const account = () => (chatgpt ??= createCliChatgpt(data));
-  const connections = openCliConnections(data, process.env, { chatgptToken: signal => account().getAccessToken(signal) });
   if (args[0] === 'mode') {
     setMode(data, args.slice(1), googleLogin);
     return 0;
@@ -199,6 +203,7 @@ async function main(args, directory = __dirname) {
     await runChatgptCommand(args.slice(1), account());
     return 0;
   }
+  const connections = openCliConnections(data, process.env, { chatgptToken: signal => account().getAccessToken(signal) });
   if (args[0] === 'discover') {
     await runDiscoverCommand(args.slice(1), createModelCatalog(data, connections));
     return 0;

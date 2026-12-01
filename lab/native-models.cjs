@@ -48,7 +48,7 @@ function groupsFor(connection) {
     const variants = efforts.length ? efforts.map(effort => ({
       id: `${group}-${effort}`, label: `${label} (${title(effort)})`, ...model, effort,
     })) : [{ id: group, label, ...model }];
-    return { group, label, efforts, variants };
+    return { group, label, variants };
   }
 
   const groups = [family(group, label)];
@@ -72,7 +72,7 @@ class SlotTable {
   assign(ids, reserved) {
     const taken = new Set(reserved);
     const next = {};
-    let changed = ids.length !== Object.keys(this.slots).length;
+    let changed = false;
     for (const id of ids) {
       const slot = this.slots[id];
       if (slot === undefined || taken.has(slot)) continue;
@@ -83,10 +83,11 @@ class SlotTable {
     for (const id of ids) {
       if (next[id] !== undefined) continue;
       while (taken.has(free)) free++;
-      if (free > SLOT_LAST) throw new Error('外部模型编号已用完。');
+      if (free > SLOT_LAST) break;
       next[id] = free++;
       changed = true;
     }
+    changed ||= Object.keys(next).length !== Object.keys(this.slots).length;
     if (changed && this.file) {
       fs.writeFileSync(this.file + '.tmp', JSON.stringify(next), { mode: 0o600 });
       fs.renameSync(this.file + '.tmp', this.file);
@@ -126,18 +127,27 @@ function injectCatalogue(catalogue, connections, slotTable) {
     if (clash) console.error(`外部模型 ${group.label} 与官方模型重名，已跳过。`);
     return !clash;
   });
-  const variants = groups.flatMap(group => group.variants);
+  const requested = groups.flatMap(group => group.variants);
+  const slots = slotTable.assign(requested.map(variant => variant.id), reserved);
+  const variants = requested.filter(variant => Object.hasOwn(slots, variant.id));
+  const skipped = requested.filter(variant => !Object.hasOwn(slots, variant.id));
+  if (skipped.length) {
+    console.error(`外部模型编号已用完，已跳过：${skipped.map(({ id, label }) => `${label} [${id}]`).join('、')}`);
+  }
   const ids = variants.map(variant => variant.id);
-  const slots = slotTable.assign(ids, reserved);
-  if (!variants.length) return { catalogue, variants: new Map() };
+  if (!variants.length) return { catalogue, variants: new Map(), skipped };
   const models = { ...official };
   for (const variant of variants) models[variant.id] = catalogueEntry(variant, slots[variant.id]);
   const groupedModels = { ...catalogue.groupedModels };
-  for (const group of groups.filter(item => item.efforts.length)) {
-    groupedModels[group.group] = {
-      displayName: group.label,
-      supportedThinkingLevels: group.efforts.map(effort => ({ thinkingSuffix: effort, thinkingDisplayName: title(effort) })),
-    };
+  for (const group of groups) {
+    const efforts = group.variants.filter(variant => variant.effort && Object.hasOwn(slots, variant.id))
+      .map(variant => variant.effort);
+    if (efforts.length) {
+      groupedModels[group.group] = {
+        displayName: group.label,
+        supportedThinkingLevels: efforts.map(effort => ({ thinkingSuffix: effort, thinkingDisplayName: title(effort) })),
+      };
+    }
   }
   // The picker shows only the first group of the Recommended sort, so external models join it.
   const agentModelSorts = (catalogue.agentModelSorts || []).map(sort => {
@@ -147,6 +157,7 @@ function injectCatalogue(catalogue, connections, slotTable) {
   return {
     catalogue: { ...catalogue, models, groupedModels, agentModelSorts },
     variants: new Map(variants.map(variant => [variant.id, variant])),
+    skipped,
   };
 }
 
