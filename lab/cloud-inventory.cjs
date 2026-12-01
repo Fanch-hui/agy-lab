@@ -84,12 +84,12 @@ function serializeShape(shape) {
   return out;
 }
 
-function decodeBody(buffer, encoding) {
+function decodeBody(buffer, encoding, maxOutputLength = MAX_SAMPLE) {
   switch ((encoding || 'identity').toLowerCase()) {
     case 'identity': return buffer;
-    case 'gzip': return zlib.gunzipSync(buffer);
-    case 'deflate': return zlib.inflateSync(buffer);
-    case 'br': return zlib.brotliDecompressSync(buffer);
+    case 'gzip': return zlib.gunzipSync(buffer, { maxOutputLength });
+    case 'deflate': return zlib.inflateSync(buffer, { maxOutputLength });
+    case 'br': return zlib.brotliDecompressSync(buffer, { maxOutputLength });
     default: throw new Error(`Unsupported content encoding: ${encoding}`);
   }
 }

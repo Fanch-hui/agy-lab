@@ -7,7 +7,7 @@ const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
-const { readBody } = require('./http-body.cjs');
+const { readBody, MAX_BODY } = require('./http-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
@@ -50,22 +50,46 @@ function collectResponse(incoming, inventory, request) {
 }
 
 // Sends a rewritten copy of a successful JSON response; the original bytes are still sampled.
-function rewriteResponse(incoming, response, inventory, request, rewrite) {
+function rewriteResponse(incoming, response, inventory, request, rewrite, record) {
   const chunks = [];
-  incoming.on('data', chunk => chunks.push(chunk));
+  let size = 0;
+  function rejectOversizedResponse() {
+    record(502);
+    response.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
+    response.end(JSON.stringify({ error: { code: 502, message: 'Cloud response exceeds the proxy limit' } }));
+  }
+  incoming.on('data', chunk => {
+    if (response.writableEnded || response.destroyed) return;
+    size += chunk.length;
+    if (size > MAX_BODY) {
+      chunks.length = 0;
+      rejectOversizedResponse();
+      incoming.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
   incoming.on('end', () => {
+    if (response.writableEnded || response.destroyed) return;
     const original = Buffer.concat(chunks);
     inventory.sampleResponse(request.method, request.url, original, incoming.headers);
     const headers = forwardedHeaders(incoming.rawHeaders, ['content-encoding', 'content-length']);
     let body;
     try {
-      body = Buffer.from(JSON.stringify(rewrite(JSON.parse(decodeBody(original, incoming.headers['content-encoding']).toString('utf8')))));
+      const decoded = decodeBody(original, incoming.headers['content-encoding'], MAX_BODY);
+      body = Buffer.from(JSON.stringify(rewrite(JSON.parse(decoded.toString('utf8')))));
     } catch (error) {
+      if (error.code === 'ERR_BUFFER_TOO_LARGE') {
+        rejectOversizedResponse();
+        return;
+      }
       console.error('无法在云端响应中加入外部模型：', error.message);
+      record(incoming.statusCode);
       response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
       response.end(original);
       return;
     }
+    record(incoming.statusCode);
     response.writeHead(incoming.statusCode, incoming.statusMessage, [...headers, 'Content-Length', String(body.length)]);
     response.end(body);
   });
@@ -85,12 +109,15 @@ function forward({ upstream, agent, inventory }, request, response, body, model,
   const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders)];
   if (request.headers['content-length'] === undefined && body.length) headers.push('Content-Length', String(body.length));
   const outgoing = client.request(target, { method: request.method, agent, headers }, incoming => {
-    record(incoming.statusCode);
-    incoming.on('error', () => response.destroy());
+    incoming.on('error', () => {
+      record('upstream-error');
+      if (!response.destroyed && !response.writableEnded) response.destroy();
+    });
     if (rewrite && incoming.statusCode === 200) {
-      rewriteResponse(incoming, response, inventory, request, rewrite);
+      rewriteResponse(incoming, response, inventory, request, rewrite, record);
       return;
     }
+    record(incoming.statusCode);
     response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
     if (inventory.wantsResponse(request.url)) collectResponse(incoming, inventory, request);
     incoming.pipe(response);
@@ -100,6 +127,7 @@ function forward({ upstream, agent, inventory }, request, response, body, model,
   });
   outgoing.on('error', error => {
     record('upstream-error');
+    if (response.writableEnded || response.destroyed) return;
     if (response.headersSent) {
       response.destroy();
       return;

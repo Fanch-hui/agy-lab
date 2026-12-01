@@ -13,4 +13,4 @@ async function readBody(request) {
   return Buffer.concat(chunks);
 }
 
-module.exports = { readBody };
+module.exports = { readBody, MAX_BODY };
