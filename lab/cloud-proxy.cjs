@@ -6,7 +6,6 @@
 const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const https = require('node:https');
-const path = require('node:path');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 const { readBody } = require('./http-body.cjs');
 
@@ -194,46 +193,4 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
   };
 }
 
-let shared;
-
-function inventoryPath() {
-  const { app } = require('electron');
-  return path.join(app.getPath('userData'), 'cloud-request-inventory.json');
-}
-
-// Returns the endpoint the main language server should use; starts the proxy once per process.
-function nativeRoute() {
-  const { app } = require('electron');
-  const connections = require('./connections.cjs');
-  const { generate } = require('./provider.cjs');
-  const { SlotTable } = require('./native-models.cjs');
-  const { SignatureStore } = require('./native-signatures.cjs');
-  const { createNativeRoute } = require('./native-route.cjs');
-  const { PromptStability } = require('./prompt-stability.cjs');
-  const data = app.getPath('userData');
-  return createNativeRoute({
-    listConnections: connections.listConnections,
-    getConnection: connections.resolveConnection,
-    generate,
-    slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
-    signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
-    stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
-  });
-}
-
-// The proxy in front of `officialEndpoint`, started once per process.
-function sharedProxy(officialEndpoint) {
-  shared ??= startCloudProxy({
-    upstream: officialEndpoint, inventoryFile: inventoryPath(), external: nativeRoute(),
-  }).catch(error => {
-    shared = undefined;
-    throw error;
-  });
-  return shared;
-}
-
-async function cloudEndpoint(officialEndpoint) {
-  return (await sharedProxy(officialEndpoint)).url;
-}
-
-module.exports = { startCloudProxy, sharedProxy, cloudEndpoint, expectProbe, inventoryPath };
+module.exports = { startCloudProxy, expectProbe };

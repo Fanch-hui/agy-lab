@@ -284,36 +284,47 @@ def _patch_macos(binary):
     if version not in MACOS_LAYOUTS:
         raise ValueError(f"unsupported language server version: {version!r}")
     layout = MACOS_LAYOUTS[version]
-
     with binary.open("r+b") as stream:
-        header = stream.read(8)
-        if header != bytes.fromhex("cffaedfe0c000001"):
-            raise ValueError("expected an ARM64 Mach-O language server")
-        stream.seek(layout.cave_offset - 1)
-        if stream.read(49) != bytes(49):
-            raise ValueError("credential storage literal region is not empty")
-        native_literals = (
-            (layout.native_account_offset, b"antigravity", "native credential storage name"),
-            (layout.native_fallback_offset, b".gemini", "native credential fallback directory"),
-            (layout.native_plugin_offset, b"antigravity.plugins", "native plugin storage name"),
-        )
-        for offset, expected, description in native_literals:
-            stream.seek(offset)
-            if stream.read(len(expected)) != expected:
-                raise ValueError(f"unexpected {description}")
-        for load in layout.loads:
-            stream.seek(load.offset)
-            if stream.read(12) != bytes.fromhex(load.expected_hex):
-                raise ValueError(f"unsupported credential storage code at {load.offset:#x}")
+        patch_macos_layout(stream, layout)
 
-        stream.seek(layout.cave_offset)
-        stream.write(STORAGE_LITERALS)
-        targets = _macos_literal_targets(layout)
-        for load in layout.loads:
-            stream.seek(load.offset)
-            stream.write(_load_address(load.offset, targets[load.literal], load.register))
-            if load.length_register is not None:
-                stream.write(struct.pack("<I", 0xD2800100 | load.length_register))
+
+def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
+    """Redirect an ARM64 Go binary's credential storage names to `literals` in the cave.
+
+    `literals` keeps the account (11), fallback directory (8) and plugin (19) names at the
+    offsets of STORAGE_LITERALS so the length operands match.
+    """
+    if [len(part) for part in literals.split(b"\0")] != [11, 8, 19, 0]:
+        raise ValueError("credential storage literals must keep the native name lengths")
+    stream.seek(0)
+    header = stream.read(8)
+    if header != bytes.fromhex("cffaedfe0c000001"):
+        raise ValueError("expected an ARM64 Mach-O language server")
+    stream.seek(layout.cave_offset - 1)
+    if stream.read(49) != bytes(49):
+        raise ValueError("credential storage literal region is not empty")
+    native_literals = (
+        (layout.native_account_offset, b"antigravity", "native credential storage name"),
+        (layout.native_fallback_offset, b".gemini", "native credential fallback directory"),
+        (layout.native_plugin_offset, b"antigravity.plugins", "native plugin storage name"),
+    )
+    for offset, expected, description in native_literals:
+        stream.seek(offset)
+        if stream.read(len(expected)) != expected:
+            raise ValueError(f"unexpected {description}")
+    for load in layout.loads:
+        stream.seek(load.offset)
+        if stream.read(12) != bytes.fromhex(load.expected_hex):
+            raise ValueError(f"unsupported credential storage code at {load.offset:#x}")
+
+    stream.seek(layout.cave_offset)
+    stream.write(literals)
+    targets = _macos_literal_targets(layout)
+    for load in layout.loads:
+        stream.seek(load.offset)
+        stream.write(_load_address(load.offset, targets[load.literal], load.register))
+        if load.length_register is not None:
+            stream.write(struct.pack("<I", 0xD2800100 | load.length_register))
 
 
 def _x64_targets(layout):

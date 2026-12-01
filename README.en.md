@@ -8,7 +8,7 @@ A local experimental copy of Antigravity for macOS (Apple Silicon and Intel), Wi
 
 ## Standalone terminal command: agy-lab
 
-Build from an installed official `agy 1.5.16` with Python 3.9+ and Node.js 22+. The resulting directory contains its own official terminal executable and local model service. Single-model chat, tool permissions, and conversation resume have been tested. Third-party models in native Orchestrator roles are still under development.
+Build from an installed official `agy 1.5.16` with Python 3.9+ and Node.js 22+. The resulting directory contains its own official terminal executable and local model service, with two sign-in modes: the default `local` uses Lab models only and needs no Google sign-in (single-model chat, tool permissions and conversation resume are tested against the real CLI); `google` is described below.
 
 ```sh
 python3 scripts/install_cli.py --output dist/agy-cli
@@ -28,6 +28,8 @@ dist/agy-cli/agy-lab --continue --model MODEL_ID -p "Continue the previous task"
 `agy-lab discover <connection ID>` lists the provider's models and reasoning levels; add `--add <model>...` to save new connections with the same address and key. `agy-lab models --refresh` updates reasoning levels of saved connections and fills in context sizes that are not set.
 
 ChatGPT subscription: `agy-lab chatgpt login` authorizes in the browser (repeat it to add more accounts), `agy-lab chatgpt` lists accounts, `use <number>` switches and `logout <number>` removes one. Then run `agy-lab discover chatgpt --add <model>`, or add `{"id": "...", "auth": "chatgpt", "model": "..."}` by hand. Credentials are stored encrypted in the configuration directory with the key in the system keychain (macOS Keychain, Windows DPAPI, Linux Secret Service via `secret-tool`), separate from desktop Lab's accounts.
+
+Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Only agy 1.5.16 on Apple Silicon Macs is supported: the build patches the copied executable for sign-in isolation and re-signs it, and other platforms build with `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. This mode has not been verified with a real account, and third-party models as native Orchestrator planner or executor still need adapting to the requests seen after sign-in.
 
 ## Connecting Third-Party Models
 

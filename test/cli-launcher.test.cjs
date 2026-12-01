@@ -85,3 +85,59 @@ test('standalone build preserves tool denial and continues the same official CLI
   assert.match(JSON.stringify(calls[2].body.messages), /Follow-up fixture prompt/);
   assert.equal(fs.existsSync(path.join(home, '.gemini', 'antigravity-cli')), false);
 });
+
+test('Google mode hands the official CLI an isolated sign-in and a local split proxy', {
+  skip: process.platform === 'win32', timeout: 30000,
+}, async t => {
+  const home = temporary(t);
+  const product = path.join(home, 'product');
+  const data = path.join(home, 'data');
+  fs.mkdirSync(path.join(product, 'bin'), { recursive: true });
+  const report = path.join(home, 'report.json');
+  // Stands in for the official CLI: records what it was given and calls one Lab model.
+  fs.writeFileSync(path.join(product, 'bin', 'agy'), `#!${process.execPath}
+const fs = require('node:fs');
+const body = { model: 'agy-ext-work', project: 'fixture', request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } };
+fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+}).then(reply => reply.text()).then(text => {
+  const keys = ['CLOUD_CODE_URL', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE', 'GEMINI_API_KEY', 'AGY_ADC_AUTH', 'TEST_PROVIDER_KEY'];
+  fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({
+    args: process.argv.slice(2), env: Object.fromEntries(keys.map(key => [key, process.env[key]])), text,
+  }));
+});
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: true }));
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    for await (const chunk of req) calls.push(chunk);
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const event = { choices: [{ index: 0, delta: { content: 'SPLIT_OK' }, finish_reason: 'stop' }] };
+    res.end('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  fs.mkdirSync(data);
+  fs.writeFileSync(path.join(data, 'connections.json'), JSON.stringify([{ id: 'work', model: 'fixture',
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`, apiKeyEnv: 'TEST_PROVIDER_KEY' }]));
+  const env = { HOME: home, AGY_LAB_CLI_HOME: data, PATH: process.env.PATH, TEST_PROVIDER_KEY: 'local-only-test',
+    GEMINI_API_KEY: 'should-not-pass', AGY_ADC_AUTH: '1' };
+  const launcher = path.resolve(__dirname, '../lab/cli-launcher.cjs');
+  const runner = path.join(home, 'run.cjs');
+  fs.writeFileSync(runner, `require(${JSON.stringify(launcher)}).main(process.argv.slice(2), ${JSON.stringify(product)})` +
+    '.then(code => { process.exitCode = code; }, error => { console.error(error.message); process.exitCode = 1; });');
+  const cli = (...args) => run(process.execPath, [runner, ...args], { env, cwd: home });
+  assert.match((await cli('mode', 'google')).stdout, /google/);
+  await cli('--model', 'work', '-p', 'hello');
+  const { args, env: seen, text } = JSON.parse(fs.readFileSync(report, 'utf8'));
+  assert.match(seen.CLOUD_CODE_URL, /^http:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(seen.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+  for (const key of ['GEMINI_API_KEY', 'AGY_ADC_AUTH', 'TEST_PROVIDER_KEY']) assert.equal(seen[key], undefined);
+  assert.deepEqual(args.slice(-4), ['--model', 'agy-ext-work', '-p', 'hello']);
+  assert.ok(!args.includes('--settings'));
+  assert.match(text, /SPLIT_OK/);
+  assert.match(Buffer.concat(calls).toString(), /"model":"fixture"/);
+  fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: false }));
+  await assert.rejects(cli('mode', 'google'), /不支持 Google 登录/);
+});

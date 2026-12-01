@@ -260,7 +260,7 @@ def patch_language_server(app_root):
             source,
             "    const loginShellEnv = await shellEnvReads.take();",
             """    const loginShellEnv = await shellEnvReads.take();
-    const labCloudEndpoint = await require('./lab/cloud-proxy.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
+    const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
     const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT) : null;""",
             "language-server startup",
         )

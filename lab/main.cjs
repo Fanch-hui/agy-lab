@@ -27,7 +27,7 @@ app.once('ready', () => {
 const connections = require('./connections.cjs');
 const { generate } = require('./provider.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath } = require('./cloud-proxy.cjs');
+const { inventoryPath } = require('./cloud-desktop.cjs');
 const { exportModelDiagnostics } = require('./model-diagnostics.cjs');
 
 const settingsFile = path.join(__dirname, 'connections.html');
