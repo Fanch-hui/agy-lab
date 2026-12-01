@@ -4,9 +4,9 @@
 
 AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版支持 macOS（Apple Silicon 与 Intel）、Windows x64 和 Linux x64，可在原生模型选择器和 Orchestrator 中使用第三方模型，也可保存、切换多个 Google 和 ChatGPT 账号。桌面 Lab 使用独立的应用标识（`com.local.agy-lab`）、数据目录和 `agy-lab://` 登录回调。终端 Lab 也有自己的模型配置、凭据和会话。
 
-> **云端会话不能使用 Lab 添加的第三方模型。** Antigravity 的 [Remote Agents](https://antigravity.google/docs/remote-agents/) 在 Google 的服务器上运行，无法访问本机的模型连接。想在手机或浏览器里用这些模型，可以用 Remote Control 接管仍在本机运行的 Lab 会话。
+> **云端会话不能使用 Lab 添加的第三方模型。** Antigravity 的 [Remote Agents](https://antigravity.google/docs/remote-agents/) 在 Google 的服务器上运行，无法访问本机的模型连接。
 
-> **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。请使用自己合法取得的官方 Antigravity 桌面应用或 `agy` CLI，在本机生成 Lab 副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。
+> **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。请使用自己合法取得的官方 Antigravity 桌面应用或 `agy` CLI，在本机生成 Lab 副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。只做分享，不是无风险的，请自行判断。
 
 ## 下载 v0.8.0
 
@@ -14,10 +14,9 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 | --- | --- |
 | [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer.zip) | 日常使用。原版 2.36.0 可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
 | [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
-| [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL 或 Google 账号备份导入。 |
+| [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
 | [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 `agy 1.5.16`，可独立于桌面版安装。 |
 
-本版修复了桌面端点击 **Sign in with ChatGPT** 后、浏览器还没打开就报 HTTP 403 的问题。第三方模型请求在收到 HTTP 响应前遇到临时网络错误时，最多重试 5 次。[完整发布说明](https://github.com/Fanch-hui/agy-lab/releases/tag/v0.8.0)
 
 [桌面安装](#一键安装独立版) · [CLI 安装与用法](#独立终端命令-agy-lab)
 
