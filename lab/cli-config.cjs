@@ -8,10 +8,12 @@ const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const { REASONING_EFFORTS } = require('./model-discovery.cjs');
 const { SIWC_RESOURCE_URL } = require('./siwc.cjs');
 const { contextTokensOf } = require('./native-models.cjs');
+const { effortsFor } = require('./reasoning.cjs');
 
 const CONFIG_FILE = 'connections.json';
 const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
   'effortOverride', 'reasoningEfforts']);
+const CLI_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // A ChatGPT subscription connection uses the signed-in account instead of an address and key.
 const CHATGPT = 'chatgpt';
 
@@ -134,7 +136,12 @@ function writeRows(directory, values) {
 
 function openCliConnections(directory, env = process.env, { chatgptToken } = {}) {
   const connections = parseRows(readRows(directory));
-  const publicConnection = ({ apiKeyEnv, ...row }) => ({ ...row });
+  const publicConnection = ({ apiKeyEnv, ...row }) => {
+    // The CLI picker folds a model family only by these suffixes; others would show as separate models.
+    const efforts = effortsFor(row);
+    const shown = efforts.filter(effort => CLI_EFFORTS.includes(effort));
+    return shown.length === efforts.length ? { ...row } : { ...row, effortOverride: shown };
+  };
   const subscriptionToken = signal => {
     if (!chatgptToken) throw new Error('ChatGPT 订阅不可用。');
     return chatgptToken(signal);

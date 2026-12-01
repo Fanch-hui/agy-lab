@@ -103,3 +103,14 @@ test('subscription connections take the signed-in token and never an environment
   assert.deepEqual(variantsFor(row).variants.map(variant => variant.id), ['agy-ext-sub-low', 'agy-ext-sub-high']);
   await assert.rejects(openCliConnections(dir, {}).getConnection('sub'), /ChatGPT 订阅不可用/);
 });
+
+test('the CLI shows only reasoning levels its model picker folds into one family', context => {
+  const dir = directory(context);
+  writeConnections(dir, [
+    { id: 'luna', model: 'gpt-6.2-luna', baseUrl: 'https://api.openai.com/v1', reasoningEfforts: ['none', 'minimal', 'low', 'high'] },
+    { id: 'plain', model: 'local', baseUrl: 'http://127.0.0.1:1/v1', effortOverride: ['high'] },
+  ]);
+  const [luna, plain] = openCliConnections(dir, {}).listConnections();
+  assert.deepEqual(variantsFor(luna).variants.map(variant => variant.id), ['agy-ext-luna-low', 'agy-ext-luna-high']);
+  assert.deepEqual(plain.effortOverride, ['high']);
+});

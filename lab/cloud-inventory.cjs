@@ -10,7 +10,8 @@ const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
   '/v1internal:fetchAvailableModels': { request: true, response: true, catalogue: true },
   '/v1internal:writeTrajectoryAcls': { request: true },
-  // Experiment flags decide which models may take Orchestrator roles; only those flags are kept.
+  // Experiment flags decide which models may take Orchestrator roles and whether the CLI routes
+  // around the proxy; only those flags are kept.
   '/v1internal:listExperiments': { response: true, orchestratorFlags: true },
 };
 const MAX_SAMPLE = 8 * 1024 * 1024;
@@ -96,13 +97,13 @@ function decodeBody(buffer, encoding) {
 // Returns the JSON documents in a body: one for plain JSON, one per `data:` event for SSE.
 const MAX_FLAG_TEXT = 16 * 1024;
 
-// Returns the experiment flags named after Orchestrator, as found, without other flags.
+// Returns the Orchestrator and aicode routing flags, as found, without other flags.
 function orchestratorFlags(document, found = []) {
   if (Array.isArray(document)) {
     for (const item of document) orchestratorFlags(item, found);
   } else if (document && typeof document === 'object') {
     const name = ['name', 'flag', 'flagName', 'key', 'id'].map(key => document[key]).find(value => typeof value === 'string');
-    if (name && /orchestrator/i.test(name)) found.push(JSON.stringify(document).slice(0, MAX_FLAG_TEXT));
+    if (name && /orchestrator|aicode/i.test(name)) found.push(JSON.stringify(document).slice(0, MAX_FLAG_TEXT));
     else for (const value of Object.values(document)) orchestratorFlags(value, found);
   }
   return found;

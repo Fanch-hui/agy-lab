@@ -17,6 +17,9 @@ function experiments() {
         orchestrators: ['gemini-4-neon', 'claude-opus-5-5'], executors: ['gemini-4-hydrogen'],
       }, null, 6) },
       { name: 'unrelated', stringValue: 'unchanged' },
+      { name: 'use-aicode-mendel', boolValue: true },
+      { name: 'use-aicode-jetski-endpoint', boolValue: true },
+      { name: 'remote-control-setting-enabled', boolValue: true },
     ],
   };
 }
@@ -33,6 +36,8 @@ test('Lab models join both Orchestrator role lists with and without effort suffi
   assert.deepEqual(roles.orchestrators, ['gemini-4-neon', 'claude-opus-5-5', ...lab]);
   assert.deepEqual(roles.executors, ['gemini-4-hydrogen', ...lab]);
   assert.equal(document.flags[2].stringValue, 'unchanged');
+  // Later polls would otherwise go to aicode.googleapis.com and restore Google's lists.
+  assert.deepEqual(document.flags.slice(3).map(flag => flag.boolValue), [false, false, true]);
   assert.deepEqual(allowLabRoles({ flags: [] }, connections), { flags: [] });
 });
 
