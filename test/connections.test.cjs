@@ -118,4 +118,16 @@ test('keeps SIWC and API key connections separate for the same model', async con
     return Response.json({ models: [{ slug: 'gpt-5.4', visibility: 'list' }] });
   });
   assert.deepEqual(await connections.discoverModels({ authType: 'siwc' }, signal), [{ id: 'gpt-5.4' }]);
+
+  assert.throws(() => connections.setFastMode(key.id, true), /仅适用于 ChatGPT 订阅/);
+  assert.throws(() => connections.setFastMode(subscription.id, 'true'), /设置无效/);
+  assert.equal(connections.setFastMode(subscription.id, true).fastMode, true);
+  const [refreshed, sibling] = connections.saveDiscoveredModels({
+    connectionId: subscription.id, models: [{ id: 'gpt-5.4' }, { id: 'gpt-6-luna' }],
+  });
+  assert.equal(refreshed.fastMode, true);
+  assert.equal(sibling.fastMode, undefined);
+  assert.equal((await connections.resolveConnection(subscription.id, signal)).fastMode, true);
+  assert.equal(connections.setFastMode(subscription.id, false).fastMode, undefined);
+  assert.equal((await connections.resolveConnection(subscription.id, signal)).fastMode, undefined);
 });

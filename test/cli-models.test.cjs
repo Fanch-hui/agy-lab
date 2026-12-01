@@ -11,7 +11,7 @@ const test = require('node:test');
 const { openCliConnections } = require('../lab/cli-config.cjs');
 const { createKeyringEncryption } = require('../lab/cli-keyring.cjs');
 const { runChatgptCommand } = require('../lab/cli-chatgpt.cjs');
-const { createModelCatalog, runDiscoverCommand } = require('../lab/cli-models.cjs');
+const { createModelCatalog, runDiscoverCommand, runFastCommand } = require('../lab/cli-models.cjs');
 
 function directory(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-lab-cli-models-'));
@@ -103,6 +103,36 @@ async function provider(t, models) {
   t.after(() => { server.closeAllConnections(); server.close(); });
   return { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, requests };
 }
+
+test('the one-off Fast probe reports the tier served and leaves the saved speed alone', async t => {
+  const dir = directory(t);
+  const file = path.join(dir, 'connections.json');
+  const saved = JSON.stringify([{ id: 'sub', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'] }]);
+  fs.writeFileSync(file, saved);
+  const connections = openCliConnections(dir, {}, { chatgptToken: async () => 'fixture' });
+  let served;
+  const endpoint = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    const body = JSON.parse(options.body);
+    assert.equal(body.service_tier, 'fast');
+    assert.equal(body.reasoning.effort, 'high');
+    const events = [
+      { type: 'response.output_text.delta', delta: 'OK' },
+      { type: 'response.completed', response: { status: 'completed', service_tier: served } },
+    ];
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  });
+  const messages = [];
+  for (served of ['fast', 'priority', 'default', undefined]) {
+    await runFastCommand(['agy-ext-sub-high', 'test'], dir, connections, line => messages.push(line));
+  }
+  assert.match(messages[0], /已使用 Fast（fast）/);
+  assert.match(messages[1], /已使用 Fast（priority）/);
+  assert.match(messages[2], /实际档位：标准/);
+  assert.match(messages[3], /未报告实际档位/);
+  assert.equal(endpoint.mock.callCount(), 4);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
+});
 
 test('discover adds provider models with their reported settings and refresh keeps user choices', async t => {
   const dir = directory(t);

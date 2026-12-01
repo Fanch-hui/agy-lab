@@ -176,6 +176,10 @@ function requestFor(connection, request, effort, cache = {}) {
   return { ...payload, ...tools };
 }
 
+function requestedSiwcServiceTier(connection) {
+  if (connection.authType === 'siwc' && connection.fastMode === true) return 'fast';
+}
+
 // The ChatGPT subscription endpoint rejects system-role items, an output-token limit and
 // `prompt_cache_options` (tested 2026-11-26); reasoning replay and the single-call rule apply only
 // when tools are sent. The system prompt goes in a leading developer message: from GPT-6.2 on,
@@ -183,6 +187,8 @@ function requestFor(connection, request, effort, cache = {}) {
 function subscriptionRequest(connection, input, effort, tools, cacheKey) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
+  const serviceTier = requestedSiwcServiceTier(connection);
+  if (serviceTier) payload.service_tier = serviceTier;
   if (effort) payload.reasoning = { effort };
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
@@ -247,7 +253,7 @@ async function emitCompleted(response, onChunk, openai) {
   }
 }
 
-// Resolves with the provider's cache-write count, which has no Gemini usage field.
+// Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
 async function generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache }) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
@@ -288,7 +294,12 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
     }
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
-  return { cacheWriteTokens: completed.usage?.input_tokens_details?.cache_write_tokens };
+  const outcome = { cacheWriteTokens: completed.usage?.input_tokens_details?.cache_write_tokens };
+  const serviceTier = completed.service_tier;
+  if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(serviceTier)) {
+    outcome.serviceTier = serviceTier;
+  }
+  return outcome;
 }
 
-module.exports = { generateResponses, requestFor };
+module.exports = { generateResponses, requestFor, requestedSiwcServiceTier };

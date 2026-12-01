@@ -70,6 +70,8 @@ agy-lab --continue --model MODEL_ID -p "继续上一次任务"
 
 ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行以添加多个账号），`agy-lab chatgpt` 查看账号，`use <序号>` 切换，`logout <序号>` 移除。登录后运行 `agy-lab discover chatgpt --add <模型>`，或手动添加 `{"id": "...", "auth": "chatgpt", "model": "..."}`。凭据以密文保存在配置目录，密钥存放在系统钥匙串（macOS 钥匙串、Windows DPAPI、Linux Secret Service 的 `secret-tool`），与桌面 Lab 的账号互不相通。
 
+**订阅模型的 Fast 模式**默认关闭，启用后会消耗更多订阅额度。用 `agy-lab fast <模型 ID> on` 开启，`off` 关闭，省略最后一项可查看设置。ID 可从 `agy-lab models` 复制；即使用带 `-high` 的 ID，设置也作用于该连接的所有推理档位。新启动的 CLI 会话会读取设置，`local` 和 `google` 模式都适用。要先试一次，可运行 `agy-lab fast <模型 ID> test`：它发送一次 Fast 请求，显示服务端实际返回的档位，保留已保存的设置。
+
 Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。2026-12-01 已用真实账号验证 Google 模型与第三方模型在同一会话内对话；Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
 
 **手机或浏览器接管当前 CLI 会话：** 在 `google` 模式登录后，运行 `agy-lab --remote-control`；可加 `--model MODEL_ID` 指定第三方模型。用同一 Google 账号打开终端显示的链接，选择运行 Lab 的电脑。保持电脑在线、终端开启；输入 `/remote-control off` 可断开远控并保留本地对话。网页中的 **Remote Conversations** 是 Google 托管的云端会话，不能用 Lab 添加的模型；`agy-lab` 也不接受云端启动参数 `--remote-agent`。[官方远控说明](https://antigravity.google/docs/remote-control/)
@@ -81,6 +83,8 @@ Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）�
    - **API Key**：输入 OpenAI 兼容服务的接口根地址和 Key，点 **获取模型**。接口地址需使用 HTTPS；未加密的 HTTP 仅接受本机和内网地址（`10.x`、`172.16–31.x`、`192.168.x`、`169.254.x`、IPv6 的 `fc00::/7` 与 `fe80::/10`，以及不带点的主机名和 `.local`、`.internal`、`.home.arpa` 域名），此时 Key 和对话在内网中明文传输。已有连接可从列表复用凭据。同一服务的目录可能包括不支持聊天的模型，可用 **测试工具** 检查工具调用兼容性。连接默认使用 Chat Completions（`/chat/completions`），服务商支持时可在列表中把接口格式切到 Responses（`/responses`），下一次请求生效；官方 OpenAI 和 ChatGPT 订阅由 Lab 自动选择，不提供此选项。
    - **ChatGPT 订阅（实验性）**：点 **Sign in with ChatGPT**，在浏览器完成授权并允许订阅共享，再点 **获取订阅模型**。可用性取决于账号资格、授权和服务端支持；该连接使用订阅共享额度，达到上限后不会自动切到 API 计费。
 3. 选中模型并点 **添加所选模型**，然后重启 Lab。新增或删除连接都要重启才会更新模型列表。模型与推理档位会出现在原生模型选择器及 **Settings → Models → Orchestrator Settings** 的角色列表中。
+
+ChatGPT 订阅模型可在「已添加的模型」里勾选 **Fast 模式**。开关从下一次请求起生效，所有推理档位共用，可随时取消。开启后点 **测试对话** 可核对本次速度：服务端返回 `fast` 或 `priority` 表示用了 Fast，`default` 表示标准速度，未返回档位时会提示。
 
 推理档位按以下顺序确定：你在「已添加的模型」里通过 **推理** 手动勾选的档位 → 服务在模型列表中上报的档位 → 按模型名识别的内置档位（GPT / o 系列、GLM 5.2+、DeepSeek V4、Kimi K3、Qwen4-Max / Qwen3.8、豆包 Seed 2.1、MiniMax M3.1 Flash、Grok 4.5+、Gemini 2.5+）。选中某个档位时，Lab 在请求里带上 `reasoning_effort`；全部取消勾选则只提供不带该参数的模型本身，适用于不接受这个参数的服务。修改后重启 Lab 生效，**恢复自动识别** 可撤销手动选择。
 

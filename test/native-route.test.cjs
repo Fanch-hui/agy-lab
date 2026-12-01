@@ -364,6 +364,46 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await proxy.close();
 });
 
+test('requests SIWC Fast by connection and records the tier served or a failed attempt', async context => {
+  const { proxy, connections } = await nativeFixture(context, [], true);
+  const upstreamFetch = globalThis.fetch;
+  const sent = [];
+  const tiers = [undefined, 'priority', 'default', undefined];
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') {
+      assert.equal(new URL(url).hostname, '127.0.0.1');
+      return upstreamFetch(url, options);
+    }
+    const index = sent.push(JSON.parse(options.body)) - 1;
+    const event = index < tiers.length
+      ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers[index] } }
+      : { type: 'response.failed', response: { error: { code: 'unsupported_value', param: 'service_tier' } } };
+    return new Response(`data: ${JSON.stringify(event)}\n\n`);
+  });
+  const request = { model: `${GROUP}-high`, request: { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] } };
+  await (await generation(proxy, request)).text();
+  connections[0].fastMode = true;
+  for (const tier of tiers.slice(1)) {
+    const result = await generation(proxy, request);
+    assert.equal(result.status, 200, `response tier: ${tier}`);
+    await result.text();
+  }
+  const rejected = await generation(proxy, request);
+  assert.equal(rejected.status, 400);
+  assert.match((await rejected.json()).error.message, /关闭 Fast.*service_tier/);
+  assert.equal(Object.hasOwn(sent[0], 'service_tier'), false);
+  assert.deepEqual(sent.map(payload => payload.service_tier), [undefined, 'fast', 'fast', 'fast', 'fast']);
+  assert.ok(sent.every(payload => payload.reasoning.effort === 'high'));
+  const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
+  assert.deepEqual(entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier, call.failed]), [
+    [undefined, undefined, undefined],
+    ['fast', 'priority', undefined],
+    ['fast', 'default', undefined],
+    ['fast', undefined, undefined],
+    ['fast', undefined, true],
+  ]);
+});
+
 test('replays distinct Responses states for repeated calls after AGY strips their IDs', async context => {
   const { proxy } = await nativeFixture(context, [], true);
   const upstreamFetch = globalThis.fetch;

@@ -150,6 +150,28 @@ function wireApiField(row) {
   return select;
 }
 
+function fastModeField(row) {
+  const label = document.createElement('label');
+  const box = document.createElement('input');
+  label.className = 'check';
+  box.type = 'checkbox';
+  box.checked = row.fastMode === true;
+  box.disabled = busy;
+  box.setAttribute('aria-label', row.model + ' Fast 模式，消耗更多订阅额度');
+  box.onchange = () => runBusy('正在保存…', async () => {
+    const enabled = box.checked;
+    try {
+      await api.setFastMode(row.id, enabled);
+    } catch (error) {
+      box.checked = !enabled;
+      throw error;
+    }
+    $('status').textContent = row.model + (enabled ? ' 将从下一次请求起申请 Fast。' : ' 已恢复默认速度。');
+  });
+  label.append(box, 'Fast 模式（消耗更多额度）');
+  return label;
+}
+
 const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 // Chooses the reasoning levels a model is offered with. Unchecking all of them offers the
@@ -259,7 +281,15 @@ async function renderConnections() {
       $('status').textContent = '已移除 ' + row.model;
       await renderConnections();
     }), 'quiet danger');
-    item.append(title);
+    if (row.authType === 'siwc') {
+      item.className = 'subscription-model';
+      const header = document.createElement('div');
+      header.className = 'subscription-model-header';
+      header.append(title, fastModeField(row));
+      item.append(header);
+    } else {
+      item.append(title);
+    }
     if (row.wireApiChoosable) item.append(wireApiField(row));
     item.append(effortsField(row), contextField(row), add, chat, tools, remove);
     $('list').append(item);

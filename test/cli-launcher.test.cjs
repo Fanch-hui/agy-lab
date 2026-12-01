@@ -36,6 +36,22 @@ test('the CLI initializes its own catalogue and asks headless users to select a 
   assert.deepEqual(fs.readdirSync(env.AGY_LAB_CLI_HOME), ['connections.json']);
 });
 
+test('the fast command accepts a listed model ID and sets its subscription connection', async t => {
+  const dir = temporary(t);
+  const env = { HOME: dir, AGY_LAB_CLI_HOME: dir, PATH: process.env.PATH };
+  const launcher = path.resolve(__dirname, '../lab/cli-launcher.cjs');
+  const cli = (...args) => run(process.execPath, [launcher, ...args], { env });
+  fs.writeFileSync(path.join(dir, 'connections.json'), JSON.stringify([
+    { id: 'luna', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'] },
+    { id: 'api', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' },
+  ]));
+  const modelId = (await cli('models')).stdout.split('\t')[0];
+  assert.match((await cli('fast', modelId, 'on')).stdout, /已开启/);
+  assert.match((await cli('fast', 'luna')).stdout, /已开启/);
+  assert.match((await cli('fast', 'luna', 'off')).stdout, /已关闭/);
+  await assert.rejects(cli('fast', 'api', 'on'), /仅适用于 ChatGPT 订阅/);
+});
+
 // Set AGY_TEST_CLI to a local official binary; the test moves the built product before executing it.
 test('standalone build preserves tool denial and continues the same official CLI conversation', {
   skip: !process.env.AGY_TEST_CLI || process.platform === 'win32', timeout: 60000,

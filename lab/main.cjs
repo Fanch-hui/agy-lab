@@ -25,7 +25,7 @@ app.once('ready', () => {
   }
 });
 const connections = require('./connections.cjs');
-const { generate } = require('./provider.cjs');
+const { probeChat } = require('./chat-probe.cjs');
 const { probeTools } = require('./tool-probe.cjs');
 const { inventoryPath } = require('./cloud-desktop.cjs');
 const { exportModelDiagnostics } = require('./model-diagnostics.cjs');
@@ -141,13 +141,13 @@ register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
+register('set-fast-mode', connections.setFastMode);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: historyMode }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();
   pendingTest = controller;
-  let text = '';
   try {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60000)]);
     const connection = await connections.resolveConnection(id, signal);
@@ -155,18 +155,7 @@ register('test', async (id, mode) => {
       const result = await probeTools(connection, signal);
       return (result.ok ? '工具测试通过。' : '工具测试未通过。') + result.message;
     }
-    await generate({
-      connection,
-      request: { contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }] },
-      signal,
-      onChunk: chunk => {
-        for (const part of chunk.candidates?.[0]?.content?.parts || []) {
-          if (part.text && !part.thought) text += part.text;
-        }
-      },
-    });
-    if (!text.trim()) throw new Error('服务没有返回文本。');
-    return text.trim().slice(0, 200);
+    return await probeChat(connection, signal);
   } finally {
     pendingTest = undefined;
   }

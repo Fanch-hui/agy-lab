@@ -7,6 +7,7 @@ const { once } = require('node:events');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
+const { requestedSiwcServiceTier } = require('./responses.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 
 // How often one generation may continue after calls to tools AGY did not offer.
@@ -100,6 +101,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
       systemUpdate: Boolean(cache?.systemUpdate),
+      requestedServiceTier: requestedSiwcServiceTier(connection),
       usage: undefined,
     };
     async function forward(chunk) {
@@ -133,6 +135,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
           },
         });
         result.cacheWriteTokens = outcome?.cacheWriteTokens;
+        result.serviceTier = outcome?.serviceTier;
         if (!reply.rejected.length) break;
         if (continuations === MAX_CONTINUATIONS) throw new Error('模型多次调用本轮未提供的工具');
         result.unofferedCalls = (result.unofferedCalls || 0) + reply.rejected.length;
@@ -141,6 +144,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       response.end();
     } catch (error) {
       if (controller.signal.aborted) return result;
+      if (result.requestedServiceTier) result.failed = true;
       // A non-retryable status keeps the language server from repeating a billed request.
       if (response.headersSent) response.destroy(error);
       else writeError(response, 400, `外部模型 ${provider} 调用失败：${error.message}`);

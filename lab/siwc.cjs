@@ -39,6 +39,9 @@ function formatSiwcError(body, status) {
   const identifiers = [value?.code, value?.param, Array.isArray(value?.[0]?.loc) ? value[0].loc.join('.') : undefined]
     .filter(item => typeof item === 'string' && /^[a-zA-Z0-9_.:[\]-]{1,100}$/.test(item));
   const diagnostics = [Number.isInteger(status) && status >= 100 && status <= 599 ? `HTTP ${status}` : '', ...identifiers].filter(Boolean);
+  if (identifiers.includes('service_tier') || identifiers.includes('body.service_tier')) {
+    return fail('siwc_request_failed', `ChatGPT 未接受 Fast 档位，可关闭 Fast 后重试。 (${diagnostics.join(', ')})`);
+  }
   const message = fallback[status] || (status >= 500 ? 'ChatGPT 服务暂不可用。' : 'ChatGPT 请求失败。');
   return fail('siwc_request_failed', diagnostics.length ? `${message} (${diagnostics.join(', ')})` : message);
 }

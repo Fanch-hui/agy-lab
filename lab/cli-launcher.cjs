@@ -7,13 +7,14 @@ const { spawn } = require('node:child_process');
 
 const { configDirectory, initializeCliConfig, openCliConnections } = require('./cli-config.cjs');
 const { createCliChatgpt, runChatgptCommand } = require('./cli-chatgpt.cjs');
-const { createModelCatalog, runDiscoverCommand } = require('./cli-models.cjs');
+const { createModelCatalog, runDiscoverCommand, runFastCommand } = require('./cli-models.cjs');
 const { startCliCloudProxy, startCliRuntime } = require('./cli-runtime.cjs');
 const { variantsFor } = require('./native-models.cjs');
 const HELP = `agy-lab init                    创建模型配置并显示文件路径
 agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新推理档位和上下文
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
 agy-lab chatgpt [list|login|use|logout]  管理 ChatGPT 订阅账号
+agy-lab fast <模型 ID> [on|off|test]  查看或设置订阅模型的 Fast 模式；test 消耗额度测试一次
 agy-lab mode [google|local]     查看或切换登录方式
 agy-lab --remote-control        在 Google 模式下用浏览器接管当前交互会话
 `;
@@ -198,6 +199,10 @@ async function main(args, directory = __dirname) {
   }
   if (args[0] === 'discover') {
     await runDiscoverCommand(args.slice(1), createModelCatalog(data, connections));
+    return 0;
+  }
+  if (args[0] === 'fast') {
+    await runFastCommand(args.slice(1), data, connections);
     return 0;
   }
   if (args.length === 2 && args[0] === 'models' && args[1] === '--refresh') {
