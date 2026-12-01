@@ -163,8 +163,8 @@ function requestFor(connection, request, effort, cache = {}) {
     // The AGY language server discards call IDs from tool results.
     parallel_tool_calls: false,
   };
-  // Other providers may reject parameters they do not know and rarely return encrypted
-  // reasoning, so the cache key and the reasoning replay are OpenAI's only.
+  // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
+  // they return is still replayed with the corresponding tool call.
   if (!isCompatible(connection)) {
     payload.include = ['reasoning.encrypted_content'];
     if (cache.key) payload.prompt_cache_key = cache.key;

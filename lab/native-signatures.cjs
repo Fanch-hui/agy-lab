@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
+// Cloud Code can read the placeholder as base64url bytes and return standard base64 in history.
+const PROTOJSON_PLACEHOLDER = Buffer.from(PLACEHOLDER_SIGNATURE, 'base64url').toString('base64');
 const CLI_SIGNATURE_PREFIX = 'agy-lab-cli-v1:';
 const CLI_SIGNATURE_PATTERN = /^agy-lab-cli-v1:([A-Za-z0-9_-]{32})$/;
 const MAX_ENTRIES = 5000;
@@ -106,7 +108,7 @@ class SignatureStore {
               delete part.thoughtSignature;
             }
           }
-          if (part.thoughtSignature === PLACEHOLDER_SIGNATURE) {
+          if (part.thoughtSignature === PLACEHOLDER_SIGNATURE || part.thoughtSignature === PROTOJSON_PLACEHOLDER) {
             if (reloadHistory) {
               this.entries = this.readEntries();
               reloadHistory = false;

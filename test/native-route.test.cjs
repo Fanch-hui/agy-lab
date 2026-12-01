@@ -102,7 +102,7 @@ test('keeps signatures scoped to the call history, connection and session', cont
   assert.equal(first.thoughtSignature, PLACEHOLDER_SIGNATURE);
 
   const firstHistory = { role: 'model', parts: [{ functionCall: { name: 'read_file', args: { offset: 0, Path: 'a' } },
-    thoughtSignature: PLACEHOLDER_SIGNATURE }] };
+    thoughtSignature: 'skip/thought/signature/validator' }] };
   const result = { functionResponse: { name: 'read_file', response: { output: 'sample' } } };
   const firstTurn = [user, firstHistory, { role: 'model', parts: [result] }];
   const second = call('second', 'second-state');
@@ -401,6 +401,34 @@ test('requests SIWC Fast by connection and records the tier served or a failed a
     ['fast', 'default', undefined],
     ['fast', undefined, undefined],
     ['fast', undefined, true],
+  ]);
+});
+
+test('replays encrypted reasoning to a Responses gateway after a ProtoJSON tool round trip', async context => {
+  const reasoning = { type: 'reasoning', id: 'rs_read', encrypted_content: 'opaque-state', summary: [] };
+  const toolCall = { type: 'function_call', id: 'fc_read', call_id: 'call_read', name: 'read_file', arguments: '{"path":"a.txt"}' };
+  const reply = output => ({ events: [{ type: 'response.completed', response: { status: 'completed', output } }] });
+  const { proxy, provider, connections } = await nativeFixture(context, [reply([reasoning, toolCall]), reply([])]);
+  Object.assign(connections[0], { model: 'gpt-6-luna', wireApi: 'responses' });
+  const contents = [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }];
+  const request = { sessionId: 'executor-session', contents, tools: [{ functionDeclarations: [{ name: 'read_file' }] }] };
+  const send = () => generation(proxy, { model: GROUP + '-high', request });
+
+  const first = await send();
+  assert.equal(first.status, 200);
+  const part = events(await first.text())[0].response.candidates[0].content.parts[0];
+  assert.equal(part.thoughtSignature, PLACEHOLDER_SIGNATURE);
+  // The host reads this bytes field as base64url and serializes its history as standard base64.
+  part.thoughtSignature = Buffer.from(part.thoughtSignature, 'base64url').toString('base64');
+  delete part.functionCall.id;
+  contents.push({ role: 'model', parts: [part] }, { role: 'model', parts: [
+    { functionResponse: { name: 'read_file', response: { output: 'line one' } } },
+  ] });
+  const second = await send();
+  assert.equal(second.status, 200);
+  await second.text();
+  assert.deepEqual(provider[1].payload.input.slice(1), [
+    reasoning, toolCall, { type: 'function_call_output', call_id: 'call_read', output: '{"output":"line one"}' },
   ]);
 });
 
