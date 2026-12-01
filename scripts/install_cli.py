@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_cli import google_login_supported, patch_cli  # noqa: E402
+from bundle_cli import google_login_target, patch_cli  # noqa: E402
 
 SUPPORTED_CLI_VERSION = "1.5.16"
 PRODUCT = "Antigravity Lab CLI"
@@ -58,6 +58,7 @@ def check_cli(source):
         env = {
             "HOME": temporary, "USERPROFILE": temporary, "APPDATA": temporary,
             "LOCALAPPDATA": temporary, "XDG_CONFIG_HOME": temporary,
+            "TEMP": temporary, "TMP": temporary, "TMPDIR": temporary,
             "PATH": os.environ.get("PATH", ""), "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
         }
         if "SYSTEMROOT" in os.environ:
@@ -140,7 +141,11 @@ def check_existing(cli_dir, entry, source, windows):
 
 
 def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False):
-    windows = sys.platform == "win32"
+    target = google_login_target(source, SUPPORTED_CLI_VERSION)
+    foreign = target is not None and target != sys.platform
+    if foreign and not portable:
+        raise RuntimeError("不同平台的 CLI 只能用 --output 构建为独立目录。")
+    windows = (target or sys.platform) == "win32"
     executable = cli_dir / "bin" / ("agy.exe" if windows else "agy")
     launcher = cli_dir / "cli-launcher.cjs"
     marker = cli_dir / "install.json"
@@ -150,11 +155,12 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
         raise RuntimeError(f"构建目录必须为空：{cli_dir}")
     check_existing(cli_dir, entry, source, windows)
     check_node(node)
-    check_cli(source)
+    # For a foreign target the exact official executable digest identifies the version.
+    if not foreign:
+        check_cli(source)
     modules = cli_modules(launcher_source)
 
     cli_dir.mkdir(parents=True, exist_ok=True)
-    executable.parent.mkdir(parents=True, exist_ok=True)
     if entry:
         bin_dir.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".agy-cli-install-", dir=cli_dir))
@@ -162,13 +168,13 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     installed = []
     keep_staging = False
     try:
-        staged_executable = staging / "agy"
+        staged_executable = staging / executable.name
         shutil.copy2(source, staged_executable)
         staged_executable.chmod(staged_executable.stat().st_mode | stat.S_IXUSR)
-        google_login = google_login_supported(SUPPORTED_CLI_VERSION, binary=staged_executable)
-        if google_login:
-            patch_cli(staged_executable, SUPPORTED_CLI_VERSION)
-            check_cli(staged_executable)
+        if target:
+            patch_cli(staged_executable, SUPPORTED_CLI_VERSION, target)
+            if not foreign:
+                check_cli(staged_executable)
         staged_modules = staging / "modules"
         staged_modules.mkdir()
         module_targets = []
@@ -183,7 +189,7 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
         staged_command.chmod(0o755)
         staged_marker = staging / "marker"
         staged_marker.write_text(json.dumps({"product": PRODUCT, "version": SUPPORTED_CLI_VERSION,
-                                             "googleLogin": google_login}) + "\n", encoding="utf-8")
+                                             "googleLogin": target is not None}) + "\n", encoding="utf-8")
         targets = [(staged_executable, executable), *module_targets,
                    (staged_command, cli_dir / command), (staged_marker, marker)]
         if entry:
@@ -238,7 +244,7 @@ def main():
         directory = (args.output or default_install_dir()).expanduser().resolve()
         entry = install(source, directory, (args.bin_dir or default_bin_dir()).expanduser().resolve(),
                         node, portable=bool(args.output))
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"安装失败：{error}\n")
     if args.output:
         print(f"已构建：{entry}")

@@ -47,6 +47,8 @@ dist/agy-cli/agy-lab init
 
 Windows 使用 `py -3 scripts/install_cli.py --output dist/agy-cli` 和 `dist\agy-cli\agy-lab.cmd`。输出目录可移到有 Node.js 22+ 的同平台机器。省略 `--output` 则安装到用户目录，并生成 PATH 入口。
 
+也可下载 [Google 官方 1.5.16 发行包](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16)，解压 Windows x64 或 Linux x64（glibc）的程序，用 `--source <程序路径> --output <空目录>` 在另一平台构建对应的便携版。
+
 编辑 `init` 打印的 `connections.json`，把示例中的 `baseUrl` 和 `model` 换成服务商地址及模型名，`apiKeyEnv` 填保存 API Key 的环境变量名。本机免密钥服务可省略该项。每个连接有独立 ID，可选 `wireApi`（`chat` 或 `responses`）、`contextTokens` 和 `effortOverride`。配置、会话和工具状态保存在 `~/.agy-lab-cli/`，也可用 `AGY_LAB_CLI_HOME` 指定目录。
 
 ```sh
@@ -61,7 +63,7 @@ dist/agy-cli/agy-lab --continue --model MODEL_ID -p "继续上一次任务"
 
 ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行以添加多个账号），`agy-lab chatgpt` 查看账号，`use <序号>` 切换，`logout <序号>` 移除。登录后运行 `agy-lab discover chatgpt --add <模型>`，或手动添加 `{"id": "...", "auth": "chatgpt", "model": "..."}`。凭据以密文保存在配置目录，密钥存放在系统钥匙串（macOS 钥匙串、Windows DPAPI、Linux Secret Service 的 `secret-tool`），与桌面 Lab 的账号互不相通。
 
-Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。仅支持 macOS Apple Silicon 上的 agy 1.5.16：构建时会对复制的程序做登录隔离补丁并重新签名，其他平台的构建只有 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。2026-12-01 已用真实账号验证 Google 模型与第三方模型在同一会话内对话；Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
+Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。2026-12-01 已用真实账号验证 Google 模型与第三方模型在同一会话内对话；Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
 
 ## 连接第三方模型
 

@@ -39,6 +39,7 @@ class CliInstallTest(unittest.TestCase):
     def test_installs_independently_and_passes_terminal_arguments(self):
         original = self.source.read_bytes()
         entry = self.install()
+        self.assertFalse(json.loads((self.cli_dir / "install.json").read_text())["googleLogin"])
         output = subprocess.check_output([entry, "--model", "Model with spaces", "-p", "hello"], cwd=self.root, text=True)
         self.assertEqual(json.loads(output), {
             "cwd": str(self.root.resolve()), "args": ["--model", "Model with spaces", "-p", "hello"],
@@ -103,6 +104,37 @@ class CliInstallTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "不支持的模块依赖：electron"):
             self.install()
         self.assertFalse(self.cli_dir.exists())
+
+
+class PortableGoogleLoginTest(unittest.TestCase):
+    def test_foreign_input_must_match_a_known_official_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "unknown-binary"
+            source.write_bytes(b"\x7fELF" if os.name == "nt" else b"MZ")
+            output = root / "product"
+            with self.assertRaisesRegex(ValueError, "校验匹配的官方"):
+                install_cli.install(source, output, root / "bin", Path(shutil.which("node")), portable=True)
+            self.assertFalse(output.exists())
+
+    def test_official_x64_fixtures_build_platform_entries_with_google_mode(self):
+        fixtures = install_cli.PROJECT_ROOT / "build/source/agy-cli-1.5.16"
+        sources = [(fixtures / "windows_amd64/agy.exe", "agy-lab.cmd"), (fixtures / "linux_amd64/agy", "agy-lab")]
+        available = [(source, entry) for source, entry in sources if source.is_file()]
+        if not available:
+            self.skipTest("official x64 CLI fixtures not installed")
+        node = Path(shutil.which("node"))
+        for source, entry in available:
+            with self.subTest(platform=source.parent.name), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                output = root / "portable"
+                command = install_cli.install(source, output, root / "bin", node, portable=True)
+                self.assertEqual(command.name, entry)
+                self.assertTrue((output / "bin" / source.name).is_file())
+                env = {**os.environ, "AGY_LAB_CLI_HOME": str(root / "profile")}
+                result = subprocess.run([node, output / "cli-launcher.cjs", "mode", "google"],
+                                        env=env, capture_output=True, encoding="utf-8", check=True)
+                self.assertIn("google", result.stdout)
 
 
 class WindowsEntryTest(unittest.TestCase):

@@ -335,7 +335,7 @@ def _x64_targets(layout):
     }
 
 
-def patch_x64_layout(image, layout, empty_byte=0):
+def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
     if image.read_rva(layout.cave_rva - 1, 49) != bytes([empty_byte]) * 49:
         raise ValueError("credential storage literal region is not empty")
     originals = (
@@ -368,7 +368,7 @@ def patch_x64_layout(image, layout, empty_byte=0):
         if expected[patch.immediate_offset:patch.immediate_offset + 4] != struct.pack("<I", 7):
             raise ValueError("internal Windows length patch template does not contain length seven")
 
-    image.write_rva(layout.cave_rva, STORAGE_LITERALS)
+    image.write_rva(layout.cave_rva, literals)
     for patch in layout.loads:
         target = targets[patch.literal]
         displacement = target - (patch.rva + 7)
@@ -410,8 +410,10 @@ def strip_pe_signature(binary_path):
     """Remove a trailing Authenticode certificate and the stale PE checksum."""
     binary = Path(binary_path).resolve()
     dist = (Path(__file__).resolve().parent.parent / "dist").resolve()
-    if not binary.is_relative_to(dist) or binary.name != "language_server.exe":
-        raise ValueError("PE signature cleanup only applies to a dist/ language_server.exe copy")
+    desktop_copy = binary.is_relative_to(dist) and binary.name == "language_server.exe"
+    staged_cli = binary.name == "agy.exe" and binary.parent.name.startswith(".agy-cli-install-")
+    if not desktop_copy and not staged_cli:
+        raise ValueError("PE signature cleanup only applies to a staged CLI or dist/ language_server.exe copy")
     with binary.open("r+b") as stream:
         pe = PE64Image(stream)
         if pe.certificate_directory_offset is None:
