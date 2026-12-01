@@ -14,12 +14,16 @@ const SHARED = [
   { rel: path.join('config', 'skills'), dir: true },
 ];
 
-function sameLink(target, source) {
-  try {
-    return path.resolve(path.dirname(target), fs.readlinkSync(target)) === path.resolve(source);
-  } catch {
-    return false;
-  }
+function windowsLinkPath(value) {
+  return value.replace(/^\\\\\?\\UNC\\/i, '\\\\').replace(/^\\\\\?\\/, '');
+}
+
+function sameLink(target, source, platform = process.platform) {
+  // Compare the stored target so links still count as shared when their destination is missing.
+  const link = fs.readlinkSync(target);
+  if (platform !== 'win32') return path.resolve(path.dirname(target), link) === path.resolve(source);
+  const resolved = path.win32.resolve(path.win32.dirname(target), windowsLinkPath(link));
+  return resolved.toLowerCase() === path.win32.resolve(windowsLinkPath(source)).toLowerCase();
 }
 
 function freeName(base) {
@@ -72,7 +76,7 @@ function linkOne(labDir, originalDir, { rel, dir }, platform) {
 // otherwise the local copy stays beside the new link as *.lab-local.
 function replaceWithLink(target, source, dir, platform, seedFromLab = false) {
   const current = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (current?.isSymbolicLink() && sameLink(target, source)) return null;
+  if (current?.isSymbolicLink() && sameLink(target, source, platform)) return null;
 
   fs.mkdirSync(path.dirname(target), { recursive: true });
   // Create the link beside the target first, so a failed link never leaves the Lab without its copy.
@@ -108,4 +112,4 @@ function linkSharedConfig(labDir, originalDir, { platform = process.platform, lo
   }
 }
 
-module.exports = { linkSharedConfig, replaceWithLink };
+module.exports = { linkSharedConfig, replaceWithLink, sameLink };

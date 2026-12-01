@@ -49,6 +49,16 @@ test('keeps catalogue values except account fields', () => {
   assert.equal(row.responseShape.fields.project.fields.id, 'string');
 });
 
+test('skips compressed diagnostic samples that exceed the sampling budget after decoding', () => {
+  const inventory = new Inventory();
+  const paddedSample = '{}'.padStart(8 * 1024 * 1024 + 1);
+  inventory.sampleResponse('POST', '/v1internal:fetchAvailableModels',
+    zlib.gzipSync(paddedSample), { ...json, 'content-encoding': 'gzip' });
+  const [row] = inventory.snapshot();
+  assert.equal(row.sampleErrors, 1);
+  assert.equal(row.responseShape, undefined);
+});
+
 test('merges every event of a streamed response', () => {
   const inventory = new Inventory();
   const events = [
