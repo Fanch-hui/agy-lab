@@ -28,6 +28,7 @@ const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { probeTools } = require('./tool-probe.cjs');
 const { inventoryPath } = require('./cloud-desktop.cjs');
+const showErrorExport = require('./error-export.cjs').installErrorExport();
 
 const settingsFile = path.join(__dirname, 'connections.html');
 let settingsWindow;
@@ -202,6 +203,7 @@ function labMenuItems() {
   return [
     { id: 'agy-lab-connections', label: '账号与模型连接…', click: openConnections },
     { id: 'agy-lab-cloud-inventory', label: '显示云端请求清单', click: showCloudInventory },
+    { id: 'agy-lab-error-export', label: '导出错误信息…', click: showErrorExport },
   ];
 }
 

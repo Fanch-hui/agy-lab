@@ -1,5 +1,7 @@
 'use strict';
 
+const { withProviderDetails } = require('./model-provider-error.cjs');
+
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
 // URL parsing has already rewritten every IPv4 spelling as dotted decimal.
@@ -218,17 +220,60 @@ async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETR
   }
 }
 
-// Builds an error that keeps the provider's own explanation, which is needed to act on it.
-async function httpError(response) {
-  let detail = '';
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+
+async function shortErrorBody(body) {
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks = [];
+  let bytes = 0;
   try {
-    const body = await response.text();
-    const parsed = JSON.parse(body);
-    detail = parsed.error?.message || parsed.message || '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, bytes).toString('utf8').trim();
+      bytes += value.byteLength;
+      if (bytes > MAX_ERROR_BODY_BYTES) {
+        await reader.cancel();
+        return '';
+      }
+      chunks.push(value);
+    }
   } catch {
-    // A body that is not JSON carries no usable explanation.
+    // A failed error-body read still leaves the HTTP status and request ID.
+    return '';
+  } finally {
+    reader.releaseLock();
   }
-  return new Error(`Model provider returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 500)}` : ''}`);
+}
+
+function plainTextProblem(value) {
+  const message = value.trim();
+  return message && !'<{['.includes(message[0]) ? { message } : undefined;
+}
+
+async function readHttpProblem(response) {
+  const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  if (contentType === 'text/html' || contentType === 'application/xhtml+xml') {
+    await response.body?.cancel().catch(() => {});
+    return undefined;
+  }
+  const text = await shortErrorBody(response.body);
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return contentType === 'text/plain' ? plainTextProblem(text) : undefined;
+  }
+}
+
+// Keeps a bounded provider explanation and selected fields, regardless of response framing.
+async function httpError(response, apiKey, formatError) {
+  const body = await readHttpProblem(response);
+  const error = formatError
+    ? formatError(body, response.status)
+    : new Error(`Model provider returned HTTP ${response.status}`);
+  const problem = typeof body === 'string' ? plainTextProblem(body) : body;
+  return withProviderDetails(error, response, problem, apiKey);
 }
 
 const XAI_ORIGIN = 'https://api.x.ai';

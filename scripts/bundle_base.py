@@ -292,6 +292,21 @@ def patch_language_server(app_root):
     update_file(path, transform)
 
 
+def patch_error_backend(app_root):
+    path = app_root / "dist" / "authBootstrap.js"
+
+    def transform(source):
+        anchor = "        _activeLsCsrfToken = params.csrfToken;\n    }\n}"
+        return replace_once(
+            source, anchor,
+            "        _activeLsCsrfToken = params.csrfToken;\n    }\n"
+            "    require('./lab/error-backends.cjs').setLocalErrorBackend(_activeLsPort, _activeLsCsrfToken);\n}",
+            "language server error monitoring lifecycle",
+        )
+
+    update_file(path, transform)
+
+
 def patch_wsl(app_root):
     path = app_root / "dist" / "wsl.js"
 
@@ -401,6 +416,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True):
     patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)
     patch_language_server(app_root)
+    patch_error_backend(app_root)
     patch_wsl(app_root)
     patch_ssh(app_root, enabled=ssh)
     patch_menu(app_root)

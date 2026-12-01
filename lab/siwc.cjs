@@ -4,6 +4,7 @@ const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
+const { upstreamProblem, withProviderDetails } = require('./model-provider-error.cjs');
 const SIWC_ISSUER = 'https://auth.openai.com';
 const SIWC_RESOURCE_URL = 'https://api.openai.com/v1';
 const sharing = 'chatgpt.tokens.use.direct';
@@ -25,12 +26,7 @@ const messages = {
 const CLOCK_SKEW_SECONDS = 300;
 const fail = (code, message) => Object.assign(new Error(message), { code });
 function formatSiwcError(body, status) {
-  let value = body;
-  for (let i = 0; i < 4; i++) {
-    const next = value?.error ?? value?.detail;
-    if (!next) break;
-    value = next;
-  }
+  const value = upstreamProblem(body);
   const raw = typeof value === 'string' ? value : value?.code;
   const code = typeof raw === 'string' ? raw.replace(/^subscription_sharing_v2_/, 'subscription_sharing_') : '';
   if (grantErrors.has(code)) return fail(code, 'ChatGPT 登录已失效，请重新登录。');
@@ -95,7 +91,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
     const result = await response.json().catch(() => null);
     signal.throwIfAborted();
     if (!response.ok) {
-      const error = formatSiwcError(result, response.status);
+      const error = withProviderDetails(formatSiwcError(result, response.status), response);
       error.message = `${operation}失败：${error.message}`;
       throw error;
     }

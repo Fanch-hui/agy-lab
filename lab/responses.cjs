@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
 
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 
@@ -259,17 +260,22 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   });
-  if (!response.ok) {
-    if (isSiwc) throw formatSiwcError(await response.json().catch(() => null), response.status);
-    throw await httpError(response);
-  }
-  if (!response.body) throw new Error('The model provider returned an empty response');
+  if (!response.ok) throw await httpError(response, connection.apiKey, isSiwc ? formatSiwcError : undefined);
+  return consumeProviderStream(response, signal, connection.apiKey,
+    () => readResponses(response, onChunk, { openai, isSiwc, apiKey: connection.apiKey }));
+}
 
+async function readResponses(response, onChunk, { openai, isSiwc, apiKey }) {
   let finished = false;
   let completed;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
-    const event = JSON.parse(data);
+    let event;
+    try {
+      event = JSON.parse(data);
+    } catch {
+      throw new Error('The model provider returned invalid stream data');
+    }
     if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
       await onChunk(responseChunk([{ text: event.delta }]));
     } else if (event.type === 'response.reasoning_summary_text.delta' ||
@@ -281,11 +287,9 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
       completed = event.response;
       finished = true;
     } else if (event.type === 'response.failed' || event.type === 'error') {
-      if (isSiwc) throw formatSiwcError(event.response || event, response.status);
-      // OpenAI has used several shapes for stream errors; fall back to the raw event.
-      const error = event.error || event.response?.error || event;
-      const detail = [error.code, error.message].filter(Boolean).join(': ') || JSON.stringify(event);
-      throw new Error(`The model provider reported a response error${detail ? `: ${detail.slice(0, 500)}` : ''}`);
+      const error = isSiwc ? formatSiwcError(event.response || event, response.status)
+        : new Error('The model provider reported a response error');
+      throw withProviderDetails(error, response, event, apiKey);
     }
   }
   if (!finished) throw new Error('The model stream ended before a finish event');

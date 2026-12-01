@@ -8,13 +8,18 @@ const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-mode
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
+const { modelFailureMessage } = require('./model-provider-error.cjs');
 
 // How often one generation may continue after calls to tools AGY did not offer.
 const MAX_CONTINUATIONS = 2;
 
+function errorBody(status, message) {
+  return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
+}
+
 function writeError(response, status, message) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } }));
+  response.end(errorBody(status, message));
 }
 
 // The provider caches by prompt prefix and routes requests by this key. AGY's system prompt
@@ -71,7 +76,8 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
       connection = await getConnection(variant.connectionId, controller.signal);
     } catch (error) {
-      writeError(response, 400, error.message);
+      const reason = modelFailureMessage(error);
+      writeError(response, 400, variant ? `外部模型 ${variant.label} 无法连接：${reason}` : reason);
       return;
     }
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
@@ -86,7 +92,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       }, original.contents);
       prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
     } catch (error) {
-      const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : error.message;
+      const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
       writeError(response, 500, `无法读取本机模型状态：${reason}`);
       return;
     }
@@ -145,9 +151,12 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     } catch (error) {
       if (controller.signal.aborted) return result;
       if (result.requestedServiceTier) result.failed = true;
+      const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
       // A non-retryable status keeps the language server from repeating a billed request.
-      if (response.headersSent) response.destroy(error);
-      else writeError(response, 400, `外部模型 ${provider} 调用失败：${error.message}`);
+      if (!response.headersSent) writeError(response, 400, message);
+      else if (geminiRest) response.destroy(error);
+      // The Cloud Code receiver reads JSON error blocks separately from SSE data fields.
+      else response.end(errorBody(400, message) + '\r\n\r\n');
     }
     return result;
   }

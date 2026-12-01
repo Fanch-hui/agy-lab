@@ -171,8 +171,8 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
     provider.push({ headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
     const reply = providerReplies[provider.length - 1];
     if (reply.status) {
-      response.writeHead(reply.status);
-      response.end();
+      response.writeHead(reply.status, reply.headers);
+      response.end(reply.body);
       return;
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -219,6 +219,73 @@ function generation(proxy, envelope) {
 function events(text) {
   return text.split('\r\n\r\n').filter(Boolean).map(event => JSON.parse(event.slice(6)));
 }
+
+test('reports upstream HTTP and partial-stream errors in the same Cloud Code generation', async context => {
+  const { proxy } = await nativeFixture(context, [
+    {
+      status: 429,
+      headers: { 'content-type': 'application/json', 'x-request-id': 'req-limited' },
+      body: JSON.stringify({
+        error: { code: 'rate_limit_exceeded', type: 'throttled', message: 'Limit reached for provider-key' },
+        request: { messages: ['private-prompt'] },
+      }),
+    },
+    { events: [
+      { choices: [{ index: 0, delta: { content: 'Partial reply' } }] },
+      { error: { code: 'overloaded', message: 'Service is overloaded', request_id: 'req-partial' } },
+    ] },
+  ]);
+  const envelope = { model: GROUP, request: { contents: [{ role: 'user', parts: [{ text: 'private-prompt' }] }] } };
+
+  const rejected = await generation(proxy, envelope);
+  assert.equal(rejected.status, 400);
+  const { error } = await rejected.json();
+  assert.equal(error.status, 'FAILED_PRECONDITION');
+  assert.match(error.message, /local-coder.*HTTP 429.*code=rate_limit_exceeded.*type=throttled.*request_id=req-limited.*Limit reached/);
+  assert.doesNotMatch(error.message, /provider-key|private-prompt/);
+
+  const interrupted = await generation(proxy, envelope);
+  assert.equal(interrupted.status, 200);
+  const [chunk, block, final] = (await interrupted.text()).split('\r\n\r\n');
+  assert.match(chunk, /^data: .*Partial reply/);
+  assert.equal(final, '');
+  const failure = JSON.parse(block).error;
+  assert.equal(failure.status, 'FAILED_PRECONDITION');
+  assert.match(failure.message, /local-coder.*HTTP 200.*code=overloaded.*request_id=req-partial.*Service is overloaded/);
+});
+
+test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
+  const { proxy } = await nativeFixture(context, [], true);
+  const fetchNormally = globalThis.fetch;
+  context.mock.method(globalThis, 'fetch', (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+    return Promise.resolve(Response.json({
+      error: { code: 'subscription_sharing_usage_limit_exceeded', message: 'Shared usage reached its limit' },
+    }, { status: 429, headers: { 'x-request-id': 'req-subscription' } }));
+  });
+  const response = await generation(proxy, {
+    model: `${GROUP}-medium`,
+    request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error.message,
+    /ChatGPT 订阅共享额度已达上限.*HTTP 429.*request_id=req-subscription.*Shared usage reached its limit/);
+});
+
+test('does not expose unrelated fields from a failed Responses event', async context => {
+  const { proxy, connections } = await nativeFixture(context, [{ events: [
+    { type: 'response.failed', response: { status: 'failed', output: [{ text: 'private-output' }] } },
+  ] }]);
+  connections[0].wireApi = 'responses';
+  const response = await generation(proxy, {
+    model: GROUP,
+    request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+  });
+  assert.equal(response.status, 400);
+  const { error } = await response.json();
+  assert.match(error.message, /reported a response error.*HTTP 200/);
+  assert.doesNotMatch(error.message, /private-output|"response"/);
+});
 
 test('rejects a cached external model locally after its effort or connection is removed', async context => {
   const { proxy, connections, google, provider } = await nativeFixture(context, []);
