@@ -5,6 +5,12 @@ const { setTimeout: delay } = require('node:timers/promises');
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const RECONNECT_MS = 1000;
 const MAX_STEP_READS = 3;
+const MAX_STEP_ATTEMPTS = 3;
+const STEP_RETRY_DELAY_MS = 250;
+// Connect's DeadlineExceeded and Unavailable, or a broken Node transport under a Connect error.
+const TRANSIENT_STEP_CODES = new Set([
+  4, 14, 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EPIPE', 'ERR_HTTP2_INVALID_STREAM', 'ERR_STREAM_DESTROYED',
+]);
 
 function failureTarget(conversationId, summary, cutoff) {
   const reason = summary.latestExecutorTerminationReason;
@@ -50,6 +56,13 @@ function notifyError(onError, stage, error) {
   onError({ stage, code: knownCode ? code : undefined });
 }
 
+function isTransientStepError(error) {
+  for (let cause = error; cause; cause = cause.cause) {
+    if (TRANSIENT_STEP_CODES.has(cause.code)) return true;
+  }
+  return false;
+}
+
 function updateTarget(watch, { trajectoryId, stepCount }) {
   if (watch.trajectoryId !== trajectoryId || watch.stepCount > stepCount) watch.revision++;
   watch.trajectoryId = trajectoryId;
@@ -91,16 +104,31 @@ function startErrorCollector({ subscribeSummaries, getTrajectorySteps, record, o
     drain();
   }
 
+  function isCurrent({ watch, revision, summaryTime }) {
+    return !signal.aborted && watch.revision === revision && summaryTime >= now() - RETENTION_MS;
+  }
+
+  async function readFailedStep(target) {
+    const { conversationId, stepIndex } = target;
+    for (let attempt = 1; isCurrent(target); attempt++) {
+      try {
+        const { steps } = await getTrajectorySteps({ cascadeId: conversationId, stepOffset: stepIndex, signal });
+        return steps?.[0];
+      } catch (error) {
+        if (attempt === MAX_STEP_ATTEMPTS || !isTransientStepError(error)) throw error;
+      }
+      await delay(STEP_RETRY_DELAY_MS, undefined, { signal });
+    }
+  }
+
   async function capture(target) {
-    const { conversationId, stepIndex, watch, revision } = target;
-    if (watch.revision !== revision || target.summaryTime < now() - RETENTION_MS) return;
     try {
-      const { steps } = await getTrajectorySteps({ cascadeId: conversationId, stepOffset: stepIndex, signal });
-      if (signal.aborted || watch.revision !== revision) return;
+      const step = await readFailedStep(target);
+      if (!isCurrent(target)) return;
       // The first result is the requested failed step. The trajectory may already have moved on.
-      const report = failedStep(target, steps?.[0], now() - RETENTION_MS);
+      const report = failedStep(target, step, now() - RETENTION_MS);
       if (report) record(report);
-      if (steps?.[0]?.error || steps?.[0]?.errorMessage?.error) processed.set(target.key, target.summaryTime);
+      if (step?.error || step?.errorMessage?.error) processed.set(target.key, target.summaryTime);
     } catch (error) {
       if (!signal.aborted) notifyError(onError, 'step', error);
     }

@@ -74,6 +74,8 @@ ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行
 
 Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。2026-12-01 已用真实账号验证 Google 模型与第三方模型在同一会话内对话；Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
 
+`google` 模式按次保存请求清单，位置为 CLI 数据目录下 `request-inventories/`，子目录按时间和进程号命名。各目录内的 `cloud-request-inventory.json` 记录请求统计；有第三方调用时另存 `external-calls.jsonl`。正在运行的记录均保留，已结束且有请求记录的保留最近 10 次。
+
 **手机或浏览器接管当前 CLI 会话：** 在 `google` 模式登录后，运行 `agy-lab --remote-control`；可加 `--model MODEL_ID` 指定第三方模型。用同一 Google 账号打开终端显示的链接，选择运行 Lab 的电脑。保持电脑在线、终端开启；输入 `/remote-control off` 可断开远控并保留本地对话。网页中的 **Remote Conversations** 是 Google 托管的云端会话，不能用 Lab 添加的模型；`agy-lab` 也不接受云端启动参数 `--remote-agent`。[官方远控说明](https://antigravity.google/docs/remote-control/)
 
 ## 连接第三方模型

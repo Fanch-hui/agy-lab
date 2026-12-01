@@ -141,6 +141,56 @@ test('bounds lookup concurrency and stops queued reads', { timeout: 5000 }, asyn
   assert.deepEqual(reports, []);
 });
 
+test('recovers a transient step lookup during the same summary subscription', { timeout: 5000 }, async context => {
+  const attempted = Promise.withResolvers();
+  const captured = Promise.withResolvers();
+  const reads = [];
+  const { summaries, reports, errors } = collect(context, {
+    async getTrajectorySteps({ cascadeId, stepOffset }) {
+      reads.push([cascadeId, stepOffset]);
+      if (reads.length === 1) {
+        attempted.resolve();
+        const cause = Object.assign(new Error('connection lost'), { code: 'ECONNRESET' });
+        throw Object.assign(new Error('RPC aborted', { cause }), { code: 10 });
+      }
+      return { steps: [{ error: { shortError: 'Model timed out' } }] };
+    },
+    record: captured.resolve,
+  });
+  const batch = { updates: { original: summary('track') } };
+  summaries.write(batch);
+  await attempted.promise;
+  summaries.write(batch);
+  await captured.promise;
+
+  assert.deepEqual(reads, [['original', 11], ['original', 11]]);
+  assert.deepEqual(reports.map(report => [report.conversationId, report.shortError]), [['original', 'Model timed out']]);
+  assert.deepEqual(errors, []);
+});
+
+test('limits transient step attempts and cancels retries when collection stops', { timeout: 5000 }, async context => {
+  const exhausted = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  const reads = [];
+  const { summaries, collector, reports } = collect(context, {
+    async getTrajectorySteps({ cascadeId }) {
+      reads.push(cascadeId);
+      if (cascadeId === 'stopping') pending.resolve();
+      throw Object.assign(new Error('RPC deadline exceeded'), { code: 4 });
+    },
+    onError: exhausted.resolve,
+  });
+  summaries.write({ updates: { unavailable: summary('first-track') } });
+  assert.deepEqual(await exhausted.promise, { stage: 'step', code: 4 });
+  summaries.write({ updates: { stopping: summary('other-track') } });
+  await pending.promise;
+  collector.stop();
+  await collector.done;
+
+  assert.deepEqual(reads, ['unavailable', 'unavailable', 'unavailable', 'stopping']);
+  assert.deepEqual(reports, []);
+});
+
 test('reconnects and deduplicates replayed snapshots while restoring unrecorded failures', { timeout: 5000 }, async context => {
   const recovered = Promise.withResolvers();
   const capturedFirst = Promise.withResolvers();
@@ -154,8 +204,8 @@ test('reconnects and deduplicates replayed snapshots while restoring unrecorded 
     },
     async getTrajectorySteps({ cascadeId }) {
       reads.push(cascadeId);
-      if (cascadeId === 'temporarily-unavailable' && subscriptions === 1) {
-        throw Object.assign(new Error('transport detail'), { code: 'ECONNRESET' });
+      if (cascadeId === 'not-loaded' && subscriptions === 1) {
+        throw Object.assign(new Error('trajectory not found'), { code: 5 });
       }
       return { steps: [{ error: { errorId: cascadeId } }] };
     },
@@ -164,13 +214,13 @@ test('reconnects and deduplicates replayed snapshots while restoring unrecorded 
       else recovered.resolve();
     },
   });
-  const batch = { updates: { tracked: summary('a'), 'temporarily-unavailable': summary('b') } };
+  const batch = { updates: { tracked: summary('a'), 'not-loaded': summary('b') } };
   firstStream.write(batch);
   await capturedFirst.promise;
   firstStream.end();
   secondStream.write(batch);
   await recovered.promise;
-  assert.deepEqual(reads, ['tracked', 'temporarily-unavailable', 'temporarily-unavailable']);
-  assert.deepEqual(reports.map(report => report.errorId), ['tracked', 'temporarily-unavailable']);
-  assert.deepEqual(errors, [{ stage: 'step', code: 'ECONNRESET' }]);
+  assert.deepEqual(reads, ['tracked', 'not-loaded', 'not-loaded']);
+  assert.deepEqual(reports.map(report => report.errorId), ['tracked', 'not-loaded']);
+  assert.deepEqual(errors, [{ stage: 'step', code: 5 }]);
 });

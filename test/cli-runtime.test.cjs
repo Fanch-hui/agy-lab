@@ -9,7 +9,7 @@ const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { promisify } = require('node:util');
 const test = require('node:test');
-const { startCliRuntime } = require('../lab/cli-runtime.cjs');
+const { startCliRuntime, startCliCloudProxy } = require('../lab/cli-runtime.cjs');
 const run = promisify(execFile);
 
 function stateDirectory(t) {
@@ -315,6 +315,70 @@ async function concurrentCliState(t, mode) {
 for (const mode of ['google', 'local']) {
   test(`${mode} CLI processes merge tools and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
 }
+
+test('Google CLI keeps parallel request histories separate and prunes only finished runs', async t => {
+  const state = stateDirectory(t);
+  const directory = path.join(state, 'request-inventories');
+  const summary = 'cloud-request-inventory.json';
+  const calls = 'external-calls.jsonl';
+  fs.writeFileSync(path.join(state, summary), 'legacy summary');
+  fs.writeFileSync(path.join(state, calls), 'legacy calls');
+  const provider = await serve(async (req, res) => {
+    for await (const _ of req) { /* Consume the request before starting the stream. */ }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events([{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }]));
+  });
+  t.after(() => provider.close());
+  const connection = id => ({ id, model: id, baseUrl: provider.url + '/v1' });
+  const start = id => {
+    const row = connection(id);
+    return startCliCloudProxy({ listConnections: () => [row], getConnection: async () => row }, state, provider.url);
+  };
+  const send = async (runtime, id) => {
+    const response = await fetch(runtime.url + '/v1internal:streamGenerateContent', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'agy-ext-' + id,
+        request: { contents: [{ role: 'user', parts: [{ text: 'fixture' }] }] },
+      }),
+    });
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /"text":"ok"/);
+  };
+  const first = await start('first');
+  let firstClosed = false;
+  t.after(() => { if (!firstClosed) return first.close(); });
+  const idle = await separateRuntime(t, state, connection('idle'), 'google');
+  await idle.close();
+  assert.equal(fs.existsSync(directory), false);
+  await send(first, 'first');
+  const [firstFolder] = fs.readdirSync(directory);
+
+  const second = await separateRuntime(t, state, connection('second'), 'google');
+  await send(second, 'second');
+  await second.close();
+  const [secondFolder] = fs.readdirSync(directory).filter(entry => entry !== firstFolder);
+  const checkFiles = (folder, id) => {
+    const output = JSON.parse(fs.readFileSync(path.join(directory, folder, summary), 'utf8'));
+    assert.deepEqual(output.requests[0].models, { ['agy-ext-' + id]: 1 });
+    const entries = fs.readFileSync(path.join(directory, folder, calls), 'utf8')
+      .trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(entries.filter(entry => entry.model).map(entry => entry.model), ['agy-ext-' + id]);
+  };
+  checkFiles(secondFolder, 'second');
+  for (let index = 0; index < 10; index++) {
+    const runtime = await start('short');
+    try { await send(runtime, 'short'); } finally { await runtime.close(); }
+  }
+  assert.equal(fs.readdirSync(directory).length, 11);
+  assert.equal(fs.existsSync(path.join(directory, secondFolder)), false);
+  await first.close();
+  firstClosed = true;
+  checkFiles(firstFolder, 'first');
+  assert.equal(fs.readdirSync(directory).length, 10);
+  assert.equal(fs.readFileSync(path.join(state, summary), 'utf8'), 'legacy summary');
+  assert.equal(fs.readFileSync(path.join(state, calls), 'utf8'), 'legacy calls');
+});
 
 test('existing local reasoning references survive when session routing is introduced', async t => {
   const state = stateDirectory(t);

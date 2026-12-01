@@ -20,6 +20,17 @@ function release(directory, owner) {
   }
 }
 
+function cliProcessIsRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    if (error.code === 'EPERM') return true;
+    throw error;
+  }
+}
+
 function removeAbandonedOwner(directory) {
   let entries;
   try {
@@ -37,12 +48,7 @@ function removeAbandonedOwner(directory) {
   }
   const [owner] = entries;
   const pid = Number(owner.split('-')[0]);
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    if (error.code === 'ESRCH') release(directory, owner);
-    else if (error.code !== 'EPERM') throw error;
-  }
+  if (!cliProcessIsRunning(pid)) release(directory, owner);
 }
 
 // Publish a nonempty directory atomically. A contender can reclaim a dead owner's
@@ -86,4 +92,4 @@ async function withCliLock(resource, callback, signal) {
   }
 }
 
-module.exports = { withCliLock };
+module.exports = { withCliLock, cliProcessIsRunning };

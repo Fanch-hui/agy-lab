@@ -148,20 +148,26 @@ function withVariant(variants = {}, hash, description) {
 
 class Inventory {
   constructor(file) {
+    // CLI runs supply a factory so a terminal with no requests creates no history.
     this.file = file;
     this.entries = new Map();
     this.timer = undefined;
     // Every external call of this run, one JSON line each, so long tasks are not cut to the
     // summary's recent window. Each prefix variant is described once, when first seen.
-    this.callsFile = file ? path.join(path.dirname(file), 'external-calls.jsonl') : undefined;
     this.loggedVariants = new Set();
-    this.appendCalls(() => fs.writeFileSync(this.callsFile, '', { mode: 0o600 }));
+    if (typeof file === 'string') this.appendCalls(calls => fs.writeFileSync(calls, '', { mode: 0o600 }));
+  }
+
+  resolveFile() {
+    if (typeof this.file === 'function') this.file = this.file();
+    return this.file;
   }
 
   appendCalls(write) {
-    if (!this.callsFile) return;
+    if (!this.file) return;
     try {
-      write();
+      const calls = path.join(path.dirname(this.resolveFile()), 'external-calls.jsonl');
+      write(calls);
     } catch (error) {
       // Diagnostic only; a failed write must not interrupt model traffic.
       console.error('无法保存外部调用记录：', error.message);
@@ -178,7 +184,9 @@ class Inventory {
       lines.push({ variant: kind, hash, description });
     }
     lines.push({ at: new Date().toISOString(), path: url, model, ...call });
-    this.appendCalls(() => fs.appendFileSync(this.callsFile, lines.map(line => JSON.stringify(line) + '\n').join('')));
+    this.appendCalls(calls => fs.appendFileSync(
+      calls, lines.map(line => JSON.stringify(line) + '\n').join(''), { mode: 0o600 },
+    ));
   }
 
   entry(method, url) {
@@ -309,12 +317,13 @@ class Inventory {
   }
 
   write() {
-    if (!this.file) return;
-    const temporary = `${this.file}.${process.pid}.tmp`;
+    if (!this.file || (typeof this.file === 'function' && !this.entries.size)) return;
     const content = JSON.stringify({ updatedAt: new Date().toISOString(), requests: this.snapshot() }, null, 2);
     try {
+      const file = this.resolveFile();
+      const temporary = `${file}.${process.pid}.tmp`;
       fs.writeFileSync(temporary, content + '\n', { mode: 0o600 });
-      fs.renameSync(temporary, this.file);
+      fs.renameSync(temporary, file);
     } catch (error) {
       // The inventory is diagnostic; a failed write must not interrupt model traffic.
       console.error('无法保存云端请求清单：', error.message);
@@ -325,6 +334,11 @@ class Inventory {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.write();
+  }
+
+  close() {
+    this.flush();
+    this.file = undefined;
   }
 }
 

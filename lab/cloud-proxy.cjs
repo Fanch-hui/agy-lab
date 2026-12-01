@@ -187,10 +187,10 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     // For other entry points (the SSH gate) that authenticate before handing over.
     handle,
     async close() {
-      inventory.flush();
       server.closeAllConnections();
       agent.destroy();
       await new Promise(resolve => server.close(resolve));
+      inventory.close();
     },
   };
 }
