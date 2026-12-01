@@ -8,14 +8,14 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 
 > **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。请使用自己合法取得的官方 Antigravity 桌面应用或 `agy` CLI，在本机生成 Lab 副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。只做分享，不是无风险的，请自行判断。
 
-## 下载 v0.8.1
+## 下载 v0.8.2
 
 | 安装包 | 怎么选 |
 | --- | --- |
-| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-Installer.zip) | 日常使用。原版 2.36.0 可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
-| [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
-| [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
-| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 `agy 1.5.16`，可独立于桌面版安装。 |
+| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer.zip) | 日常使用。原版 2.36.0 可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
+| [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
+| [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
+| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 `agy 1.5.16`，可独立于桌面版安装。 |
 
 
 [桌面安装](#一键安装独立版) · [CLI 安装与用法](#独立终端命令-agy-lab)
@@ -37,10 +37,10 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个桌面包默认都内嵌中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）。标准版和 Google 导入版还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.36.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
 
 ```sh
-python3 scripts/package_installer.py --output dist/0.8.1/Antigravity-Lab-Installer.zip
-python3 scripts/package_installer.py --google-import --output dist/0.8.1/Antigravity-Lab-Installer-Google-Import.zip
-python3 scripts/package_installer.py --no-ssh --output dist/0.8.1/Antigravity-Lab-Installer-Lite.zip
-python3 scripts/package_cli_installer.py --output dist/0.8.1/Antigravity-Lab-CLI-Installer.zip
+python3 scripts/package_installer.py --output dist/0.8.2/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/0.8.2/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/0.8.2/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_cli_installer.py --output dist/0.8.2/Antigravity-Lab-CLI-Installer.zip
 ```
 
 ## 独立终端命令 agy-lab
