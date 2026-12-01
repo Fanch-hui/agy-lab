@@ -150,14 +150,15 @@ function wireApiField(row) {
   return select;
 }
 
-function fastModeField(row) {
+function fastModeField(row, testFast) {
   const label = document.createElement('label');
   const box = document.createElement('input');
   label.className = 'check';
   box.type = 'checkbox';
   box.checked = row.fastMode === true;
   box.disabled = busy;
-  box.setAttribute('aria-label', row.model + ' Fast 模式，消耗更多订阅额度');
+  label.title = '选用 Fast 版会消耗更多订阅额度';
+  box.setAttribute('aria-label', row.model + '：同时提供 Fast 版');
   box.onchange = () => runBusy('正在保存…', async () => {
     const enabled = box.checked;
     try {
@@ -166,9 +167,10 @@ function fastModeField(row) {
       box.checked = !enabled;
       throw error;
     }
-    $('status').textContent = row.model + (enabled ? ' 将从下一次请求起申请 Fast。' : ' 已恢复默认速度。');
+    testFast.hidden = !enabled;
+    $('status').textContent = `重启 Lab 后，模型选择器和 Orchestrator 将${enabled ? '同时显示普通版和 Fast 版' : '只显示普通版'}：${row.model}。`;
   });
-  label.append(box, 'Fast 模式（消耗更多额度）');
+  label.append(box, '同时提供 Fast 版');
   return label;
 }
 
@@ -285,7 +287,10 @@ async function renderConnections() {
       item.className = 'subscription-model';
       const header = document.createElement('div');
       header.className = 'subscription-model-header';
-      header.append(title, fastModeField(row));
+      const testFast = button('测试 Fast', () => test('fast'));
+      testFast.hidden = !row.fastMode;
+      testFast.title = '发送一次 Fast 请求，查看实际速度档位';
+      header.append(title, fastModeField(row, testFast), testFast);
       item.append(header);
     } else {
       item.append(title);

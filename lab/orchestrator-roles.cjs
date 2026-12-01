@@ -3,7 +3,7 @@
 // The CLI picks Orchestrator planners and executors from the `orchestrator-model-roles`
 // experiment flag: {"orchestrators": [...], "executors": [...]}, model names without the
 // effort suffix. Lab models are added to both lists, as the desktop renderer patch does.
-const { variantsFor } = require('./native-models.cjs');
+const { groupsFor } = require('./native-models.cjs');
 
 const ROLE_FLAG = 'orchestrator-model-roles';
 // Keep Lab's desktop and CLI language services on the Cloud Code transport so the local
@@ -21,10 +21,7 @@ function disableAicodeRouting(document) {
 }
 
 function labModelNames(connections) {
-  return connections.flatMap(connection => {
-    const { group, variants } = variantsFor(connection);
-    return [group, ...variants.map(variant => variant.id)];
-  });
+  return connections.flatMap(groupsFor).flatMap(({ group, variants }) => [group, ...variants.map(variant => variant.id)]);
 }
 
 function allowLabRoles(document, connections) {

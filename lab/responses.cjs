@@ -144,7 +144,7 @@ function toolFields(request, allowedTools) {
 
 // `cache` carries the prompt-cache key, the callable tools when `request.tools` is a stable
 // superset, and a system-instruction update to append after the history.
-function requestFor(connection, request, effort, cache = {}) {
+function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {
@@ -154,7 +154,7 @@ function requestFor(connection, request, effort, cache = {}) {
   // Other providers may not accept developer messages after the history.
   if (cache.systemUpdate) input.push({ role: isCompatible(connection) ? 'user' : 'developer', content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
-  if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key);
+  if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
   const payload = {
     model: connection.model,
     input,
@@ -176,19 +176,14 @@ function requestFor(connection, request, effort, cache = {}) {
   return { ...payload, ...tools };
 }
 
-function requestedSiwcServiceTier(connection) {
-  if (connection.authType === 'siwc' && connection.fastMode === true) return 'fast';
-}
-
 // The ChatGPT subscription endpoint rejects system-role items, an output-token limit and
 // `prompt_cache_options` (tested 2026-11-26); reasoning replay and the single-call rule apply only
 // when tools are sent. The system prompt goes in a leading developer message: from GPT-6.2 on,
 // top-level `instructions` follow the input and are never cached.
-function subscriptionRequest(connection, input, effort, tools, cacheKey) {
+function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
-  const serviceTier = requestedSiwcServiceTier(connection);
-  if (serviceTier) payload.service_tier = serviceTier;
+  if (serviceTier === 'fast') payload.service_tier = serviceTier;
   if (effort) payload.reasoning = { effort };
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
@@ -254,11 +249,11 @@ async function emitCompleted(response, onChunk, openai) {
 }
 
 // Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
-async function generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache }) {
+async function generateResponses({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
-  const payload = requestFor(connection, request, reasoningEffort, cache);
+  const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
   const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...clientHeaders(connection, cache?.session) };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
@@ -295,11 +290,11 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
   const outcome = { cacheWriteTokens: completed.usage?.input_tokens_details?.cache_write_tokens };
-  const serviceTier = completed.service_tier;
-  if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(serviceTier)) {
-    outcome.serviceTier = serviceTier;
+  const actualTier = completed.service_tier;
+  if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(actualTier)) {
+    outcome.serviceTier = actualTier;
   }
   return outcome;
 }
 
-module.exports = { generateResponses, requestFor, requestedSiwcServiceTier };
+module.exports = { generateResponses, requestFor };

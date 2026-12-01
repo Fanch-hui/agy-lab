@@ -197,7 +197,7 @@ test('uses the fixed subscription endpoint for catalog and Responses without API
     return replies.shift();
   });
   assert.deepEqual(await discoverModels(connection), [{ id: 'example', displayName: 'Example' }]);
-  assert.match(variantsFor(connection).label, /ChatGPT 订阅/);
+  assert.match(variantsFor(connection)[0].label, /ChatGPT 订阅/);
   const run = () => generate({ connection, cacheKey: 'unused', request: { systemInstruction: { parts: [{ text: 'Guide' }] }, contents: [{ role: 'user', parts: [{ text: 'Hi' }] }], generationConfig: { maxOutputTokens: 40 } }, onChunk() {} });
   await run();
   await assert.rejects(run(), /重新登录/);

@@ -7,7 +7,6 @@ const { once } = require('node:events');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
-const { requestedSiwcServiceTier } = require('./responses.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 
 // How often one generation may continue after calls to tools AGY did not offer.
@@ -69,7 +68,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     let variant, connection;
     try {
       variant = resolveVariant(envelope.model, listConnections());
-      if (!variant) throw new Error('该外部模型连接或推理档位已移除，请重新选择模型。');
+      if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
       connection = await getConnection(variant.connectionId, controller.signal);
     } catch (error) {
       writeError(response, 400, error.message);
@@ -101,7 +100,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
       systemUpdate: Boolean(cache?.systemUpdate),
-      requestedServiceTier: requestedSiwcServiceTier(connection),
+      requestedServiceTier: variant.serviceTier,
       usage: undefined,
     };
     async function forward(chunk) {
@@ -128,7 +127,8 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       for (let continuations = 0; ; continuations++) {
         const reply = screenReply(offered);
         const outcome = await generate({
-          connection, request: current, reasoningEffort: variant.effort, signal: controller.signal, cache,
+          connection, request: current, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
+          signal: controller.signal, cache,
           onChunk: async chunk => {
             const screened = reply.screen(chunk);
             if (screened) await forward(screened);

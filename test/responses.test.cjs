@@ -155,13 +155,14 @@ test('sends compatible providers plain Responses requests and skips what cannot 
       ] } },
     ]);
   }, context);
-  const connection = { baseUrl, model: 'glm-5.3', apiKey: 'provider-key', wireApi: 'responses', fastMode: true };
+  const connection = { baseUrl, model: 'glm-5.3', apiKey: 'provider-key', wireApi: 'responses' };
   const request = {
     contents: [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }],
     tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
   };
   const chunks = [];
-  await generateResponses({ connection, request, cache: { key: 'agy-lab-test' }, onChunk: chunk => chunks.push(chunk) });
+  await generateResponses({ connection, request, serviceTier: 'fast', cache: { key: 'agy-lab-test' },
+    onChunk: chunk => chunks.push(chunk) });
   assert.equal(received[0].include, undefined);
   assert.equal(received[0].prompt_cache_key, undefined);
   assert.equal(received[0].service_tier, undefined);

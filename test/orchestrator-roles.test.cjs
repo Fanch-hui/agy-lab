@@ -6,6 +6,7 @@ const { once } = require('node:events');
 const test = require('node:test');
 const { allowLabRoles, disableAicodeRouting } = require('../lab/orchestrator-roles.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
+const { injectCatalogue, resolveVariant, SlotTable } = require('../lab/native-models.cjs');
 
 const routingFlags = [
   'use-aicode-mendel', 'shadow-call-aicode-mendel', 'use-aicode-jetski-endpoint',
@@ -51,6 +52,40 @@ test('Lab models join both Orchestrator role lists with and without effort suffi
   assert.deepEqual(document.flags.slice(3, -1), routingFlags.map(name => ({ name, boolValue: false })));
   assert.equal(document.flags.at(-1).boolValue, true);
   assert.deepEqual(allowLabRoles({ flags: [] }, connections), { flags: [] });
+});
+
+test('offers independent Standard and Fast subscription families to both Orchestrator roles', () => {
+  const connection = { id: 'luna', model: 'gpt-6-luna', authType: 'siwc', label: 'Luna', effortOverride: ['low', 'high'] };
+  const high = 'agy-ext-luna-high';
+  const fastHigh = 'agy-ext-luna-fast-high';
+  const original = { agentModelSorts: [{ groups: [{ modelIds: [] }] }] };
+  const slots = new SlotTable();
+  const standard = injectCatalogue(original, [connection], slots).catalogue;
+  const enabled = [{ ...connection, fastMode: true }];
+  const { catalogue } = injectCatalogue(original, enabled, slots);
+  assert.deepEqual(catalogue.models[high], standard.models[high]);
+  assert.notEqual(catalogue.models[fastHigh].model, catalogue.models[high].model);
+  assert.equal(catalogue.models[fastHigh].displayName, 'Luna Fast (High)');
+  assert.deepEqual(catalogue.groupedModels['agy-ext-luna-fast'], {
+    displayName: 'Luna Fast',
+    supportedThinkingLevels: catalogue.groupedModels['agy-ext-luna'].supportedThinkingLevels,
+  });
+  const models = ['agy-ext-luna-low', high, 'agy-ext-luna-fast-low', fastHigh];
+  assert.deepEqual(catalogue.agentModelSorts[0].groups[0].modelIds, models);
+  assert.equal(resolveVariant(high, enabled).serviceTier, undefined);
+  assert.equal(resolveVariant(fastHigh, enabled).serviceTier, 'fast');
+  assert.equal(resolveVariant(fastHigh, [connection]), undefined);
+
+  const roles = JSON.parse(allowLabRoles(experiments(), enabled).flags[1].stringValue);
+  for (const list of [roles.orchestrators, roles.executors]) {
+    assert.deepEqual(list.filter(name => name.startsWith('agy-ext-')), [
+      'agy-ext-luna', ...models.slice(0, 2), 'agy-ext-luna-fast', ...models.slice(2),
+    ]);
+  }
+
+  const plain = [{ ...enabled[0], effortOverride: [] }];
+  assert.deepEqual(Object.keys(injectCatalogue({}, plain, slots).catalogue.models), ['agy-ext-luna', 'agy-ext-luna-fast']);
+  assert.equal(resolveVariant('agy-ext-luna-fast', plain).effort, undefined);
 });
 
 test('the proxy rewrites the experiments response only when the route asks for it', async t => {

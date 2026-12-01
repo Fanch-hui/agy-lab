@@ -3,7 +3,7 @@
 const { timingSafeEqual } = require('node:crypto');
 const { readBody } = require('./http-body.cjs');
 const { cliConversationId } = require('./cli-session.cjs');
-const { variantsFor } = require('./native-models.cjs');
+const { resolveVariant, variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 
 const STREAM_PATH = /^\/v1beta\/models\/(?:(?:127\.0\.0\.1|localhost)(?::\d+)?\/models\/)?(agy-ext-[a-z0-9-]+):streamGenerateContent$/;
@@ -33,7 +33,7 @@ function createCliHandler({ route, listConnections, token, appDataDir }) {
 
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
     if (request.method === 'GET' && pathname === '/models') {
-      const models = listConnections().flatMap(connection => variantsFor(connection).variants)
+      const models = listConnections().flatMap(variantsFor)
         .map(({ id, label, contextTokens }) => ({ id, label, contextTokens }));
       response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({ models }));
@@ -41,8 +41,7 @@ function createCliHandler({ route, listConnections, token, appDataDir }) {
     }
 
     const match = request.method === 'POST' && STREAM_PATH.exec(pathname);
-    if (!match || !listConnections().some(connection =>
-      variantsFor(connection).variants.some(variant => variant.id === match[1]))) {
+    if (!match || !resolveVariant(match[1], listConnections())) {
       return reply(response, 404, 'Unknown CLI model or request');
     }
     let body;

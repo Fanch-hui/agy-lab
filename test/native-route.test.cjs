@@ -68,7 +68,7 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(small.models[ids[0]].maxOutputTokens, 16000);
 
   const gpt = { ...connection, model: 'gpt-6.2-sol' };
-  const gptIds = variantsFor(gpt).variants.map(variant => variant.id);
+  const gptIds = variantsFor(gpt).map(variant => variant.id);
   const gptCatalogue = injectCatalogue(officialCatalogue(), [gpt], new SlotTable(file)).catalogue;
   assert.equal(gptCatalogue.models[gptIds[0]].maxOutputTokens, 128000);
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
@@ -364,40 +364,71 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await proxy.close();
 });
 
-test('requests SIWC Fast by connection and records the tier served or a failed attempt', async context => {
+test('routes concurrent ordinary and Fast SIWC selections independently and records the tier served', { timeout: 10000 }, async context => {
   const { proxy, connections } = await nativeFixture(context, [], true);
+  connections[0].fastMode = true;
   const upstreamFetch = globalThis.fetch;
-  const sent = [];
-  const tiers = [undefined, 'priority', 'default', undefined];
+  const sent = new Map();
+  const tiers = new Map([['Ordinary', 'default'], ['Fast', 'priority'], ['Downgraded', 'default'], ['Unknown', undefined]]);
+  const ordinaryStarted = Promise.withResolvers();
+  const releaseOrdinary = Promise.withResolvers();
+  context.signal.addEventListener('abort', releaseOrdinary.resolve, { once: true });
   context.mock.method(globalThis, 'fetch', async (url, options) => {
     if (String(url) !== 'https://api.openai.com/v1/responses') {
       assert.equal(new URL(url).hostname, '127.0.0.1');
       return upstreamFetch(url, options);
     }
-    const index = sent.push(JSON.parse(options.body)) - 1;
-    const event = index < tiers.length
-      ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers[index] } }
+    const payload = JSON.parse(options.body);
+    const prompt = payload.input.at(-1).content;
+    sent.set(prompt, payload);
+    if (prompt === 'Ordinary') {
+      ordinaryStarted.resolve();
+      await releaseOrdinary.promise;
+    }
+    const event = tiers.has(prompt)
+      ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers.get(prompt) } }
       : { type: 'response.failed', response: { error: { code: 'unsupported_value', param: 'service_tier' } } };
     return new Response(`data: ${JSON.stringify(event)}\n\n`);
   });
-  const request = { model: `${GROUP}-high`, request: { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] } };
-  await (await generation(proxy, request)).text();
-  connections[0].fastMode = true;
-  for (const tier of tiers.slice(1)) {
-    const result = await generation(proxy, request);
-    assert.equal(result.status, 200, `response tier: ${tier}`);
+  const ordinary = `${GROUP}-high`;
+  const fast = `${GROUP}-fast-high`;
+  const send = (model, text) => generation(proxy, { model, request: {
+    sessionId: 'shared-session', contents: [{ role: 'user', parts: [{ text }] }],
+  } });
+  const success = async (model, prompt) => {
+    const result = await send(model, prompt);
+    assert.equal(result.status, 200, prompt);
     await result.text();
+  };
+  const ordinaryCall = success(ordinary, 'Ordinary');
+  try {
+    await ordinaryStarted.promise;
+    await success(fast, 'Fast');
+  } finally {
+    releaseOrdinary.resolve();
+    await ordinaryCall;
   }
-  const rejected = await generation(proxy, request);
+  await success(fast, 'Downgraded');
+  await success(fast, 'Unknown');
+  const rejected = await send(fast, 'Rejected');
   assert.equal(rejected.status, 400);
-  assert.match((await rejected.json()).error.message, /关闭 Fast.*service_tier/);
-  assert.equal(Object.hasOwn(sent[0], 'service_tier'), false);
-  assert.deepEqual(sent.map(payload => payload.service_tier), [undefined, 'fast', 'fast', 'fast', 'fast']);
-  assert.ok(sent.every(payload => payload.reasoning.effort === 'high'));
+  assert.match((await rejected.json()).error.message, /改选普通版.*service_tier/);
+
+  delete connections[0].fastMode;
+  const disabled = await send(fast, 'Disabled');
+  assert.equal(disabled.status, 400);
+  assert.match((await disabled.json()).error.message, /请重新选择模型/);
+  assert.equal(sent.has('Disabled'), false);
+  assert.equal(Object.hasOwn(sent.get('Ordinary'), 'service_tier'), false);
+  for (const prompt of ['Fast', 'Downgraded', 'Unknown', 'Rejected']) {
+    assert.equal(sent.get(prompt).service_tier, 'fast', prompt);
+  }
+  assert.ok([...sent.values()].every(payload => payload.model === 'gpt-5.4' && payload.reasoning.effort === 'high'));
   const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
-  assert.deepEqual(entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier, call.failed]), [
-    [undefined, undefined, undefined],
-    ['fast', 'priority', undefined],
+  const recorded = entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier, call.failed]);
+  assert.deepEqual(new Map(recorded.slice(0, 2).map(([requested, actual]) => [requested, actual])),
+    new Map([[undefined, 'default'], ['fast', 'priority']]));
+  assert.deepEqual(recorded.slice(2), [
     ['fast', 'default', undefined],
     ['fast', undefined, undefined],
     ['fast', undefined, true],

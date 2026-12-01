@@ -55,8 +55,8 @@ test('resolves only the selected provider credential and preserves independent m
   assert.equal((await connections.getConnection('local')).apiKey, '');
   await assert.rejects(connections.getConnection('other'), /OTHER_KEY/);
   assert.doesNotMatch(JSON.stringify(rows), /local-test-key/);
-  assert.equal(variantsFor(rows[0]).variants[0].id, 'agy-ext-work-low');
-  assert.equal(variantsFor(rows[1]).variants[0].id, 'agy-ext-local');
+  assert.equal(variantsFor(rows[0])[0].id, 'agy-ext-work-low');
+  assert.equal(variantsFor(rows[1])[0].id, 'agy-ext-local');
 });
 
 test('reports invalid connection data and preserves a missing configuration', context => {
@@ -102,7 +102,7 @@ test('subscription connections take the signed-in token and never an environment
   assert.equal(row.baseUrl, 'https://api.openai.com/v1');
   assert.deepEqual(connections.credentialEnvNames(), []);
   assert.equal((await connections.getConnection('sub', signal)).apiKey, 'test-subscription-token');
-  assert.deepEqual(variantsFor(row).variants.map(variant => variant.id), ['agy-ext-sub-low', 'agy-ext-sub-high']);
+  assert.deepEqual(variantsFor(row).map(variant => variant.id), ['agy-ext-sub-low', 'agy-ext-sub-high']);
   await assert.rejects(openCliConnections(dir, {}).getConnection('sub'), /ChatGPT 订阅不可用/);
 });
 
@@ -122,7 +122,7 @@ test('sets Fast on one subscription connection for subsequent CLI sessions', asy
   const [selected] = next.listConnections();
   assert.equal(selected.fastMode, true);
   assert.equal((await next.getConnection('sub')).fastMode, true);
-  assert.equal(variantsFor(selected).variants[0].id, 'agy-ext-sub-high');
+  assert.deepEqual(variantsFor(selected).map(variant => variant.id), ['agy-ext-sub-high', 'agy-ext-sub-fast-high']);
   assert.equal(current.listConnections()[0].fastMode, undefined);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'connections.json'), 'utf8')), [
     { ...sub, fastMode: true }, sibling, compatible,
@@ -139,6 +139,6 @@ test('the CLI shows only reasoning levels its model picker folds into one family
     { id: 'plain', model: 'local', baseUrl: 'http://127.0.0.1:1/v1', effortOverride: ['high'] },
   ]);
   const [luna, plain] = openCliConnections(dir, {}).listConnections();
-  assert.deepEqual(variantsFor(luna).variants.map(variant => variant.id), ['agy-ext-luna-low', 'agy-ext-luna-high']);
+  assert.deepEqual(variantsFor(luna).map(variant => variant.id), ['agy-ext-luna-low', 'agy-ext-luna-high']);
   assert.deepEqual(plain.effortOverride, ['high']);
 });

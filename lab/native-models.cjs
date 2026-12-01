@@ -1,11 +1,10 @@
 'use strict';
 
 // Registers saved external connections in the language server's model catalogue.
-// Each connection becomes one group of models (one per reasoning effort), each bound to a
-// placeholder model enum that the official catalogue does not use. Bindings are persisted so
-// a model keeps its enum across restarts.
+// Each family has one model per reasoning effort, bound to a placeholder enum. Bindings
+// are persisted so the same selection keeps its enum across restarts.
 const fs = require('node:fs');
-const { reasoningVariants } = require('./reasoning.cjs');
+const { effortsFor } = require('./reasoning.cjs');
 
 const MODEL_PREFIX = 'agy-ext-';
 const SLOT_FIRST = 1200;
@@ -34,23 +33,33 @@ function title(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-// Returns the catalogue variants of one connection. A connection with reasoning efforts is
-// shown as a group whose members are `<group>-<effort>`, like the official thinking levels.
-function variantsFor(connection) {
+function groupsFor(connection) {
   const group = groupId(connection);
   // The picker groups models into families by display name; the host keeps the same model
   // from two providers apart.
   const label = connection.label ?? `${connection.model} · ${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}`;
-  const efforts = reasoningVariants(connection).slice(1).map(option => option.effort);
+  const efforts = effortsFor(connection);
   const contextTokens = connection.contextTokens || DEFAULT_CONTEXT_TOKENS;
   const base = { connectionId: connection.id, contextTokens, outputTokens: outputTokensFor(connection, contextTokens) };
-  if (!efforts.length) return { group, label, efforts, variants: [{ id: group, label, ...base }] };
-  return {
-    group, label, efforts,
-    variants: efforts.map(effort => ({
-      id: `${group}-${effort}`, label: `${label} (${title(effort)})`, ...base, effort,
-    })),
-  };
+
+  // Keep the effort suffix last so the host can match its variant to the family.
+  function family(group, label, serviceTier) {
+    const model = serviceTier ? { ...base, serviceTier } : base;
+    const variants = efforts.length ? efforts.map(effort => ({
+      id: `${group}-${effort}`, label: `${label} (${title(effort)})`, ...model, effort,
+    })) : [{ id: group, label, ...model }];
+    return { group, label, efforts, variants };
+  }
+
+  const groups = [family(group, label)];
+  if (connection.authType === 'siwc' && connection.fastMode === true) {
+    groups.push(family(`${group}-fast`, `${label} Fast`, 'fast'));
+  }
+  return groups;
+}
+
+function variantsFor(connection) {
+  return groupsFor(connection).flatMap(group => group.variants);
 }
 
 class SlotTable {
@@ -107,12 +116,12 @@ function catalogueEntry(variant, slot) {
   };
 }
 
-// Adds the external models to a fetchAvailableModels response. Connections whose ids clash
+// Adds the external models to a fetchAvailableModels response. Families whose ids clash
 // with official models are skipped rather than overriding the official entry.
 function injectCatalogue(catalogue, connections, slotTable) {
   const official = catalogue.models || {};
   const reserved = Object.values(official).map(entry => placeholderNumber(entry.model)).filter(Number.isInteger);
-  const groups = connections.map(variantsFor).filter(group => {
+  const groups = connections.flatMap(groupsFor).filter(group => {
     const clash = group.variants.some(variant => variant.id in official) || group.group in (catalogue.groupedModels || {});
     if (clash) console.error(`外部模型 ${group.label} 与官方模型重名，已跳过。`);
     return !clash;
@@ -144,7 +153,7 @@ function injectCatalogue(catalogue, connections, slotTable) {
 function resolveVariant(modelId, connections) {
   if (!modelId?.startsWith(MODEL_PREFIX)) return undefined;
   for (const connection of connections) {
-    const variant = variantsFor(connection).variants.find(item => item.id === modelId);
+    const variant = variantsFor(connection).find(item => item.id === modelId);
     if (variant) return variant;
   }
   return undefined;
@@ -157,5 +166,5 @@ function contextTokensOf(value) {
 }
 
 module.exports = {
-  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, SlotTable, contextTokensOf, injectCatalogue, resolveVariant, variantsFor,
+  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, SlotTable, contextTokensOf, groupsFor, injectCatalogue, resolveVariant, variantsFor,
 };

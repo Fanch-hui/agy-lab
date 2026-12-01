@@ -155,6 +155,10 @@ register('test', async (id, mode) => {
       const result = await probeTools(connection, signal);
       return (result.ok ? '工具测试通过。' : '工具测试未通过。') + result.message;
     }
+    if (mode === 'fast') {
+      if (connection.authType !== 'siwc' || !connection.fastMode) throw new Error('请先为这个订阅模型勾选「同时提供 Fast 版」。');
+      return await probeChat(connection, signal, { serviceTier: 'fast' });
+    }
     return await probeChat(connection, signal);
   } finally {
     pendingTest = undefined;

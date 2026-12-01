@@ -179,15 +179,15 @@ async function runFastCommand(args, directory, connections, print = console.log)
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('找不到模型连接。请运行 agy-lab models 查看模型 ID。');
   if (row.authType !== 'siwc') throw new Error('Fast 模式仅适用于 ChatGPT 订阅连接。');
-  if (action === undefined) return print(`${row.model}：Fast ${row.fastMode ? '已开启' : '已关闭'}。`);
+  if (action === undefined) return print(`${row.model}：${row.fastMode ? '提供普通版和 Fast 版' : '仅提供普通版'}。`);
   if (action === 'test') {
     const signal = AbortSignal.timeout(60000);
     const connection = await connections.getConnection(id, signal);
-    return print(await probeChat({ ...connection, fastMode: true }, signal, variant?.effort));
+    return print(await probeChat(connection, signal, { reasoningEffort: variant?.effort, serviceTier: 'fast' }));
   }
   const enabled = action === 'on';
   await setCliFastMode(directory, id, enabled);
-  print(`${row.model}：Fast ${enabled ? '已开启（消耗更多订阅额度）' : '已关闭'}，对新启动的 CLI 会话生效。`);
+  print(`${row.model}：新启动的 CLI 会话将${enabled ? '提供普通版和 Fast 版；选用 Fast 版会消耗更多订阅额度' : '仅提供普通版'}。`);
 }
 
 module.exports = { createModelCatalog, runDiscoverCommand, runFastCommand };

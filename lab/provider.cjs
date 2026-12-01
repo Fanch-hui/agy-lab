@@ -77,9 +77,9 @@ function cachedTokens(usage) {
   return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
 }
 
-async function generate({ connection, request, signal, onChunk, reasoningEffort, cache }) {
+async function generate({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
   if (usesResponses(connection, request, reasoningEffort)) {
-    return generateResponses({ connection, request, signal, onChunk, reasoningEffort, cache });
+    return generateResponses({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache });
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
   const payload = requestFor(connection, request, reasoningEffort, cache);
