@@ -11,6 +11,7 @@ const { readBody } = require('./http-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
+const EXPERIMENTS_PATH = '/v1internal:listExperiments';
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
@@ -60,7 +61,7 @@ function rewriteResponse(incoming, response, inventory, request, rewrite) {
     try {
       body = Buffer.from(JSON.stringify(rewrite(JSON.parse(decodeBody(original, incoming.headers['content-encoding']).toString('utf8')))));
     } catch (error) {
-      console.error('无法向模型目录加入外部模型：', error.message);
+      console.error('无法在云端响应中加入外部模型：', error.message);
       response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
       response.end(original);
       return;
@@ -127,7 +128,7 @@ function expectProbe() {
 }
 
 // `external` optionally serves generations for external models and extends the catalogue:
-// { matches(model), handle(envelope, response), rewriteCatalogue(catalogue) }.
+// { matches(model), handle(envelope, response), rewriteCatalogue(catalogue), rewriteExperiments?(document) }.
 async function startCloudProxy({ upstream, inventoryFile, external }) {
   const upstreamUrl = new URL(upstream);
   if (upstreamUrl.pathname !== '/' || upstreamUrl.search) throw new Error('Cloud endpoint must be an origin');
@@ -169,7 +170,8 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
       return;
     }
     if (body.length) inventory.sampleRequest(request.method, request.url, value);
-    const rewrite = external && pathname === CATALOGUE_PATH ? external.rewriteCatalogue : undefined;
+    const rewrites = { [CATALOGUE_PATH]: external?.rewriteCatalogue, [EXPERIMENTS_PATH]: external?.rewriteExperiments };
+    const rewrite = Object.hasOwn(rewrites, pathname) ? rewrites[pathname] : undefined;
     forward(context, request, response, body, model, rewrite);
   };
   const server = http.createServer(handle);

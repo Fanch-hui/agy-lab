@@ -59,7 +59,7 @@ dist/agy-cli/agy-lab --continue --model MODEL_ID -p "继续上一次任务"
 
 ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行以添加多个账号），`agy-lab chatgpt` 查看账号，`use <序号>` 切换，`logout <序号>` 移除。登录后运行 `agy-lab discover chatgpt --add <模型>`，或手动添加 `{"id": "...", "auth": "chatgpt", "model": "..."}`。凭据以密文保存在配置目录，密钥存放在系统钥匙串（macOS 钥匙串、Windows DPAPI、Linux Secret Service 的 `secret-tool`），与桌面 Lab 的账号互不相通。
 
-Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。仅支持 macOS Apple Silicon 上的 agy 1.5.16：构建时会对复制的程序做登录隔离补丁并重新签名，其他平台的构建只有 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。此模式尚未用真实账号验收；第三方模型担任原生 Orchestrator 规划或执行角色还需要根据登录后的实际请求适配。
+Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。仅支持 macOS Apple Silicon 上的 agy 1.5.16：构建时会对复制的程序做登录隔离补丁并重新签名，其他平台的构建只有 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。2026-12-01 已用真实账号验证 Google 模型与第三方模型在同一会话内对话；Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，这一项尚待实测。
 
 ## 连接第三方模型
 
