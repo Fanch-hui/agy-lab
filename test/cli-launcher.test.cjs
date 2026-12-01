@@ -9,11 +9,6 @@ const { execFile } = require('node:child_process');
 const { once } = require('node:events');
 const { promisify } = require('node:util');
 const test = require('node:test');
-const { startCliService } = require('../lab/cli-service.cjs');
-const { createCliHandler } = require('../lab/cli-gemini.cjs');
-const { createNativeRoute } = require('../lab/native-route.cjs');
-const { SignatureStore } = require('../lab/native-signatures.cjs');
-const { main } = require('../lab/cli-launcher.cjs');
 const run = promisify(execFile);
 
 function temporary(t) {
@@ -22,83 +17,71 @@ function temporary(t) {
   return dir;
 }
 
-test('closing the launcher revokes its key and cancels in-flight requests', async t => {
+test('the CLI initializes its own catalogue and asks headless users to select a model', async t => {
   const dir = temporary(t);
-  const stop = await startCliService(dir, () => (req, res) => {
-    res.writeHead(200);
-    res.write('active');
-  });
-  t.after(stop);
-  const { port, key } = JSON.parse(fs.readFileSync(path.join(dir, 'bridge.json')));
-  const endpoint = 'http://127.0.0.1:' + port;
-  const req = http.request(endpoint + '/session', { method: 'POST', headers: { 'x-agy-lab-launcher': key } });
-  req.end();
-  const [lease] = await once(req, 'response');
-  const [line] = await once(lease, 'data');
-  const headers = { 'x-goog-api-key': JSON.parse(line).key };
-  assert.equal((await fetch(endpoint + '/models', { headers: { 'x-goog-api-key': key } })).status, 401);
-  const active = await fetch(endpoint + '/models', { headers });
-  const aborted = assert.rejects(active.text());
-  lease.destroy();
-  await aborted;
-  assert.equal((await fetch(endpoint + '/models', { headers })).status, 401);
+  const env = { HOME: dir, AGY_LAB_CLI_HOME: path.join(dir, 'config'), PATH: process.env.PATH };
+  const cli = (...args) => run(process.execPath, [path.resolve(__dirname, '../lab/cli-launcher.cjs'), ...args], { env });
+  const { stdout } = await cli('init');
+  const file = path.join(env.AGY_LAB_CLI_HOME, 'connections.json');
+  assert.equal(stdout.trim(), file);
+  fs.writeFileSync(file, JSON.stringify(['one', 'two'].map(id => ({ id, model: id, baseUrl: 'http://localhost:8000/v1' }))));
+  assert.match((await cli('models')).stdout, /agy-ext-one/);
+  await assert.rejects(cli('-p', 'hello'), /agy-lab models/);
+  await assert.rejects(cli('--model', 'Orchestrator (Neon)', '-p', 'hello'), /原生 Orchestrator/);
+  assert.deepEqual(fs.readdirSync(env.AGY_LAB_CLI_HOME), ['connections.json']);
 });
 
-test('headless runs with several models require a selection and decline unsupported native roles', async t => {
-  const dir = temporary(t);
-  const models = [{ id: 'one', label: 'Model one' }, { id: 'two', label: 'Model two' }];
-  const stop = await startCliService(dir, () => (_req, res) => res.end(JSON.stringify({ models })));
-  t.after(stop);
-  await assert.rejects(main(['-p', 'hello'], dir), /agy-lab models/);
-  await assert.rejects(main(['--model', 'Orchestrator (Neon)', '-p', 'hello'], dir), /原生 Orchestrator/);
-  assert.equal(fs.readdirSync(dir).length, 1);
-});
-
-// Set AGY_TEST_CLI to the installed official executable to exercise the real CLI in a fresh profile.
-test('installed agy-lab runs the official CLI against the desktop bridge', {
-  skip: !process.env.AGY_TEST_CLI || process.platform === 'win32', timeout: 45000,
+// Set AGY_TEST_CLI to a local official binary; the test moves the built product before executing it.
+test('standalone build preserves tool denial and continues the same official CLI conversation', {
+  skip: !process.env.AGY_TEST_CLI || process.platform === 'win32', timeout: 60000,
 }, async t => {
   const home = temporary(t);
-  const data = process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : path.join(home, '.config');
-  const directory = path.join(data, 'AGY Lab', 'cli');
-  const bin = path.join(home, 'bin');
+  const data = path.join(home, 'cli-data');
   const env = {
-    HOME: home, TMPDIR: home, PATH: process.env.PATH, NO_PROXY: '127.0.0.1,localhost',
-    HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1',
+    HOME: home, TMPDIR: home, AGY_LAB_CLI_HOME: data, PATH: process.env.PATH,
+    NO_PROXY: '127.0.0.1,localhost', HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1',
+    TEST_PROVIDER_KEY: 'local-only-test',
   };
-  await run('python3', [path.resolve(__dirname, '../scripts/install_cli.py'),
-    '--source', process.env.AGY_TEST_CLI, '--bin-dir', bin], { cwd: home, env });
-  const profile = path.join(directory, 'gemini', 'agy-lab-cli');
+  const output = path.join(home, 'build');
+  const installed = path.join(home, 'moved CLI');
+  await run('python3', [path.resolve(__dirname, '../scripts/install_cli.py'), '--source', process.env.AGY_TEST_CLI,
+    '--output', output], { cwd: home, env });
+  fs.renameSync(output, installed);
+  const cli = (...args) => run(path.join(installed, 'agy-lab'), args, { cwd: home, env, timeout: 25000 });
+  const file = (await cli('init')).stdout.trim();
+  const profile = path.join(data, 'gemini', 'agy-lab-cli');
   fs.mkdirSync(profile, { recursive: true });
   fs.writeFileSync(path.join(profile, 'settings.json'), JSON.stringify({ permissions: { deny: ['read_file(*)'] } }));
   const target = path.join(home, 'fixture.txt');
   fs.writeFileSync(target, 'PRIVATE_FIXTURE_CONTENT');
-  const connection = { id: '12345678-abcd-4000-8000-123456789abc', model: 'cli-fixture', baseUrl: 'http://127.0.0.1:1' };
-  const listConnections = () => [connection];
-  let calls = 0;
-  const route = createNativeRoute({
-    listConnections, getConnection: async () => connection, signatures: new SignatureStore(),
-    generate: async ({ request, onChunk }) => {
-      assert.match(JSON.stringify(request.contents), /fixture prompt/);
-      calls++;
-      if (calls === 1) {
-        const part = { functionCall: { name: 'read_file', args: { Path: target }, id: 'read_fixture' } };
-        return onChunk({ candidates: [{ content: { role: 'model', parts: [part] }, finishReason: 'STOP' }] });
-      }
-      const reply = request.contents.flatMap(content => content.parts).find(part => part.functionResponse);
-      assert.ok(reply);
-      assert.match(JSON.stringify(reply.functionResponse), /denied|deny|permission|blocked|not allowed/i);
-      assert.doesNotMatch(JSON.stringify(reply.functionResponse), /PRIVATE_FIXTURE_CONTENT/);
-      await onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'LAUNCHER_OK' }] }, finishReason: 'STOP' }] });
-    },
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    calls.push({ body: JSON.parse(Buffer.concat(chunks)), authorized: req.headers.authorization === 'Bearer local-only-test' });
+    const first = calls.length === 1;
+    const delta = first ? {
+      tool_calls: [{ index: 0, id: 'call_fixture', type: 'function',
+        function: { name: 'read_file', arguments: JSON.stringify({ Path: target }) } }],
+    } : { content: calls.length === 2 ? 'TOOL_DENIED_OK' : 'HISTORY_OK' };
+    const event = { choices: [{ index: 0, delta, finish_reason: first ? 'tool_calls' : 'stop' }] };
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    res.end('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n');
   });
-  const stop = await startCliService(directory, token => createCliHandler({ route, listConnections, token }));
-  t.after(stop);
-  const command = path.join(bin, 'agy-lab');
-  assert.match((await run(command, ['models'], { cwd: home, env })).stdout, /agy-ext-12345678abcd/);
-  const { stdout } = await run(command, ['-p', 'fixture prompt'], { cwd: home, env, timeout: 30000 });
-  assert.match(stdout, /LAUNCHER_OK/);
-  assert.equal(calls, 2);
-  assert.ok(fs.existsSync(path.join(directory, 'gemini', 'agy-lab-cli')));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  fs.writeFileSync(file, JSON.stringify([{ id: 'work', label: 'Work model', model: 'cli-fixture',
+    baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', apiKeyEnv: 'TEST_PROVIDER_KEY' }]));
+  assert.match((await cli('models')).stdout, /agy-ext-work\s+Work model/);
+  assert.match((await cli('--model', 'work', '-p', 'First fixture prompt')).stdout, /TOOL_DENIED_OK/);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(call => call.authorized && call.body.model === 'cli-fixture'));
+  const result = calls[1].body.messages.find(message => message.role === 'tool');
+  assert.match(result.content, /denied|deny|permission|blocked|not allowed/i);
+  assert.doesNotMatch(result.content, /PRIVATE_FIXTURE_CONTENT/);
+  assert.match((await cli('--continue', '-p', 'Follow-up fixture prompt')).stdout, /HISTORY_OK/);
+  assert.match(JSON.stringify(calls[2].body.messages), /First fixture prompt/);
+  assert.match(JSON.stringify(calls[2].body.messages), /Follow-up fixture prompt/);
   assert.equal(fs.existsSync(path.join(home, '.gemini', 'antigravity-cli')), false);
 });

@@ -1,7 +1,7 @@
 'use strict';
 
 const { timingSafeEqual } = require('node:crypto');
-const { readBody } = require('./cloud-proxy.cjs');
+const { readBody } = require('./http-body.cjs');
 const { variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 

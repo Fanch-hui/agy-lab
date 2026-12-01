@@ -1,0 +1,115 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { normalizeBaseUrl } = require('./provider-wire.cjs');
+const { REASONING_EFFORTS } = require('./model-discovery.cjs');
+const { contextTokensOf } = require('./native-models.cjs');
+
+const CONFIG_FILE = 'connections.json';
+const FIELDS = new Set(['id', 'model', 'label', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens', 'effortOverride']);
+
+function configDirectory(env = process.env) {
+  return path.resolve(env.AGY_LAB_CLI_HOME || path.join(os.homedir(), '.agy-lab-cli'));
+}
+
+function initializeCliConfig(directory) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const file = path.join(directory, CONFIG_FILE);
+  const example = [{
+    id: 'example',
+    label: 'Example model',
+    baseUrl: 'https://example.invalid/v1',
+    model: 'replace-with-model-name',
+    apiKeyEnv: 'AGY_LAB_MODEL_API_KEY',
+  }];
+  try {
+    fs.writeFileSync(file, JSON.stringify(example, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new Error(`配置文件已存在：${file}`);
+    throw error;
+  }
+  return file;
+}
+
+function parseConnection(value, index) {
+  const invalid = message => new Error(`模型配置第 ${index + 1} 项${message}`);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid('必须是对象。');
+  for (const key of Object.keys(value)) {
+    if (!FIELDS.has(key)) throw invalid(`包含不支持的字段 ${key}。`);
+  }
+  if (typeof value.id !== 'string' || !/^[a-z0-9]{1,12}$/.test(value.id)) {
+    throw invalid('的 id 需为 1 至 12 位小写字母或数字。');
+  }
+  if (typeof value.model !== 'string' || !value.model.trim()) throw invalid('缺少 model。');
+  if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) throw invalid('缺少 baseUrl。');
+  if (value.label !== undefined && (typeof value.label !== 'string' || !value.label.trim())) {
+    throw invalid('的 label 需为非空文字。');
+  }
+  if (value.apiKeyEnv !== undefined && (typeof value.apiKeyEnv !== 'string' ||
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(value.apiKeyEnv))) {
+    throw invalid('的 apiKeyEnv 需为环境变量名。');
+  }
+  if (value.wireApi !== undefined && !['chat', 'responses'].includes(value.wireApi)) {
+    throw invalid('的 wireApi 只支持 chat 或 responses。');
+  }
+  if (value.contextTokens !== undefined && !contextTokensOf(value.contextTokens)) {
+    throw invalid('的 contextTokens 需为 8000 至 10000000 的整数。');
+  }
+  if (value.effortOverride !== undefined && (!Array.isArray(value.effortOverride) ||
+      value.effortOverride.some(effort => !REASONING_EFFORTS.includes(effort)) ||
+      new Set(value.effortOverride).size !== value.effortOverride.length)) {
+    throw invalid('的 effortOverride 包含无效或重复的推理档位。');
+  }
+  return {
+    id: value.id,
+    model: value.model.trim(),
+    baseUrl: normalizeBaseUrl(value.baseUrl.trim()),
+    ...(value.label !== undefined ? { label: value.label.trim() } : {}),
+    ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
+    ...(value.wireApi === 'responses' ? { wireApi: 'responses' } : {}),
+    ...(value.contextTokens !== undefined ? { contextTokens: contextTokensOf(value.contextTokens) } : {}),
+    ...(value.effortOverride !== undefined ? { effortOverride: [...value.effortOverride] } : {}),
+  };
+}
+
+function openCliConnections(directory, env = process.env) {
+  const file = path.join(directory, CONFIG_FILE);
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') raw = '[]';
+    else throw error;
+  }
+  let values;
+  try {
+    values = JSON.parse(raw);
+  } catch {
+    throw new Error(`模型配置文件不是有效的 JSON：${file}`);
+  }
+  if (!Array.isArray(values)) throw new Error(`模型配置文件须是 JSON 数组：${file}`);
+  const connections = values.map(parseConnection);
+  if (new Set(connections.map(row => row.id)).size !== connections.length) {
+    throw new Error('模型配置中的 id 不能重复。');
+  }
+  const publicConnection = ({ apiKeyEnv, ...row }) => ({ ...row });
+  return {
+    listConnections() {
+      return connections.map(publicConnection);
+    },
+    getConnection(id) {
+      const row = connections.find(connection => connection.id === id);
+      if (!row) throw new Error('该模型连接已移除。');
+      const apiKey = row.apiKeyEnv ? env[row.apiKeyEnv] : '';
+      if (row.apiKeyEnv && !apiKey) throw new Error(`请先设置模型密钥环境变量 ${row.apiKeyEnv}。`);
+      return { ...publicConnection(row), apiKey };
+    },
+    credentialEnvNames() {
+      return [...new Set(connections.map(row => row.apiKeyEnv).filter(Boolean))];
+    },
+  };
+}
+
+module.exports = { configDirectory, initializeCliConfig, openCliConnections };

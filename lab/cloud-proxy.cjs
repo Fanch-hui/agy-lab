@@ -8,11 +8,11 @@ const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
+const { readBody } = require('./http-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
 
-const MAX_BODY = 64 * 1024 * 1024;
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade', 'host',
@@ -34,17 +34,6 @@ function jsonBody(body, contentType) {
   } catch {
     return undefined;
   }
-}
-
-async function readBody(request) {
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > MAX_BODY) throw new Error('Request body exceeds the proxy limit');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks);
 }
 
 function collectResponse(incoming, inventory, request) {
@@ -206,7 +195,6 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
 }
 
 let shared;
-let externalRoute;
 
 function inventoryPath() {
   const { app } = require('electron');
@@ -215,7 +203,6 @@ function inventoryPath() {
 
 // Returns the endpoint the main language server should use; starts the proxy once per process.
 function nativeRoute() {
-  if (externalRoute) return externalRoute;
   const { app } = require('electron');
   const connections = require('./connections.cjs');
   const { generate } = require('./provider.cjs');
@@ -224,7 +211,7 @@ function nativeRoute() {
   const { createNativeRoute } = require('./native-route.cjs');
   const { PromptStability } = require('./prompt-stability.cjs');
   const data = app.getPath('userData');
-  externalRoute = createNativeRoute({
+  return createNativeRoute({
     listConnections: connections.listConnections,
     getConnection: connections.resolveConnection,
     generate,
@@ -232,7 +219,6 @@ function nativeRoute() {
     signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
     stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
   });
-  return externalRoute;
 }
 
 // The proxy in front of `officialEndpoint`, started once per process.
@@ -250,4 +236,4 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
-module.exports = { startCloudProxy, sharedProxy, cloudEndpoint, expectProbe, inventoryPath, nativeRoute, readBody };
+module.exports = { startCloudProxy, sharedProxy, cloudEndpoint, expectProbe, inventoryPath };

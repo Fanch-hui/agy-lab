@@ -38,19 +38,22 @@ python3 scripts/package_installer.py --no-ssh --output dist/0.7.7/Antigravity-La
 
 ## 独立终端命令 agy-lab
 
-在官方终端界面里使用桌面 Lab 已保存的第三方模型。文件操作、命令执行、工作区信任和工具审批由官方 CLI 处理。**终端目前支持单模型对话；第三方模型担任原生 Orchestrator 规划者或执行者目前仅在桌面版可用。** [官方 CLI 的自定义模型设置](https://antigravity.google/docs/settings?tab=cli#custommodelsconfig-and-gcp)只在 Gemini API Key 模式生效，Google 登录模式下的角色选择有单独的候选名单。
-
-1. 安装官方 `agy 1.5.16`、Node.js 22 或更新版本，以及**从本次源码构建的桌面 Lab**。在桌面的「账号与模型连接」中添加模型。
-2. 在本项目目录运行 `python3 scripts/install_cli.py`（Windows 可用 `py -3 scripts/install_cli.py`）。它复制本机官方 CLI，新增 `agy-lab` 命令；原版命令仍叫 `agy`。将安装器打印的命令所在目录加入 PATH。
-3. 完全退出并重新打开一次桌面 Lab，使用终端期间保持桌面运行。在项目目录执行：
+构建材料是本机官方 `agy 1.5.16`、Python 3.9+ 和 Node.js 22+。成品包含独立的官方终端副本和本机模型服务。当前可验证单模型对话、工具审批及续聊；第三方原生 Orchestrator 角色尚未完成。
 
 ```sh
-agy-lab models                      # 左栏是模型 ID，每个推理档位有自己的 ID
-agy-lab --model MODEL_ID             # 用左栏的实际 ID 替换 MODEL_ID
-agy-lab --model MODEL_ID -p "概括这个项目"
+python3 scripts/install_cli.py --output dist/agy-cli
+dist/agy-cli/agy-lab init
 ```
 
-交互模式下可用 `/model` 切换到其他 Lab 模型。首次直接运行 `agy-lab` 会使用列表中的第一个模型；有多个模型且尚未选定时，脚本调用需要显式传 `--model`。用 `--continue` 继续此 CLI 自己的对话。设置、项目和历史在 Lab 数据目录的 `cli/gemini/`。模型服务凭据由桌面管理，退出桌面会结束已连接的终端会话。此命令用于第三方模型；Google 账号的登录、退出仍请在原版入口操作。
+Windows 使用 `py -3 scripts/install_cli.py --output dist/agy-cli` 和 `dist\agy-cli\agy-lab.cmd`。输出目录可移到有 Node.js 22+ 的同平台机器。省略 `--output` 则安装到用户目录，并生成 PATH 入口。
+
+编辑 `init` 打印的 `connections.json`，把示例中的 `baseUrl` 和 `model` 换成服务商地址及模型名，`apiKeyEnv` 填保存 API Key 的环境变量名。本机免密钥服务可省略该项。每个连接有独立 ID，可选 `wireApi`（`chat` 或 `responses`）、`contextTokens` 和 `effortOverride`。配置、会话和工具状态保存在 `~/.agy-lab-cli/`，也可用 `AGY_LAB_CLI_HOME` 指定目录。
+
+```sh
+dist/agy-cli/agy-lab models
+dist/agy-cli/agy-lab --model MODEL_ID
+dist/agy-cli/agy-lab --continue --model MODEL_ID -p "继续上一次任务"
+```
 
 ## 连接第三方模型
 

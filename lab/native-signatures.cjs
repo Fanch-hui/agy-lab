@@ -3,9 +3,11 @@
 // Provider reasoning stays local; the desktop receives a placeholder and CLI an opaque reference.
 const { createHash, randomBytes } = require('node:crypto');
 const fs = require('node:fs');
+const path = require('node:path');
 
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
 const CLI_SIGNATURE_PREFIX = 'agy-lab-cli-v1:';
+const CLI_SIGNATURE_PATTERN = /^agy-lab-cli-v1:([A-Za-z0-9_-]{32})$/;
 const MAX_ENTRIES = 5000;
 
 function canonical(value) {
@@ -19,9 +21,59 @@ function update(hash, value) {
 }
 
 class SignatureStore {
-  constructor(file) {
+  constructor(file, { cliDirectory } = {}) {
     this.file = file;
+    this.cliDirectory = cliDirectory;
     this.entries = new Map(file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
+    if (cliDirectory) {
+      fs.mkdirSync(cliDirectory, { recursive: true, mode: 0o700 });
+      this.savedSincePrune = 0;
+      this.pruneCliReferences();
+    }
+  }
+
+  referencePath(reference) {
+    const match = CLI_SIGNATURE_PATTERN.exec(reference);
+    return match && this.cliDirectory ? path.join(this.cliDirectory, match[1] + '.json') : undefined;
+  }
+
+  readCliReference(reference) {
+    if (this.entries.has(reference)) return this.entries.get(reference);
+    const file = this.referencePath(reference);
+    if (!file) return;
+    try {
+      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
+      this.entries.set(reference, entry);
+      return entry;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+
+  saveCliReference(reference, entry) {
+    fs.writeFileSync(this.referencePath(reference), JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
+    this.savedSincePrune++;
+    if (this.savedSincePrune >= 256) {
+      this.pruneCliReferences();
+      this.savedSincePrune = 0;
+    }
+  }
+
+  pruneCliReferences() {
+    const files = fs.readdirSync(this.cliDirectory).filter(name => /^[A-Za-z0-9_-]{32}\.json$/.test(name));
+    if (files.length <= MAX_ENTRIES) return;
+    const dated = files.map(name => {
+      const file = path.join(this.cliDirectory, name);
+      const stat = fs.statSync(file, { throwIfNoEntry: false });
+      return stat && { file, modified: stat.mtimeMs };
+    }).filter(Boolean).sort((left, right) => right.modified - left.modified);
+    for (const { file } of dated.slice(MAX_ENTRIES)) {
+      try {
+        fs.unlinkSync(file);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
   }
 
   track({ connectionId, sessionId, cliReferences = false }, contents) {
@@ -41,7 +93,7 @@ class SignatureStore {
         if (part.functionCall) {
           const call = part.functionCall;
           if (cliReferences && part.thoughtSignature?.startsWith(CLI_SIGNATURE_PREFIX)) {
-            const entry = this.entries.get(part.thoughtSignature);
+            const entry = this.readCliReference(part.thoughtSignature);
             if (entry?.history === keyForCall(call) && entry.id === call.id) {
               part.thoughtSignature = entry.signature;
             } else {
@@ -73,7 +125,9 @@ class SignatureStore {
           const call = part.functionCall;
           if (cliReferences && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
             const reference = CLI_SIGNATURE_PREFIX + randomBytes(24).toString('base64url');
-            this.entries.set(reference, { history: keyForCall(call), id: call.id, signature: part.thoughtSignature });
+            const entry = { history: keyForCall(call), id: call.id, signature: part.thoughtSignature };
+            this.entries.set(reference, entry);
+            if (this.cliDirectory) this.saveCliReference(reference, entry);
             part.thoughtSignature = reference;
             changed = true;
           } else if (sessionId && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {

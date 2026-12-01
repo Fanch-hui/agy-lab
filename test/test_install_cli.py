@@ -74,6 +74,36 @@ class CliInstallTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "不能将 Lab 副本作为安装源"):
             install_cli.install(self.cli_dir / "bin" / "agy", self.cli_dir, self.bin_dir, self.node, self.launcher)
 
+    def test_portable_output_runs_after_moving_and_contains_cli_dependencies(self):
+        (self.root / "fixture.cjs").write_text("module.exports = 'portable';\n", encoding="utf-8")
+        self.launcher.write_text(
+            "console.log(JSON.stringify({value:require('./fixture.cjs'),args:process.argv.slice(2)}));\n",
+            encoding="utf-8",
+        )
+        entry = install_cli.install(self.source, self.cli_dir, self.bin_dir, self.node, self.launcher, portable=True)
+        self.assertFalse(self.bin_dir.exists())
+        moved = self.root / "moved product"
+        shutil.move(self.cli_dir, moved)
+        result = subprocess.check_output([moved / entry.name, "--model", "test"], cwd=self.root, text=True)
+        self.assertEqual(json.loads(result), {"value": "portable", "args": ["--model", "test"]})
+        self.assertTrue((moved / "fixture.cjs").is_file())
+        self.assertFalse((moved / "cli-service.cjs").exists())
+
+    def test_portable_output_rejects_a_nonempty_directory(self):
+        self.cli_dir.mkdir(parents=True)
+        existing = self.cli_dir / "user-file"
+        existing.write_text("keep", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "构建目录必须为空"):
+            install_cli.install(self.source, self.cli_dir, self.bin_dir, self.node, self.launcher, portable=True)
+        self.assertEqual(existing.read_text(), "keep")
+        self.assertFalse(self.bin_dir.exists())
+
+    def test_desktop_module_is_not_packaged(self):
+        self.launcher.write_text("require('electron');\n", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "不支持的模块依赖：electron"):
+            self.install()
+        self.assertFalse(self.cli_dir.exists())
+
 
 class WindowsEntryTest(unittest.TestCase):
     def test_windows_entry_quotes_paths_and_keeps_batch_arguments(self):
@@ -82,6 +112,9 @@ class WindowsEntryTest(unittest.TestCase):
         )
         self.assertIn('"C:/Program Files/node.exe" "C:/Users/AGY Lab/cli-launcher.cjs" %*', output)
         self.assertTrue(output.startswith("@rem Antigravity Lab CLI\r\n"))
+
+    def test_portable_windows_entry_resolves_launcher_relative_to_itself(self):
+        self.assertIn('node "%~dp0cli-launcher.cjs" %*', install_cli.portable_entry_text(True))
 
 
 if __name__ == "__main__":

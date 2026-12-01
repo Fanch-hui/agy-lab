@@ -40,7 +40,7 @@ function variantsFor(connection) {
   const group = groupId(connection);
   // The picker groups models into families by display name; the host keeps the same model
   // from two providers apart.
-  const label = `${connection.model} · ${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}`;
+  const label = connection.label ?? `${connection.model} · ${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}`;
   const efforts = reasoningVariants(connection).slice(1).map(option => option.effort);
   const contextTokens = connection.contextTokens || DEFAULT_CONTEXT_TOKENS;
   const base = { connectionId: connection.id, contextTokens, outputTokens: outputTokensFor(connection, contextTokens) };

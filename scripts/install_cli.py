@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -19,13 +20,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = PROJECT_ROOT / "lab" / "cli-launcher.cjs"
 
 
-def user_data_dir():
+def default_install_dir():
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "AGY Lab"
+        return Path.home() / "Library" / "Application Support" / "AGY Lab CLI"
     if sys.platform == "win32":
-        return Path(os.environ["APPDATA"]) / "AGY Lab"
-    config = os.environ.get("XDG_CONFIG_HOME")
-    return (Path(config) if config else Path.home() / ".config") / "AGY Lab"
+        return Path(os.environ["LOCALAPPDATA"]) / "AGY Lab CLI"
+    data = os.environ.get("XDG_DATA_HOME")
+    return (Path(data) if data else Path.home() / ".local" / "share") / "agy-lab"
 
 
 def default_bin_dir():
@@ -76,6 +77,43 @@ def entry_text(node, launcher, windows):
     return f"#!/bin/sh\n# {PRODUCT}\nexec {shlex.quote(str(node))} {shlex.quote(str(launcher))} \"$@\"\n"
 
 
+def portable_entry_text(windows):
+    if windows:
+        return f"@rem {PRODUCT}\r\n@echo off\r\nnode \"%~dp0cli-launcher.cjs\" %*\r\nexit /b %errorlevel%\r\n"
+    return f'#!/bin/sh\n# {PRODUCT}\nexec node "$(dirname "$0")/cli-launcher.cjs" "$@"\n'
+
+
+REQUIRE = re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+BUILTINS = {"buffer", "child_process", "crypto", "events", "fs", "http", "https", "os",
+            "path", "process", "readline", "stream", "string_decoder", "url", "util", "zlib"}
+
+
+def cli_modules(launcher):
+    """Collect local dependencies needed by the CLI, excluding desktop-only modules."""
+    root = launcher.parent.resolve()
+    pending = [launcher.resolve()]
+    files = {}
+    while pending:
+        current = pending.pop()
+        if not current.is_relative_to(root):
+            raise RuntimeError("CLI 模块必须位于同一源码目录。")
+        relative = Path("cli-launcher.cjs") if current == launcher.resolve() else current.relative_to(root)
+        if relative in files:
+            continue
+        if not current.is_file():
+            raise RuntimeError(f"缺少 CLI 模块：{relative}")
+        files[relative] = current
+        for dependency in REQUIRE.findall(current.read_text(encoding="utf-8")):
+            if dependency.startswith("./") or dependency.startswith("../"):
+                candidate = (current.parent / dependency).resolve()
+                if not candidate.suffix:
+                    candidate = candidate.with_suffix(".cjs")
+                pending.append(candidate)
+            elif not dependency.startswith("node:") and dependency not in BUILTINS:
+                raise RuntimeError(f"CLI 包含不支持的模块依赖：{dependency}")
+    return files
+
+
 def is_owned_entry(file, windows):
     with file.open("r", encoding="utf-8") as stream:
         first = stream.readline().rstrip("\r\n")
@@ -92,27 +130,30 @@ def check_existing(cli_dir, entry, source, windows):
         with marker.open(encoding="utf-8") as stream:
             if json.load(stream).get("product") != PRODUCT:
                 raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
-    elif any((cli_dir / relative).exists() for relative in ("bin/agy", "bin/agy.exe", "cli-launcher.cjs")):
+    elif cli_dir.exists() and any(cli_dir.iterdir()):
         raise RuntimeError(f"无法覆盖未知目录：{cli_dir}")
-    if os.path.lexists(entry) and (entry.is_symlink() or not entry.is_file() or not is_owned_entry(entry, windows)):
+    if entry and os.path.lexists(entry) and (entry.is_symlink() or not entry.is_file() or not is_owned_entry(entry, windows)):
         raise RuntimeError(f"命令已存在，已保留：{entry}")
 
 
-def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER):
+def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False):
     windows = sys.platform == "win32"
     executable = cli_dir / "bin" / ("agy.exe" if windows else "agy")
     launcher = cli_dir / "cli-launcher.cjs"
     marker = cli_dir / "install.json"
-    entry = bin_dir / ("agy-lab.cmd" if windows else "agy-lab")
+    command = "agy-lab.cmd" if windows else "agy-lab"
+    entry = None if portable else bin_dir / command
+    if portable and cli_dir.exists() and any(cli_dir.iterdir()):
+        raise RuntimeError(f"构建目录必须为空：{cli_dir}")
     check_existing(cli_dir, entry, source, windows)
     check_node(node)
     check_cli(source)
-    if not launcher_source.is_file():
-        raise RuntimeError(f"缺少 Lab CLI 启动器：{launcher_source}")
+    modules = cli_modules(launcher_source)
 
     cli_dir.mkdir(parents=True, exist_ok=True)
     executable.parent.mkdir(parents=True, exist_ok=True)
-    bin_dir.mkdir(parents=True, exist_ok=True)
+    if entry:
+        bin_dir.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".agy-cli-install-", dir=cli_dir))
     pending_entry = None
     installed = []
@@ -121,21 +162,35 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER):
         staged_executable = staging / "agy"
         shutil.copy2(source, staged_executable)
         staged_executable.chmod(staged_executable.stat().st_mode | stat.S_IXUSR)
-        staged_launcher = staging / "launcher"
-        shutil.copy2(launcher_source, staged_launcher)
+        staged_modules = staging / "modules"
+        staged_modules.mkdir()
+        module_targets = []
+        for relative, module in modules.items():
+            staged_module = staged_modules / relative
+            staged_module.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(module, staged_module)
+            module_targets.append((staged_module, cli_dir / relative))
+        staged_command = staging / "command"
+        with staged_command.open("w", encoding="utf-8", newline="") as stream:
+            stream.write(portable_entry_text(windows))
+        staged_command.chmod(0o755)
         staged_marker = staging / "marker"
         staged_marker.write_text(json.dumps({"product": PRODUCT, "version": SUPPORTED_CLI_VERSION}) + "\n", encoding="utf-8")
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", delete=False,
-                                         prefix=".agy-lab-", dir=bin_dir) as stream:
-            pending_entry = Path(stream.name)
-            stream.write(entry_text(node, launcher, windows))
-        pending_entry.chmod(0o755)
-        for index, (staged, target) in enumerate(((staged_executable, executable), (staged_launcher, launcher),
-                                                  (staged_marker, marker), (pending_entry, entry))):
+        targets = [(staged_executable, executable), *module_targets,
+                   (staged_command, cli_dir / command), (staged_marker, marker)]
+        if entry:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="", delete=False,
+                                             prefix=".agy-lab-", dir=bin_dir) as stream:
+                pending_entry = Path(stream.name)
+                stream.write(entry_text(node, launcher, windows))
+            pending_entry.chmod(0o755)
+            targets.append((pending_entry, entry))
+        for index, (staged, target) in enumerate(targets):
             backup = staging / f"previous-{index}"
             existed = target.exists()
             if existed:
                 shutil.copy2(target, backup)
+            target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(staged, target)
             installed.append((target, backup if existed else None))
         pending_entry = None
@@ -158,22 +213,31 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER):
             pending_entry.unlink(missing_ok=True)
         if not keep_staging:
             shutil.rmtree(staging)
-    return entry
+    return entry or (cli_dir / command)
 
 
 def main():
     parser = argparse.ArgumentParser(description="安装独立的 agy-lab 终端命令")
     parser.add_argument("--source", type=Path, help="官方 agy 可执行文件；默认从 PATH 查找")
     parser.add_argument("--bin-dir", type=Path, help="agy-lab 命令存放目录")
+    parser.add_argument("--output", type=Path, help="构建到空目录；该目录可复制到有 Node.js 22 的同平台机器")
     args = parser.parse_args()
     try:
         source = find_executable(args.source, "agy")
         node = find_executable(None, "node")
-        entry = install(source, user_data_dir() / "cli", (args.bin_dir or default_bin_dir()).expanduser().resolve(), node)
+        if args.output and args.bin_dir:
+            raise RuntimeError("--output 与 --bin-dir 不能同时指定。")
+        directory = (args.output or default_install_dir()).expanduser().resolve()
+        entry = install(source, directory, (args.bin_dir or default_bin_dir()).expanduser().resolve(),
+                        node, portable=bool(args.output))
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"安装失败：{error}\n")
-    print(f"已安装：{entry}")
-    print("请确保该目录在 PATH 中，然后运行 agy-lab。")
+    if args.output:
+        print(f"已构建：{entry}")
+        print("可复制目录到同平台的其他机器；运行时需要 Node.js 22 或更新版本。")
+    else:
+        print(f"已安装：{entry}")
+        print("请确保该目录在 PATH 中，然后运行 agy-lab。")
 
 
 if __name__ == "__main__":
