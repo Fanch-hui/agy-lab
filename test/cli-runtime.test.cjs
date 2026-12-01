@@ -316,6 +316,95 @@ for (const mode of ['google', 'local']) {
   test(`${mode} CLI processes merge tools and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
 }
 
+test('local CLI inventory tracks completed, failed and interrupted requests without saving payloads', async t => {
+  const state = stateDirectory(t);
+  const directory = path.join(state, 'request-inventories');
+  const privateText = 'private-prompt-marker';
+  const privateError = 'private-upstream-error-marker';
+  const privateQuery = 'private-query-value-marker';
+  const privateKey = 'private-provider-key-marker';
+  let calls = 0;
+  let failStream;
+  const firstChunk = { choices: [{ index: 0, delta: { content: 'hello' } }] };
+  const provider = await serve(async (req, res) => {
+    for await (const _ of req) { /* Wait until the provider receives the full request. */ }
+    calls++;
+    if (calls === 2) {
+      res.writeHead(429, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: privateError } }));
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (calls === 1) {
+      res.end(events([
+        { choices: [{ index: 0, delta: { content: 'hello' }, finish_reason: 'stop' }] },
+        { usage: { prompt_tokens: 20, prompt_tokens_details: { cached_tokens: 10 } } },
+      ]));
+      return;
+    }
+    res.write(`data: ${JSON.stringify(firstChunk)}\n\n`);
+    failStream = () => res.end(events([{ error: { message: privateError } }]));
+  });
+  t.after(() => provider.close());
+  const row = { id: 'work', model: 'fixture', baseUrl: provider.url + '/v1', apiKey: privateKey };
+  const start = () => startCliRuntime({ listConnections: () => [row], getConnection: async () => row }, state);
+  const idle = await start();
+  await idle.close();
+  assert.equal(fs.existsSync(directory), false);
+
+  const runtime = await start();
+  let closed = false;
+  t.after(() => { if (!closed) return runtime.close(); });
+  const origin = `http://127.0.0.1:${runtime.port}`;
+  const model = 'agy-ext-work';
+  const headers = { 'x-goog-api-key': runtime.key };
+  const endpoint = origin + `/v1beta/models/127.0.0.1:${runtime.port}/models/${model}:streamGenerateContent?alt=${privateQuery}`;
+  const send = () => fetch(endpoint, {
+    method: 'POST', headers, body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: privateText }] }] }),
+  });
+  assert.equal((await fetch(origin + '/models')).status, 401);
+  assert.equal((await fetch(origin + '/untracked', { headers })).status, 404);
+  assert.equal(fs.existsSync(directory), false);
+  assert.equal((await fetch(origin + '/models', { headers })).status, 200);
+  const success = await send();
+  assert.equal(success.status, 200);
+  await success.text();
+  const failed = await send();
+  assert.equal(failed.status, 400);
+  await failed.text();
+
+  const stream = await send();
+  assert.equal(stream.status, 200);
+  const reader = stream.body.getReader();
+  assert.match(Buffer.from((await reader.read()).value).toString(), /hello/);
+  failStream();
+  await assert.rejects(reader.read());
+
+  const interrupted = await send();
+  assert.equal(interrupted.status, 200);
+  await runtime.close();
+  closed = true;
+  const [runFolder] = fs.readdirSync(directory);
+  const runPath = path.join(directory, runFolder);
+  const inventoryText = fs.readFileSync(path.join(runPath, 'cloud-request-inventory.json'), 'utf8');
+  const detailsText = fs.readFileSync(path.join(runPath, 'external-calls.jsonl'), 'utf8');
+  const { requests } = JSON.parse(inventoryText);
+  const [generation, catalogue] = requests;
+  assert.equal(generation.path, `/agy-lab-external/v1beta/models/${model}:streamGenerateContent`);
+  assert.deepEqual(generation.models, { [model]: 4 });
+  assert.deepEqual(generation.statuses, { 200: 1, 400: 1, 'stream-error': 1, aborted: 1 });
+  assert.deepEqual(generation.cache, { promptTokens: 20, cachedTokens: 10, hitRate: 0.5 });
+  assert.deepEqual(generation.recentOutlines.at(-1), ['user: text']);
+  assert.equal(catalogue.path, '/models');
+  assert.deepEqual(catalogue.statuses, { 200: 1 });
+  const details = detailsText.trim().split('\n').map(line => JSON.parse(line)).filter(line => line.model);
+  assert.equal(details.length, 4);
+  assert.equal(details.filter(call => call.failed).length, 2);
+  for (const privateValue of [privateText, privateError, privateQuery, privateKey, runtime.key, `127.0.0.1:${runtime.port}`]) {
+    assert.equal((inventoryText + detailsText).includes(privateValue), false);
+  }
+});
+
 test('Google CLI keeps parallel request histories separate and prunes only finished runs', async t => {
   const state = stateDirectory(t);
   const directory = path.join(state, 'request-inventories');

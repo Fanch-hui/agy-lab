@@ -150,6 +150,9 @@ class Inventory {
   constructor(file) {
     // CLI runs supply a factory so a terminal with no requests creates no history.
     this.file = file;
+    this.externalCallsBytes = typeof file === 'function' ? 0 : undefined;
+    this.externalCallsIncomplete = false;
+    this.hasRecordedRequest = false;
     this.entries = new Map();
     this.timer = undefined;
     // Every external call of this run, one JSON line each, so long tasks are not cut to the
@@ -164,17 +167,22 @@ class Inventory {
   }
 
   appendCalls(write) {
-    if (!this.file) return;
+    if (!this.file || this.externalCallsIncomplete) return false;
     try {
       const calls = path.join(path.dirname(this.resolveFile()), 'external-calls.jsonl');
       write(calls);
+      return true;
     } catch (error) {
       // Diagnostic only; a failed write must not interrupt model traffic.
+      // Leave a possible partial write outside the CLI snapshot's last complete offset.
+      if (this.externalCallsBytes !== undefined) this.externalCallsIncomplete = true;
       console.error('无法保存外部调用记录：', error.message);
+      return false;
     }
   }
 
   logCall(url, model, call, shape) {
+    if (!this.file || this.externalCallsIncomplete) return;
     const lines = [];
     for (const [kind, hash, description] of [
       ['system', shape.system, shape.systemSections], ['tools', shape.tools, shape.toolList],
@@ -184,9 +192,9 @@ class Inventory {
       lines.push({ variant: kind, hash, description });
     }
     lines.push({ at: new Date().toISOString(), path: url, model, ...call });
-    this.appendCalls(calls => fs.appendFileSync(
-      calls, lines.map(line => JSON.stringify(line) + '\n').join(''), { mode: 0o600 },
-    ));
+    const text = lines.map(line => JSON.stringify(line) + '\n').join('');
+    const written = this.appendCalls(calls => fs.appendFileSync(calls, text, { mode: 0o600 }));
+    if (written && this.externalCallsBytes !== undefined) this.externalCallsBytes += Buffer.byteLength(text);
   }
 
   entry(method, url) {
@@ -206,6 +214,12 @@ class Inventory {
     }
     if (model) entry.models[model] = (entry.models[model] || 0) + 1;
     entry.statuses[status] = (entry.statuses[status] || 0) + 1;
+    // The first completed request makes this run immediately discoverable from another terminal.
+    if (this.externalCallsBytes !== undefined && !this.hasRecordedRequest) {
+      this.hasRecordedRequest = true;
+      this.flush();
+      return;
+    }
     this.scheduleWrite();
   }
 
@@ -318,7 +332,10 @@ class Inventory {
 
   write() {
     if (!this.file || (typeof this.file === 'function' && !this.entries.size)) return;
-    const content = JSON.stringify({ updatedAt: new Date().toISOString(), requests: this.snapshot() }, null, 2);
+    const content = JSON.stringify({
+      updatedAt: new Date().toISOString(), requests: this.snapshot(), externalCallsBytes: this.externalCallsBytes,
+      ...(this.externalCallsIncomplete && { externalCallsIncomplete: true }),
+    }, null, 2);
     try {
       const file = this.resolveFile();
       const temporary = `${file}.${process.pid}.tmp`;

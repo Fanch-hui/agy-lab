@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 const { configDirectory, initializeCliConfig, openCliConnections } = require('./cli-config.cjs');
 const { createCliChatgpt, runChatgptCommand } = require('./cli-chatgpt.cjs');
 const { runCliErrors } = require('./cli-errors.cjs');
+const { runCliRequests } = require('./cli-requests.cjs');
 const { createModelCatalog, runDiscoverCommand, runFastCommand } = require('./cli-models.cjs');
 const { startCliCloudProxy, startCliRuntime } = require('./cli-runtime.cjs');
 const { MODEL_PREFIX, variantsFor } = require('./native-models.cjs');
@@ -18,6 +19,7 @@ agy-lab chatgpt [list|login|use|logout]  管理 ChatGPT 订阅账号
 agy-lab fast <模型 ID> [on|off|test]  查看或切换是否提供 Fast 版；test 消耗订阅额度测试一次
 agy-lab mode [google|local]     查看或切换登录方式
 agy-lab errors [会话ID|--all|--list] [--output 文件]  导出会话错误，默认最近出错的会话
+agy-lab requests [运行ID|--all|--list] [--output 文件]  导出 local / google 请求清单，默认最近更新的一次
 agy-lab --remote-control        在 Google 模式下用浏览器接管当前交互会话
 `;
 // The CLI's own default (main.main); enterprise accounts would need cloudcode-pa instead.
@@ -186,6 +188,10 @@ async function main(args, directory = __dirname) {
   const profile = ['--gemini_dir', root, '--app_data_dir', 'agy-lab-cli'];
   const env = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' };
   const { googleLogin = false, version } = readInstall(directory);
+  if (args[0] === 'requests') {
+    await runCliRequests(args.slice(1), data);
+    return 0;
+  }
   if (args[0] === 'errors') {
     runCliErrors(args.slice(1), data, version);
     return 0;

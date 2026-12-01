@@ -19,13 +19,19 @@ function matchesToken(value, token) {
   return incoming.length === token.length && timingSafeEqual(incoming, token);
 }
 
+function requestStatus(response, streamFailed) {
+  if (streamFailed) return 'stream-error';
+  if (response.destroyed && !response.writableFinished) return 'aborted';
+  return response.statusCode;
+}
+
 // This endpoint only accepts Lab's local capability key; provider credentials are resolved
 // by the existing native route and do not come from the caller's request headers.
-function createCliHandler({ route, listConnections, token, appDataDir }) {
+function createCliHandler({ route, listConnections, token, appDataDir, inventory }) {
   const accessKey = Buffer.from(token);
   if (!accessKey.length) throw new Error('CLI access key is required');
 
-  async function handle(request, response) {
+  async function handle(request, response, observed) {
     if (!LOOPBACK.has(request.socket.remoteAddress) || request.headers.authorization ||
         request.headers['proxy-authorization'] || !matchesToken(request.headers['x-goog-api-key'], accessKey)) {
       return reply(response, 401, 'CLI access denied');
@@ -33,6 +39,7 @@ function createCliHandler({ route, listConnections, token, appDataDir }) {
 
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname;
     if (request.method === 'GET' && pathname === '/models') {
+      observed.url = '/models';
       const models = listConnections().flatMap(variantsFor)
         .map(({ id, label, contextTokens }) => ({ id, label, contextTokens }));
       response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
@@ -44,6 +51,10 @@ function createCliHandler({ route, listConnections, token, appDataDir }) {
     if (!match || !resolveVariant(match[1], listConnections())) {
       return reply(response, 404, 'Unknown CLI model or request');
     }
+    const [, model] = match;
+    // The native CLI may embed a loopback address in the model name. Only record the Lab model ID.
+    observed.url = `/agy-lab-external/v1beta/models/${model}:streamGenerateContent`;
+    observed.model = model;
     let body;
     try {
       body = await readBody(request);
@@ -80,14 +91,26 @@ function createCliHandler({ route, listConnections, token, appDataDir }) {
     // Gemini REST has no session field; use the CLI's own session metadata for cache routing.
     const cacheSessionId = cliConversationId(generation.systemInstruction, appDataDir);
     delete generation.sessionId;
-    await route.handle({ model: match[1], request: generation }, response, { geminiRest: true, cacheSessionId });
+    inventory?.outline(observed.url, generation.contents);
+    return route.handle({ model, request: generation }, response, { geminiRest: true, cacheSessionId });
   }
 
-  return function cliHandler(request, response) {
-    return handle(request, response).catch(error => {
-      if (response.headersSent) response.destroy(error);
+  return async function cliHandler(request, response) {
+    const observed = { method: request.method };
+    let result;
+    let streamFailed = false;
+    try {
+      result = await handle(request, response, observed);
+      streamFailed = result?.failed && response.statusCode === 200;
+    } catch (error) {
+      streamFailed = response.headersSent;
+      if (streamFailed) response.destroy(error);
       else reply(response, 500, 'Unable to process CLI request');
-    });
+    }
+    if (!inventory || !observed.url) return;
+    const { url, model } = observed;
+    if (result) inventory.externalCall(url, { ...result, model });
+    inventory.record({ ...observed, status: requestStatus(response, streamFailed) });
   };
 }
 

@@ -74,7 +74,9 @@ ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行
 
 Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。2026-12-01 已用真实账号验证 Google 模型与第三方模型在同一会话内对话；Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
 
-`google` 模式按次保存请求清单，位置为 CLI 数据目录下 `request-inventories/`，子目录按时间和进程号命名。各目录内的 `cloud-request-inventory.json` 记录请求统计；有第三方调用时另存 `external-calls.jsonl`。正在运行的记录均保留，已结束且有请求记录的保留最近 10 次。
+**导出 CLI 云端请求清单：** 在另一个终端运行 `agy-lab requests`，会把最近更新的一次运行导出为当前目录下的 JSON，并打印文件路径。`local` 和 `google` 用同一条命令。用 `agy-lab requests --list` 查看运行 ID 和模式，`agy-lab requests 运行ID` 导出其中一次，或用 `agy-lab requests --all --output 请求清单.json` 将全部保留记录写入指定的新文件。
+
+每次运行单独列出请求路径、模型、CLI 收到的状态、缓存统计和已记录的逐次外部调用。`local` 记录经本机模型服务的请求，`google` 记录经分流代理的请求。清单包含模型名和工具名，不打包对话、配置或凭据文件。`request-inventories/` 保留所有正在运行的清单，以及最近 10 次已结束且有请求记录的清单。旧版 Google 清单也可导出；`local` 从更新后新启动的 CLI 开始记录。
 
 **导出 CLI 会话错误：** 在终端运行 `agy-lab errors`，会把最近出错的会话（含子会话）导出为当前目录下的脱敏文本，并打印文件路径。`agy-lab errors --list` 列出有错误的会话；`agy-lab errors 会话ID` 导出指定会话，`agy-lab errors --all --output 错误报告.txt` 导出全部会话到指定的新文件。两个模式都直接读取 CLI 已保存的会话，范围为最近 7 天、最多 500 条错误。导出使用 Node.js 内置的 [SQLite 模块](https://nodejs.org/download/release/v22.23.0/docs/api/sqlite.html)（22.x 系列需 22.13 或更新版）。
 
