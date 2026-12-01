@@ -72,12 +72,28 @@ def check_cli(source):
 
 def entry_text(node, launcher, windows):
     if windows:
-        def quote(value):
+        def batch_path(value):
             text = str(value)
             if any(char in text for char in '"\r\n'):
                 raise RuntimeError("安装路径含有无法用于命令脚本的字符。")
-            return '"' + text.replace("%", "%%") + '"'
-        return f"@rem {PRODUCT}\r\n@echo off\r\n{quote(node)} {quote(launcher)} %*\r\nexit /b %errorlevel%\r\n"
+            return text.replace("%", "%%")
+
+        node_path, launcher_path = batch_path(node), batch_path(launcher)
+        lines = [f"@rem {PRODUCT}", "@echo off"]
+        if not (node_path.isascii() and launcher_path.isascii()):
+            # Batch reads UTF-8 paths in the console's code page. Restore the user's
+            # code page before Node starts so the interactive session keeps its encoding.
+            lines += [
+                "setlocal DisableDelayedExpansion",
+                'set "AGY_LAB_SAVED_CP="',
+                "for /f \"tokens=2 delims=:.\" %%C in ('chcp') do set \"AGY_LAB_SAVED_CP=%%C\"",
+                "chcp 65001 >nul",
+                f'set "AGY_LAB_NODE_PATH={node_path}"',
+                f'set "AGY_LAB_LAUNCHER_PATH={launcher_path}"',
+                "if defined AGY_LAB_SAVED_CP chcp %AGY_LAB_SAVED_CP% >nul",
+            ]
+            node_path, launcher_path = "%AGY_LAB_NODE_PATH%", "%AGY_LAB_LAUNCHER_PATH%"
+        return "\r\n".join([*lines, f'"{node_path}" "{launcher_path}" %*', "exit /b %errorlevel%", ""])
     return f"#!/bin/sh\n# {PRODUCT}\nexec {shlex.quote(str(node))} {shlex.quote(str(launcher))} \"$@\"\n"
 
 

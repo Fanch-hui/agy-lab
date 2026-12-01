@@ -24,7 +24,7 @@ function sameLink(target, source) {
 
 function freeName(base) {
   let name = base;
-  for (let i = 2; fs.existsSync(name); i++) name = `${base}-${i}`;
+  for (let i = 2; fs.lstatSync(name, { throwIfNoEntry: false }); i++) name = `${base}-${i}`;
   return name;
 }
 
@@ -48,35 +48,29 @@ function moveInto(from, to) {
   fs.rmSync(from, { recursive: true });
 }
 
-// Returns a note on what was created in the original app's directory, or null when nothing was.
-function seedOriginal(target, source, dir) {
-  const current = fs.lstatSync(target, { throwIfNoEntry: false });
-  if (current && !current.isSymbolicLink()) {
-    moveInto(target, source);
-    return `moved the Lab copy to ${source}`;
-  }
-  if (!dir) return null;
-  fs.mkdirSync(source, { recursive: true });
-  return `created ${source}`;
-}
-
 function linkOne(labDir, originalDir, { rel, dir }, platform) {
   const source = path.join(originalDir, rel);
   const target = path.join(labDir, rel);
   const notes = [];
+  let seedFromLab = false;
   if (!fs.existsSync(source)) {
-    const seeded = seedOriginal(target, source, dir);
-    if (!seeded) return notes;
-    notes.push(seeded);
+    const current = fs.lstatSync(target, { throwIfNoEntry: false });
+    seedFromLab = Boolean(current && !current.isSymbolicLink());
+    if (!seedFromLab) {
+      if (!dir) return notes;
+      fs.mkdirSync(source, { recursive: true });
+      notes.push(`created ${source}`);
+    }
   }
-  const linked = replaceWithLink(target, source, dir, platform);
+  const linked = replaceWithLink(target, source, dir, platform, seedFromLab);
+  if (seedFromLab) notes.push(`moved the Lab copy to ${source}`);
   if (linked) notes.push(linked.kept ? `linked; previous Lab copy kept at ${linked.kept}` : 'linked');
   return notes;
 }
 
-// Points `target` at `source`, keeping a Lab copy at `target` as `*.lab-local`. Returns null
-// when it already points there, otherwise where the previous copy was kept (or null).
-function replaceWithLink(target, source, dir, platform) {
+// When the original is missing the existing Lab copy becomes the shared source;
+// otherwise the local copy stays beside the new link as *.lab-local.
+function replaceWithLink(target, source, dir, platform, seedFromLab = false) {
   const current = fs.lstatSync(target, { throwIfNoEntry: false });
   if (current?.isSymbolicLink() && sameLink(target, source)) return null;
 
@@ -85,15 +79,22 @@ function replaceWithLink(target, source, dir, platform) {
   const pending = freeName(`${target}.agy-lab-link`);
   const type = dir ? (platform === 'win32' ? 'junction' : 'dir') : 'file';
   fs.symlinkSync(source, pending, type);
-  let kept = null;
-  if (current?.isSymbolicLink()) {
-    fs.unlinkSync(target);
-  } else if (current) {
-    kept = freeName(`${target}.lab-local`);
-    fs.renameSync(target, kept);
+  let relocated = null;
+  try {
+    if (current) {
+      const destination = seedFromLab ? source : freeName(`${target}.lab-local`);
+      moveInto(target, destination);
+      relocated = destination;
+    }
+    fs.renameSync(pending, target);
+  } catch (error) {
+    if (relocated) moveInto(relocated, target);
+    throw error;
+  } finally {
+    if (fs.lstatSync(pending, { throwIfNoEntry: false })) fs.unlinkSync(pending);
   }
-  fs.renameSync(pending, target);
-  return { kept };
+  if (current?.isSymbolicLink()) fs.unlinkSync(relocated);
+  return { kept: seedFromLab || current?.isSymbolicLink() ? null : relocated };
 }
 
 function linkSharedConfig(labDir, originalDir, { platform = process.platform, log = console } = {}) {

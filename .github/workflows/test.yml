@@ -18,3 +18,14 @@ jobs:
           node-version: '22'
       - run: npm test
       - run: python3 -m py_compile scripts/*.py
+      - run: python3 -m unittest discover -s test -p 'test_*.py'
+
+  windows-cli-entry:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest test_install_cli.WindowsEntryTest
+        working-directory: test

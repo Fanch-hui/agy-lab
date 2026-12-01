@@ -142,10 +142,43 @@ class PortableGoogleLoginTest(unittest.TestCase):
 class WindowsEntryTest(unittest.TestCase):
     def test_windows_entry_quotes_paths_and_keeps_batch_arguments(self):
         output = install_cli.entry_text(
-            Path("C:/Program Files/node.exe"), Path("C:/Users/AGY Lab/cli-launcher.cjs"), True,
+            "C:/Program Files/node.exe", "C:/Users/AGY Lab/cli-launcher.cjs", True,
         )
         self.assertIn('"C:/Program Files/node.exe" "C:/Users/AGY Lab/cli-launcher.cjs" %*', output)
         self.assertTrue(output.startswith("@rem Antigravity Lab CLI\r\n"))
+
+    def test_windows_entry_decodes_unicode_paths_before_restoring_console_code_page(self):
+        output = install_cli.entry_text("C:/工具/node.exe", "C:/应用/cli-launcher.cjs", True)
+        switch = output.index("chcp 65001")
+        node = output.index('"AGY_LAB_NODE_PATH=C:/工具/node.exe"')
+        launcher = output.index('"AGY_LAB_LAUNCHER_PATH=C:/应用/cli-launcher.cjs"')
+        restore = output.index("chcp %AGY_LAB_SAVED_CP%")
+        invoke = output.index('"%AGY_LAB_NODE_PATH%" "%AGY_LAB_LAUNCHER_PATH%" %*')
+        self.assertEqual([switch, node, launcher, restore, invoke], sorted([switch, node, launcher, restore, invoke]))
+
+    @unittest.skipUnless(os.name == "nt", "requires a Windows console")
+    def test_windows_entry_runs_with_unicode_paths_on_a_non_utf8_console(self):
+        with tempfile.TemporaryDirectory(prefix="agy-cli-cmd-") as directory:
+            root = Path(directory)
+            node = root / "自选 Node" / "node.exe"
+            launcher = root / "应用 Lab" / "cli-launcher.cjs"
+            for parent in (node.parent, launcher.parent):
+                parent.mkdir()
+            shutil.copyfile(shutil.which("node"), node)
+            launcher.write_text("console.log(JSON.stringify(process.argv.slice(2)));\n", encoding="utf-8")
+            (root / "agy-lab.cmd").write_bytes(install_cli.entry_text(node, launcher, True).encode("utf-8"))
+            (root / "check.cmd").write_bytes(
+                b'@echo off\r\nchcp 437 >nul || exit /b 99\r\n'
+                b'call agy-lab.cmd --model "Model with spaces" -p "hello"\r\n'
+                b'if errorlevel 1 exit /b %errorlevel%\r\nchcp\r\n'
+            )
+            result = subprocess.run(
+                ["cmd.exe", "/d", "/c", "check.cmd"], cwd=root, capture_output=True, check=True,
+                creationflags=subprocess.CREATE_NEW_CONSOLE, timeout=20,
+            )
+            forwarded, code_page = result.stdout.decode("ascii", errors="replace").splitlines()
+            self.assertEqual(json.loads(forwarded), ["--model", "Model with spaces", "-p", "hello"])
+            self.assertRegex(code_page, r"\b437\b")
 
     def test_portable_windows_entry_resolves_launcher_relative_to_itself(self):
         self.assertIn('node "%~dp0cli-launcher.cjs" %*', install_cli.portable_entry_text(True))
