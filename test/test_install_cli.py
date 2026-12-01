@@ -1,0 +1,88 @@
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "install_cli.py"
+SPEC = importlib.util.spec_from_file_location("install_cli", SCRIPT)
+install_cli = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(install_cli)
+
+
+@unittest.skipIf(os.name == "nt", "POSIX fixture; Windows command formatting is checked separately")
+class CliInstallTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="agy-cli-install-")))
+        self.source = self.root / "original agy"
+        self.write_source("1.5.16")
+        self.launcher = self.root / "source-launcher.cjs"
+        self.launcher.write_text(
+            "console.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2)}));\n",
+            encoding="utf-8",
+        )
+        self.cli_dir = self.root / "Lab Data" / "cli"
+        self.bin_dir = self.root / "Lab Bin"
+        self.node = Path(shutil.which("node")).resolve()
+
+    def write_source(self, version):
+        self.source.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n", encoding="utf-8")
+        self.source.chmod(0o755)
+
+    def install(self):
+        return install_cli.install(self.source, self.cli_dir, self.bin_dir, self.node, self.launcher)
+
+    def test_installs_independently_and_passes_terminal_arguments(self):
+        original = self.source.read_bytes()
+        entry = self.install()
+        output = subprocess.check_output([entry, "--model", "Model with spaces", "-p", "hello"], cwd=self.root, text=True)
+        self.assertEqual(json.loads(output), {
+            "cwd": str(self.root.resolve()), "args": ["--model", "Model with spaces", "-p", "hello"],
+        })
+        self.assertEqual((self.cli_dir / "bin" / "agy").read_bytes(), original)
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_updates_managed_files_and_keeps_other_cli_data(self):
+        self.install()
+        session = self.cli_dir / "session"
+        session.write_text("existing session", encoding="utf-8")
+        self.launcher.write_text("console.log('updated launcher');\n", encoding="utf-8")
+        self.install()
+        self.assertEqual((self.cli_dir / "cli-launcher.cjs").read_text(), "console.log('updated launcher');\n")
+        self.assertEqual(session.read_text(), "existing session")
+
+    def test_existing_unmanaged_entry_and_unsupported_cli_are_preserved(self):
+        self.bin_dir.mkdir(parents=True)
+        entry = self.bin_dir / "agy-lab"
+        entry.write_text("owned by somebody else", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "命令已存在"):
+            self.install()
+        self.assertEqual(entry.read_text(), "owned by somebody else")
+        self.assertFalse(self.cli_dir.exists())
+        entry.unlink()
+        self.write_source("1.6.0")
+        with self.assertRaisesRegex(RuntimeError, "目前支持 agy 1.5.16"):
+            self.install()
+        self.assertFalse(self.cli_dir.exists())
+
+    def test_cannot_install_the_lab_copy_as_its_own_source(self):
+        self.install()
+        with self.assertRaisesRegex(RuntimeError, "不能将 Lab 副本作为安装源"):
+            install_cli.install(self.cli_dir / "bin" / "agy", self.cli_dir, self.bin_dir, self.node, self.launcher)
+
+
+class WindowsEntryTest(unittest.TestCase):
+    def test_windows_entry_quotes_paths_and_keeps_batch_arguments(self):
+        output = install_cli.entry_text(
+            Path("C:/Program Files/node.exe"), Path("C:/Users/AGY Lab/cli-launcher.cjs"), True,
+        )
+        self.assertIn('"C:/Program Files/node.exe" "C:/Users/AGY Lab/cli-launcher.cjs" %*', output)
+        self.assertTrue(output.startswith("@rem Antigravity Lab CLI\r\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()

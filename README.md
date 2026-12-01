@@ -36,6 +36,22 @@ python3 scripts/package_installer.py --google-import --output dist/0.7.7/Antigra
 python3 scripts/package_installer.py --no-ssh --output dist/0.7.7/Antigravity-Lab-Installer-Lite.zip
 ```
 
+## 独立终端命令 agy-lab
+
+在官方终端界面里使用桌面 Lab 已保存的第三方模型。文件操作、命令执行、工作区信任和工具审批由官方 CLI 处理。**终端目前支持单模型对话；第三方模型担任原生 Orchestrator 规划者或执行者目前仅在桌面版可用。** [官方 CLI 的自定义模型设置](https://antigravity.google/docs/settings?tab=cli#custommodelsconfig-and-gcp)只在 Gemini API Key 模式生效，Google 登录模式下的角色选择有单独的候选名单。
+
+1. 安装官方 `agy 1.5.16`、Node.js 22 或更新版本，以及**从本次源码构建的桌面 Lab**。在桌面的「账号与模型连接」中添加模型。
+2. 在本项目目录运行 `python3 scripts/install_cli.py`（Windows 可用 `py -3 scripts/install_cli.py`）。它复制本机官方 CLI，新增 `agy-lab` 命令；原版命令仍叫 `agy`。将安装器打印的命令所在目录加入 PATH。
+3. 完全退出并重新打开一次桌面 Lab，使用终端期间保持桌面运行。在项目目录执行：
+
+```sh
+agy-lab models                      # 左栏是模型 ID，每个推理档位有自己的 ID
+agy-lab --model MODEL_ID             # 用左栏的实际 ID 替换 MODEL_ID
+agy-lab --model MODEL_ID -p "概括这个项目"
+```
+
+交互模式下可用 `/model` 切换到其他 Lab 模型。首次直接运行 `agy-lab` 会使用列表中的第一个模型；有多个模型且尚未选定时，脚本调用需要显式传 `--model`。用 `--continue` 继续此 CLI 自己的对话。设置、项目和历史在 Lab 数据目录的 `cli/gemini/`。模型服务凭据由桌面管理，退出桌面会结束已连接的终端会话。此命令用于第三方模型；Google 账号的登录、退出仍请在原版入口操作。
+
 ## 连接第三方模型
 
 1. 打开 AGY Lab，照常使用 Google 账号登录主窗口，再打开 **AGY Lab → 账号与模型连接…**。在 Windows 和 Linux 上，这些入口位于系统托盘菜单；没有托盘（例如默认的 GNOME）时，可在应用启动器中右键点击 **Antigravity Lab → 账号与模型连接…**。

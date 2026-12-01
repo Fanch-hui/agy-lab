@@ -206,6 +206,7 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
 }
 
 let shared;
+let externalRoute;
 
 function inventoryPath() {
   const { app } = require('electron');
@@ -214,6 +215,7 @@ function inventoryPath() {
 
 // Returns the endpoint the main language server should use; starts the proxy once per process.
 function nativeRoute() {
+  if (externalRoute) return externalRoute;
   const { app } = require('electron');
   const connections = require('./connections.cjs');
   const { generate } = require('./provider.cjs');
@@ -222,7 +224,7 @@ function nativeRoute() {
   const { createNativeRoute } = require('./native-route.cjs');
   const { PromptStability } = require('./prompt-stability.cjs');
   const data = app.getPath('userData');
-  return createNativeRoute({
+  externalRoute = createNativeRoute({
     listConnections: connections.listConnections,
     getConnection: connections.resolveConnection,
     generate,
@@ -230,6 +232,7 @@ function nativeRoute() {
     signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
     stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
   });
+  return externalRoute;
 }
 
 // The proxy in front of `officialEndpoint`, started once per process.
@@ -247,4 +250,4 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
-module.exports = { startCloudProxy, sharedProxy, cloudEndpoint, expectProbe, inventoryPath };
+module.exports = { startCloudProxy, sharedProxy, cloudEndpoint, expectProbe, inventoryPath, nativeRoute, readBody };

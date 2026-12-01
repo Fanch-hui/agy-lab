@@ -19,6 +19,7 @@ app.once('ready', () => {
     history.applyHistoryMode(
       path.join(app.getPath('userData'), 'gemini', 'agy-lab'),
       path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
+    require('./cli-service.cjs').enableInstalledCli(app);
   } catch (error) {
     try { dialog.showErrorBox('AGY Lab 无法启动', error.message); }
     finally { app.exit(1); }

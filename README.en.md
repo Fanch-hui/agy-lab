@@ -6,6 +6,22 @@ A local experimental copy of Antigravity for macOS (Apple Silicon and Intel), Wi
 
 > **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. This repository publishes only the project source code and local build scripts—it does not distribute Antigravity binaries, `app.asar`, icons, Electron archives, or prebuilt applications. Generate your copy locally using an Antigravity package you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself.
 
+## Standalone terminal command: agy-lab
+
+Use the official Antigravity terminal interface with a third-party model saved in desktop Lab. The official CLI handles workspace trust, file access, commands and tool approvals. **The terminal supports a single selected model; third-party Planner and Executor roles in native Orchestrator are currently a desktop feature.** The [official CLI custom model setting](https://antigravity.google/docs/settings?tab=cli#custommodelsconfig-and-gcp) works in Gemini API key mode; Google account mode uses a separate list of eligible roles.
+
+1. Install official `agy 1.5.16`, Node.js 22 or newer, and **desktop Lab built from this source revision**. Add a model in the desktop Accounts & Model Connections window.
+2. From the project directory run `python3 scripts/install_cli.py` (Windows: `py -3 scripts/install_cli.py`). It copies your installed CLI and creates the additional `agy-lab` command. Add the printed command's directory to PATH if needed.
+3. Quit and reopen desktop Lab once after installation, and keep it running while using the CLI. In your project directory:
+
+```sh
+agy-lab models                       # Model IDs, including reasoning variants, are in the first column
+agy-lab --model MODEL_ID              # Replace MODEL_ID with an ID from that column
+agy-lab --model MODEL_ID -p "Summarize this project"
+```
+
+Use `/model` in the terminal to switch between Lab entries. On first interactive launch, `agy-lab` starts with the first listed model. Headless calls with several models and no previous selection require `--model`. Use `--continue` to resume this CLI's own history. Settings, projects and history are under `cli/gemini/` in the Lab data directory. Desktop Lab holds the provider credentials; exiting it ends connected terminal sessions. Use the original app or CLI for Google account sign-in and sign-out.
+
 ## Connecting Third-Party Models
 
 > Note: Lab's built-in menus and Connections window are currently labeled in Chinese; original UI labels are noted below alongside English translations.

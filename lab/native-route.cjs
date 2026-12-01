@@ -28,7 +28,7 @@ function cacheKeyFor(connection) {
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
 // The subscription gets the request as AGY built it.
-function cacheFor(connection, request, effort, stability) {
+function cacheFor(connection, request, effort, stability, stabilityId) {
   const key = cacheKeyFor(connection);
   // Some providers route a conversation's calls to one cache only by a session header
   // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
@@ -36,7 +36,7 @@ function cacheFor(connection, request, effort, stability) {
   const plain = { request, cache: { key, session } };
   if (connection.authType === 'siwc' || !stability) return plain;
   if (isOfficialOpenAI(connection) && usesResponses(connection, request, effort)) {
-    const stable = stability.apply(connection.id, request);
+    const stable = stability.apply(stabilityId, request);
     return {
       request: stable.request,
       cache: { key, allowedTools: stable.allowedTools, systemUpdate: stable.systemUpdate },
@@ -44,7 +44,7 @@ function cacheFor(connection, request, effort, stability) {
   }
   // A request without tools would be handed the whole list with nothing to restrict it.
   if (!request.tools?.length) return plain;
-  const stable = stability.apply(connection.id, request, { describeUnavailable: true });
+  const stable = stability.apply(stabilityId, request, { describeUnavailable: true });
   if (!stable.allowedTools) return plain;
   return {
     request: stable.request,
@@ -60,7 +60,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
-  async function handle(envelope, response) {
+  async function handle(envelope, response, { geminiRest = false } = {}) {
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
@@ -76,8 +76,12 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     }
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
     const original = structuredClone(envelope.request || {});
-    const signatureContext = signatures.track({ connectionId: connection.id, sessionId: original.sessionId }, original.contents);
-    const { request, cache, offered } = cacheFor(connection, original, variant.effort, stability);
+    const signatureContext = signatures.track({
+      connectionId: connection.id, sessionId: original.sessionId, cliReferences: geminiRest,
+    }, original.contents);
+    // CLI and desktop expose different tool sets even when they use the same connection.
+    const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
+    const { request, cache, offered } = cacheFor(connection, original, variant.effort, stability, stabilityId);
     const result = {
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: request.sessionId ? digest(request.sessionId).slice(0, 8) : null,
@@ -91,11 +95,20 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     };
     async function forward(chunk) {
       if (chunk.usageMetadata) result.usage = chunk.usageMetadata;
-      for (const candidate of chunk.candidates || []) signatureContext.conceal(candidate.content?.parts || []);
+      for (const candidate of chunk.candidates || []) {
+        const parts = candidate.content?.parts || [];
+        signatureContext.conceal(parts);
+        if (geminiRest) {
+          for (const part of parts) {
+            if (part.thoughtSignature) part.thoughtSignature = Buffer.from(part.thoughtSignature).toString('base64');
+          }
+        }
+      }
       if (!response.headersSent) {
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       }
-      if (!response.write(`data: ${JSON.stringify({ response: chunk })}\r\n\r\n`)) {
+      const payload = geminiRest ? chunk : { response: chunk };
+      if (!response.write(`data: ${JSON.stringify(payload)}\r\n\r\n`)) {
         await once(response, 'drain', { signal: controller.signal });
       }
     }

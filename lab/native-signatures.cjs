@@ -1,10 +1,11 @@
 'use strict';
 
-// Provider reasoning stays local; AGY and Google receive the documented placeholder.
-const { createHash } = require('node:crypto');
+// Provider reasoning stays local; the desktop receives a placeholder and CLI an opaque reference.
+const { createHash, randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
+const CLI_SIGNATURE_PREFIX = 'agy-lab-cli-v1:';
 const MAX_ENTRIES = 5000;
 
 function canonical(value) {
@@ -23,7 +24,7 @@ class SignatureStore {
     this.entries = new Map(file && fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : []);
   }
 
-  track({ connectionId, sessionId }, contents) {
+  track({ connectionId, sessionId, cliReferences = false }, contents) {
     const hash = createHash('sha256');
     update(hash, [connectionId, sessionId]);
     const scope = hash.copy().digest('hex');
@@ -39,6 +40,14 @@ class SignatureStore {
       for (const part of content.parts || []) {
         if (part.functionCall) {
           const call = part.functionCall;
+          if (cliReferences && part.thoughtSignature?.startsWith(CLI_SIGNATURE_PREFIX)) {
+            const entry = this.entries.get(part.thoughtSignature);
+            if (entry?.history === keyForCall(call) && entry.id === call.id) {
+              part.thoughtSignature = entry.signature;
+            } else {
+              delete part.thoughtSignature;
+            }
+          }
           if (part.thoughtSignature === PLACEHOLDER_SIGNATURE) {
             // Earlier stores did not record ownership or call position, so their entries cannot
             // safely identify a call when AGY has discarded its ID.
@@ -62,7 +71,12 @@ class SignatureStore {
         for (const part of parts) {
           if (!part.functionCall) continue;
           const call = part.functionCall;
-          if (sessionId && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
+          if (cliReferences && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
+            const reference = CLI_SIGNATURE_PREFIX + randomBytes(24).toString('base64url');
+            this.entries.set(reference, { history: keyForCall(call), id: call.id, signature: part.thoughtSignature });
+            part.thoughtSignature = reference;
+            changed = true;
+          } else if (sessionId && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
             for (const key of [keyForId(call.id), keyForCall(call)].filter(Boolean)) {
               const previous = this.entries.get(key);
               // A regenerated reply can have identical history and arguments; never guess which
@@ -71,7 +85,9 @@ class SignatureStore {
             }
             changed = true;
           }
-          part.thoughtSignature = PLACEHOLDER_SIGNATURE;
+          if (!cliReferences || !part.thoughtSignature || part.thoughtSignature === PLACEHOLDER_SIGNATURE) {
+            part.thoughtSignature = PLACEHOLDER_SIGNATURE;
+          }
           addCall(call);
         }
         if (changed) this.save();
@@ -87,4 +103,4 @@ class SignatureStore {
   }
 }
 
-module.exports = { PLACEHOLDER_SIGNATURE, SignatureStore };
+module.exports = { PLACEHOLDER_SIGNATURE, CLI_SIGNATURE_PREFIX, SignatureStore };
