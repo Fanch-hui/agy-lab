@@ -2,32 +2,45 @@
 
 [简体中文](README.md) | English
 
-A local experimental copy of Antigravity for macOS (Apple Silicon and Intel), Windows x64, and Linux x64. It supports using third-party models in the native model picker and Orchestrator, as well as storing multiple Google and ChatGPT accounts with manual switching; Windows builds optionally support WSL workspaces (experimental). Lab uses a separate app identifier (`com.local.agy-lab`), data directory, credential store, and `agy-lab://` sign-in callback so it never overwrites the original app's configuration or sessions.
+AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` terminal command. The desktop app runs on macOS (Apple Silicon and Intel), Windows x64, and Linux x64. You can use third-party models in the native model picker and Orchestrator, and switch between saved Google and ChatGPT accounts. The desktop app has its own identifier (`com.local.agy-lab`), data directory, and `agy-lab://` sign-in callback. The CLI keeps its own model configuration, credentials, and sessions.
 
-> **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. This repository publishes only the project source code and local build scripts—it does not distribute Antigravity binaries, `app.asar`, icons, Electron archives, or prebuilt applications. Generate your copy locally using an Antigravity package you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself.
+> **Third-party models added in Lab are unavailable in Antigravity cloud sessions.** [Remote Agents](https://antigravity.google/docs/remote-agents/) run on Google's servers and cannot access the model connections on your computer. To use those models from a phone or browser, use Remote Control to connect to a Lab session running on your computer.
+
+> **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. Build your Lab copy locally from an official Antigravity desktop app or `agy` CLI that you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself.
+
+## Download v0.8.0
+
+| Installer | When to choose it |
+| --- | --- |
+| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer.zip) | For everyday use. With Antigravity 2.36.0, it supports SSH hosts and, on Windows, experimental WSL workspaces. |
+| [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
+| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Lite.zip) | For local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google account backup import. |
+| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
+
+This release fixes a desktop sign-in issue where clicking **Sign in with ChatGPT** could report HTTP 403 before the browser opened. Third-party model requests now retry up to five times on transient network errors before the first HTTP response. [Full release notes](https://github.com/Fanch-hui/agy-lab/releases/tag/v0.8.0)
+
+[Desktop setup](#one-click-standalone-installation) · [CLI setup and usage](#standalone-terminal-command-agy-lab)
 
 ## Standalone terminal command: agy-lab
 
-Download and extract [Antigravity-Lab-CLI-Installer.zip](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip). From the extracted folder run `python3 scripts/install_cli.py` (Windows: `py -3 scripts/install_cli.py`), then `agy-lab init`. This installer uses the official CLI on your machine and runs independently of the desktop app.
+Start with [Google's official `agy 1.5.16`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16), Python 3.9+, and Node.js 22+. Extract the entire CLI installer ZIP from the table above. In the folder containing `INSTALL-CLI.txt`, run:
 
-Build from an installed official `agy 1.5.16` with Python 3.9+ and Node.js 22+. The resulting directory contains its own official terminal executable and local model service, with two sign-in modes: the default `local` uses Lab models only and needs no Google sign-in (single-model chat, tool permissions and conversation resume are tested against the real CLI); `google` is described below.
+| System | Install command |
+| --- | --- |
+| macOS / Linux | `python3 scripts/install_cli.py` |
+| Windows | `py -3 scripts/install_cli.py` |
 
-```sh
-python3 scripts/install_cli.py --output dist/agy-cli
-dist/agy-cli/agy-lab init
-```
-
-On Windows, use `py -3 scripts/install_cli.py --output dist/agy-cli` and `dist\agy-cli\agy-lab.cmd`. The directory can be moved to a machine with the same platform and Node.js 22+. Omit `--output` to install in the user directory with a PATH entry.
-
-To build a portable Windows x64 or glibc-based Linux x64 copy from another platform, extract the target executable from [Google’s official 1.5.16 release](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.16) and pass `--source <executable> --output <empty-directory>`.
+Run `agy-lab init` to create a sample configuration and print its path. If your shell cannot find `agy-lab`, use the full path printed by the installer. The default `local` mode uses Lab models and needs no Google sign-in.
 
 Open the `connections.json` path printed by `init`. Set the provider's `baseUrl` and `model`, and put the **name** of your API key environment variable in `apiKeyEnv`. Omit that field for a keyless local service. Each connection has its own ID and can specify `wireApi` (`chat` or `responses`), `contextTokens` and `effortOverride`. The CLI stores its configuration, conversations and tool state under `~/.agy-lab-cli/`. Override the directory with `AGY_LAB_CLI_HOME`.
 
 ```sh
-dist/agy-cli/agy-lab models
-dist/agy-cli/agy-lab --model MODEL_ID
-dist/agy-cli/agy-lab --continue --model MODEL_ID -p "Continue the previous task"
+agy-lab models
+agy-lab --model MODEL_ID
+agy-lab --continue --model MODEL_ID -p "Continue the previous task"
 ```
+
+**Portable install:** Pass `--output <empty-directory>` to the installer, then run `agy-lab` (`agy-lab.cmd` on Windows) from that directory. You can move it to another machine on the same platform with Node.js 22+. Use `--source <executable>` if the official `agy` is not on your PATH. You can also supply the official Windows x64 or glibc-based Linux x64 executable to build a portable copy for that platform on another machine.
 
 `agy-lab discover <connection ID>` lists the provider's models and reasoning levels; add `--add <model>...` to save new connections with the same address and key. `agy-lab models --refresh` updates reasoning levels of saved connections and fills in context sizes that are not set.
 
@@ -37,7 +50,7 @@ ChatGPT subscription: `agy-lab chatgpt login` authorizes in the browser (repeat 
 
 Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Google and third-party models in one session were verified with a real account on 2026-12-01. Lab models are also added to the native Orchestrator planner and executor candidates; planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
 
-**Control the current CLI session from a phone or browser:** In Google mode, sign in and run `agy-lab --remote-control`. To select a third-party model, pass `--model` with an ID from `agy-lab models`. Open the link printed by the terminal in a browser signed in to the same Google account. Tools and provider connections stay on the machine running Lab. Keep that terminal open; enter `/remote-control off` to disconnect the browser and keep working locally. [Official Remote Control guide](https://antigravity.google/docs/remote-control/)
+**Control the current CLI session from a phone or browser:** In `google` mode, sign in and run `agy-lab --remote-control`. Add `--model MODEL_ID` to select a third-party model. Open the printed link with the same Google account and select the computer running Lab. Keep the computer online and its terminal open; enter `/remote-control off` to disconnect and keep working locally. The browser's **Remote Conversations** entry opens Google-hosted sessions, where models added in Lab are unavailable. The `agy-lab` CLI does not accept the cloud `--remote-agent` flag. [Official Remote Control guide](https://antigravity.google/docs/remote-control/)
 
 ## Connecting Third-Party Models
 
@@ -107,21 +120,13 @@ In **Accounts & Model Connections → Conversation History and Projects** (*账�
 
 ## One-click standalone installation
 
-Install a supported official Antigravity version first. Extract the entire project ZIP to a writable folder. On macOS, double-click **Install.command**; on Windows x64, double-click **Install.cmd**. On Linux x64, run `sh Install.command` from the extracted folder. The installer identifies the original app, obtains and verifies the build materials, and builds a separate **Antigravity Lab** on your computer.
+Start with a supported official Antigravity version. Extract the entire desktop installer ZIP to a writable folder. On macOS, double-click **Install.command**; on Windows x64, double-click **Install.cmd**. On Linux x64, run `sh Install.command` from the extracted folder. The installer identifies the original app, obtains and verifies the build materials, and builds a separate **Antigravity Lab** on your computer.
 
-The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. Existing destinations are preserved. Use `--install-dir` for a different parent or `--source` to locate a custom Antigravity installation.
+The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. When upgrading, the installer keeps your existing Lab app. To install the new version alongside it, choose another parent directory when prompted or pass `--install-dir`. Use `--source` to locate a custom Antigravity installation.
 
-The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. The package already embeds the Linux language server needed for SSH remote hosts and the Chinese UI resources: with Antigravity 2.36.0, SSH is enabled by default on macOS / Windows (no separate `--linux-server` needed), and an interactive run asks whether to enable the Chinese UI (press Enter to stay in English). Non-interactive runs skip Chinese by default; use `--zh` to point at your own checkout or `--no-zh` to turn it off explicitly. Pass `--no-ssh` to build without SSH. See [Local Build](#local-build) for versions and details.
+The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. All three desktop installers ask whether to enable the Chinese UI. Press Enter to keep English; non-interactive installs also default to English. Use `--zh` to point at your own translation checkout or `--no-zh` to turn it off. See [Local Build](#local-build) for supported versions and SSH setup.
 
-Three desktop installers are published; each asks whether to enable the Chinese UI at install time. Terminal users can download the [standalone CLI installer](#standalone-terminal-command-agy-lab).
-
-| Package | SSH remote hosts | RT / JSON import |
-| --- | --- | --- |
-| `Antigravity-Lab-Installer.zip` | embedded (enabled automatically with Antigravity 2.36.0) | No |
-| `Antigravity-Lab-Installer-Google-Import.zip` | embedded (enabled automatically with Antigravity 2.36.0) | Yes |
-| `Antigravity-Lab-Installer-Lite.zip` | unsupported (slim build, about 3 MB) | No |
-
-To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). The first two also embed the SSH language server and need `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for the slim package: no language server is embedded and installs are built without SSH support. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
+To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
 python3 scripts/package_installer.py --output dist/0.8.0/Antigravity-Lab-Installer.zip
