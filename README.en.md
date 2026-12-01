@@ -8,14 +8,14 @@ AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` termi
 
 > **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. Build your Lab copy locally from an official Antigravity desktop app or `agy` CLI that you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself. We share this project for others to try. Please weigh the risks before using it.
 
-## Download v0.8.0
+## Download v0.8.1
 
 | Installer | When to choose it |
 | --- | --- |
-| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer.zip) | For everyday use. With Antigravity 2.36.0, it supports SSH hosts and, on Windows, experimental WSL workspaces. |
-| [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
-| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
-| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
+| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-Installer.zip) | For everyday use. With Antigravity 2.36.0, it supports SSH hosts and, on Windows, experimental WSL workspaces. |
+| [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
+| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
+| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.1/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
 
 [Desktop setup](#one-click-standalone-installation) · [CLI setup and usage](#standalone-terminal-command-agy-lab)
 
@@ -127,10 +127,10 @@ The first download needs internet access. On macOS, finish Apple's Command Line 
 To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
-python3 scripts/package_installer.py --output dist/0.8.0/Antigravity-Lab-Installer.zip
-python3 scripts/package_installer.py --google-import --output dist/0.8.0/Antigravity-Lab-Installer-Google-Import.zip
-python3 scripts/package_installer.py --no-ssh --output dist/0.8.0/Antigravity-Lab-Installer-Lite.zip
-python3 scripts/package_cli_installer.py --output dist/0.8.0/Antigravity-Lab-CLI-Installer.zip
+python3 scripts/package_installer.py --output dist/0.8.1/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/0.8.1/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/0.8.1/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_cli_installer.py --output dist/0.8.1/Antigravity-Lab-CLI-Installer.zip
 ```
 
 ## Local Build
