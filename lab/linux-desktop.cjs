@@ -4,10 +4,10 @@ const path = require('node:path');
 const { homedir } = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const actions = require('./menu-actions.cjs');
 
 const DESKTOP_ID = 'com.local.agy-lab.desktop';
 const HANDLER = 'x-scheme-handler/agy-lab';
-const ACTION = '--agy-lab-open-connections';
 
 function desktopEntry(executable) {
   if (!path.isAbsolute(executable) || /[\x00-\x1f\x7f]/.test(executable)) {
@@ -15,18 +15,17 @@ function desktopEntry(executable) {
   }
   const command = '"' + executable.replace(/[%\\`"$]/g, char => char === '%' ? '%%' : '\\' + char)
     .replace(/\\/g, '\\\\') + '"';
+  const shortcuts = actions.map(({ actionId, label, flag }) =>
+    `[Desktop Action ${actionId}]\nName=${label}\nExec=${command} ${flag}\n`);
   return `[Desktop Entry]
 Type=Application
 Name=Antigravity Lab
 Exec=${command} %u
 Terminal=false
 MimeType=${HANDLER};
-Actions=Connections;
+Actions=${actions.map(action => action.actionId).join(';')};
 
-[Desktop Action Connections]
-Name=账号与模型连接…
-Exec=${command} ${ACTION}
-`;
+${shortcuts.join('\n')}`;
 }
 
 async function registerDesktop({
@@ -56,21 +55,26 @@ async function registerDesktop({
   if (stdout.trim() !== DESKTOP_ID) await run('xdg-mime', ['default', DESKTOP_ID, HANDLER], options);
 }
 
-function createDesktopAction(open, launchArgs = process.argv) {
-  const requested = args => args.slice(1).includes(ACTION);
+function createDesktopAction(handlers, launchArgs = process.argv) {
+  const pending = new Set();
   let ready = false;
-  let pending = false;
+
+  function handle(args) {
+    const action = actions.find(({ flag }) => args.includes(flag, 1));
+    if (!action) return false;
+    if (ready) handlers[action.actionId]();
+    else pending.add(action.actionId);
+    return true;
+  }
+
+  handle(launchArgs);
   return {
-    handle(args) {
-      if (!requested(args)) return false;
-      if (ready) open();
-      else pending = true;
-      return true;
-    },
+    handle,
     ready() {
       if (ready) return;
       ready = true;
-      if (pending || requested(launchArgs)) open();
+      for (const id of pending) handlers[id]();
+      pending.clear();
     },
   };
 }

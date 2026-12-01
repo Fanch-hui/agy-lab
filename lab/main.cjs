@@ -5,6 +5,7 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
 const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog } = require('electron');
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
+const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
 require('./zh.cjs').enableChinese(app, session);
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
@@ -203,12 +204,14 @@ function showCloudInventory() {
   else void shell.openPath(path.dirname(file));
 }
 
+const menuHandlers = {
+  Connections: openConnections,
+  CloudInventory: showCloudInventory,
+  ExportErrors: showErrorExport,
+};
+
 function labMenuItems() {
-  return [
-    { id: 'agy-lab-connections', label: '账号与模型连接…', click: openConnections },
-    { id: 'agy-lab-cloud-inventory', label: '显示云端请求清单', click: showCloudInventory },
-    { id: 'agy-lab-error-export', label: '导出错误信息…', click: showErrorExport },
-  ];
+  return menuActions.map(({ actionId, menuId, label }) => ({ id: menuId, label, click: menuHandlers[actionId] }));
 }
 
 function addModelMenu(menu) {
@@ -229,5 +232,5 @@ function registerLinuxDesktop() {
   void registerDesktop().catch(error => console.warn('[agy-lab] Could not register agy-lab://:', error.message));
 }
 
-const linuxDesktopAction = createDesktopAction(openConnections);
+const linuxDesktopAction = createDesktopAction(menuHandlers);
 module.exports = { addModelMenu, addTrayMenu, registerLinuxDesktop, linuxDesktopAction };

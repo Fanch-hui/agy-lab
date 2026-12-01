@@ -219,7 +219,7 @@ python3 scripts/platform_linux.py --source build/source/Antigravity-x64 --output
 
 **Ubuntu 24.04 等系统上的 Chromium 沙箱**：如果启动时报 `No usable sandbox` 或创建用户命名空间时出现 `Operation not permitted`，请检查内核日志中的 AppArmor 拒绝记录及 `sysctl kernel.apparmor_restrict_unprivileged_userns`。AppArmor 可能阻止新路径下的 Electron 创建沙箱所需的用户命名空间；构建保留官方 ZIP 中 `chrome-sandbox` 的普通执行权限，但不会提升权限或设置 root SUID。不要用 `--no-sandbox` 或全局关闭限制来绕过。管理员可参考 [Chromium 的说明](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md)，仅为可信且普通用户不可修改的 Lab 可执行文件绝对路径添加带 `userns,` 的 AppArmor 配置。也可以由管理员在整套成品均由 root 管理、普通用户不可修改的安装目录中，确认 `chrome-sandbox` 来自已核验的 Electron ZIP 后，将它设为 `root:root`、模式 `4755`；不要在可写的便携目录中设置 SUID。
 
-首次启动会在 `~/.local/share/applications/com.local.agy-lab.desktop`（如设置 `XDG_DATA_HOME` 则使用其 `applications/`）写入 Lab 启动器，并通过 `xdg-mime` 注册 `agy-lab://`。浏览器将回调 URL 作为命令行参数交给 Lab，已运行的副本通过 Electron 的单实例事件处理；原版启动器和 `antigravity://` 不变。移动成品目录后，直接运行一次新路径下的可执行文件以更新启动器。启动器目前不带图标，在应用列表中显示为通用图标。
+安装或升级后启动一次 Lab，即会更新 `~/.local/share/applications/com.local.agy-lab.desktop`（如设置 `XDG_DATA_HOME` 则使用其 `applications/`），并通过 `xdg-mime` 注册 `agy-lab://`。右键应用启动器中的 **Antigravity Lab**，即可直接选择 **账号与模型连接…**、**显示云端请求清单** 或 **导出错误信息…**。浏览器将回调 URL 作为命令行参数交给 Lab，已运行的副本通过 Electron 的单实例事件处理；原版启动器和 `antigravity://` 不变。移动成品目录后，直接运行一次新路径下的可执行文件以更新启动器。启动器目前不带图标，在应用列表中显示为通用图标。
 
 卸载时删除成品目录和上述 `com.local.agy-lab.desktop`（Lab 不会自行移除它）；如需同时清除数据，再删除下面的数据目录。
 
