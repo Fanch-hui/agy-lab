@@ -28,7 +28,6 @@ const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { probeTools } = require('./tool-probe.cjs');
 const { inventoryPath } = require('./cloud-desktop.cjs');
-const { exportModelDiagnostics } = require('./model-diagnostics.cjs');
 
 const settingsFile = path.join(__dirname, 'connections.html');
 let settingsWindow;
@@ -199,12 +198,6 @@ function showCloudInventory() {
   else void shell.openPath(path.dirname(file));
 }
 
-function showModelDiagnostics() {
-  exportModelDiagnostics().then(file => shell.showItemInFolder(file), error => {
-    require('electron').dialog.showErrorBox('无法导出模型诊断', error.message);
-  });
-}
-
 function labMenuItems() {
   return [
     { id: 'agy-lab-connections', label: '账号与模型连接…', click: openConnections },
@@ -222,12 +215,8 @@ function addModelMenu(menu) {
 }
 
 function addTrayMenu(insertTrayMenuItem) {
-  const items = [
-    { type: 'separator' },
-    ...labMenuItems(),
-    { id: 'agy-lab-model-diagnostics', label: '导出模型诊断', click: showModelDiagnostics },
-  ];
-  items.forEach((item, index) => insertTrayMenuItem(3 + index, item));
+  insertTrayMenuItem(3, { type: 'separator' });
+  labMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
 }
 
 function registerLinuxDesktop() {
