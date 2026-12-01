@@ -8,14 +8,14 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 
 > **非官方项目。** AGY Lab 与 Google、Antigravity 或 OpenAI 无官方关联。请使用自己合法取得的官方 Antigravity 桌面应用或 `agy` CLI，在本机生成 Lab 副本。修改客户端或使用实验性订阅登录前，请自行确认适用的许可、服务条款和账号资格。只做分享，不是无风险的，请自行判断。
 
-## 下载 v0.8.2
+## 下载
 
 | 安装包 | 怎么选 |
 | --- | --- |
-| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer.zip) | 日常使用。原版 2.36.0 可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
-| [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
-| [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
-| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 `agy 1.5.16`，可独立于桌面版安装。 |
+| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 日常使用。原版 2.36.0 可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
+| [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
+| [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
+| [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 `agy 1.5.16`，可独立于桌面版安装。 |
 
 
 [桌面安装](#一键安装独立版) · [CLI 安装与用法](#独立终端命令-agy-lab)
@@ -37,10 +37,10 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个桌面包默认都内嵌中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）。标准版和 Google 导入版还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.36.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
 
 ```sh
-python3 scripts/package_installer.py --output dist/0.8.2/Antigravity-Lab-Installer.zip
-python3 scripts/package_installer.py --google-import --output dist/0.8.2/Antigravity-Lab-Installer-Google-Import.zip
-python3 scripts/package_installer.py --no-ssh --output dist/0.8.2/Antigravity-Lab-Installer-Lite.zip
-python3 scripts/package_cli_installer.py --output dist/0.8.2/Antigravity-Lab-CLI-Installer.zip
+python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/installers/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/installers/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-Lab-CLI-Installer.zip
 ```
 
 ## 独立终端命令 agy-lab
@@ -72,7 +72,7 @@ ChatGPT 订阅：`agy-lab chatgpt login` 在浏览器中授权（可重复执行
 
 **订阅模型的 Fast 版**：用 `agy-lab fast <模型 ID> on` 为该连接添加 Fast 选项。新启动的 CLI 会话中，普通版和 Fast 版可分别选择，各自提供相同的推理档位。例如，连接 ID 为 `luna` 时，`agy-lab models` 会同时列出 `agy-ext-luna-high` 和 `agy-ext-luna-fast-high`，可用 `--model` 选择其中之一。只有选用 Fast 版的调用才请求加速并可能消耗更多额度。两版在 `local` 和 `google` 模式都可用；在 `google` 模式还可分别担任 Orchestrator 的规划者和执行者。用 `off` 隐藏 Fast 版，省略最后一项可查看设置；`test` 单独发起一次 Fast 请求并显示服务端实际档位。
 
-Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。2026-12-01 已用真实账号验证 Google 模型与第三方模型在同一会话内对话；Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
+Google 登录模式（`agy-lab mode google`，切回用 `agy-lab mode local`）：Google 模型与 Lab 模型出现在同一个会话里，和桌面版一样经本机分流代理，发往 Google 的请求逐字节原样转发。首次运行需要在终端里单独登录一次 Google，令牌保存在 `~/.agy-lab-cli/gemini/` 下，不读写原版 CLI 和桌面版的登录。Google 模式支持官方 agy 1.5.16 的 macOS Apple Silicon、Windows x64 和 Linux x64（glibc）版本。Windows / Linux 构建会核对官方可执行文件后为副本分配独立的登录存储；Windows 成品是本地构建的未签名副本。Linux musl 和其他架构目前只提供 `local` 模式。企业（GCP）账号使用的服务端点不同，暂不支持。Lab 模型也会加入原生 Orchestrator 的规划者和执行者候选名单，Gemini 规划、第三方模型执行已实测跑通；终端版只提供 low / medium / high / xhigh / max 五档推理强度。
 
 **导出 CLI 云端请求清单：** 在另一个终端运行 `agy-lab requests`，会把最近更新的一次运行导出为当前目录下的 JSON，并打印文件路径。`local` 和 `google` 用同一条命令。用 `agy-lab requests --list` 查看运行 ID 和模式，`agy-lab requests 运行ID` 导出其中一次，或用 `agy-lab requests --all --output 请求清单.json` 将全部保留记录写入指定的新文件。
 
@@ -257,7 +257,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-serv
 - **第三方模型依赖这台电脑**：配置了第三方连接后，远端的全部模型请求（包括 Google）都经过本机转发。断开连接后，远端后台继续运行的代理无法调用任何模型；原版的设计是断开后照样能运行。没有第三方连接时，远端直连 Google，和原版一样。
 - **不能按主机单独关闭转发**：只要 Lab 里有第三方连接，所有 SSH 主机都走转发。
 - **已运行的远端服务不会切换线路**：在添加第三方连接之前启动的远端服务仍然直连 Google，要在远端窗口停止服务器后重新连接。
-- **旧版远端服务的别名连接**：升级前已在运行的服务缺少转发标识，Lab 会提示无法确认。使用原地址连接可让 Lab 保存有效配置，之后相同配置的别名可共用转发；也可以停止远端服务后重新连接。升级后新启动的服务会自动识别同一台电脑的转发。
+- **用别名连接旧版远端服务**：如果服务缺少转发标识，Lab 会提示无法确认转发。使用原地址连接一次后，相同配置的别名即可共用转发；也可以停止远端服务后重新连接。
 - **端口被占用时**：如果端口还被睡眠前的旧会话占着，这次新启动的服务只用 Google 模型，等旧会话结束后重启远端服务即可。如果被其他用户的进程占用，Lab 会为该主机更换端口和令牌并提示；仍在运行的远端服务在重启前无法调用任何模型。
 - **影响代理在远端执行的命令**：这些命令会继承大写的 `HTTP_PROXY`。curl、wget、apt 不读大写变量，不受影响；Go、Python 等工具访问外部 `http://` 明文地址会被拒绝（`https://` 和本机地址不受影响），需要去掉 `HTTP_PROXY` 再运行。这些命令也能读到令牌，它们本来就以你的身份运行。
 - **其他**：开发用环境变量 `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` 在 Lab 中无效。远端窗口可能不显示中文界面。用量插件读不到主机上的数据。

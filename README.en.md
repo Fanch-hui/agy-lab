@@ -8,14 +8,14 @@ AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` termi
 
 > **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. Build your Lab copy locally from an official Antigravity desktop app or `agy` CLI that you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself. We share this project for others to try. Please weigh the risks before using it.
 
-## Download v0.8.2
+## Downloads
 
 | Installer | When to choose it |
 | --- | --- |
-| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer.zip) | For everyday use. With Antigravity 2.36.0, it supports SSH hosts and, on Windows, experimental WSL workspaces. |
-| [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
-| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
-| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.2/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
+| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For everyday use. With Antigravity 2.36.0, it supports SSH hosts and, on Windows, experimental WSL workspaces. |
+| [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
+| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
+| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
 
 [Desktop setup](#one-click-standalone-installation) · [CLI setup and usage](#standalone-terminal-command-agy-lab)
 
@@ -48,7 +48,7 @@ ChatGPT subscription: `agy-lab chatgpt login` authorizes in the browser (repeat 
 
 **Fast subscription models:** Run `agy-lab fast <model ID> on` to add Fast as a separate choice for that connection. New CLI sessions offer both Standard and Fast with the same reasoning levels. For example, a connection named `luna` can list both `agy-ext-luna-high` and `agy-ext-luna-fast-high` in `agy-lab models`; pass either ID to `--model`. Only Fast requests ask for acceleration and can consume more allowance. Both choices work in `local` and `google` modes. In `google` mode the Orchestrator planner and executor can each choose their own speed. Use `off` to hide Fast, omit the last argument to view the setting, or use `test` to send a one-off Fast request and see the tier actually served.
 
-Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Google and third-party models in one session were verified with a real account on 2026-12-01. Lab models are also added to the native Orchestrator planner and executor candidates; planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
+Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Lab models are also added to the native Orchestrator planner and executor candidates; planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
 
 **Export the CLI cloud request inventory:** Run `agy-lab requests` in another terminal to save the most recently updated run as a JSON file in the current directory. The command prints its path and works in both `local` and `google` modes. Use `agy-lab requests --list` to see run IDs and modes, `agy-lab requests ID` to export one run, or `agy-lab requests --all --output requests.json` to export all retained runs to a new file.
 
@@ -138,10 +138,10 @@ The first download needs internet access. On macOS, finish Apple's Command Line 
 To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
-python3 scripts/package_installer.py --output dist/0.8.2/Antigravity-Lab-Installer.zip
-python3 scripts/package_installer.py --google-import --output dist/0.8.2/Antigravity-Lab-Installer-Google-Import.zip
-python3 scripts/package_installer.py --no-ssh --output dist/0.8.2/Antigravity-Lab-Installer-Lite.zip
-python3 scripts/package_cli_installer.py --output dist/0.8.2/Antigravity-Lab-CLI-Installer.zip
+python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/installers/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/installers/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-Lab-CLI-Installer.zip
 ```
 
 ## Local Build
@@ -252,7 +252,7 @@ The `Antigravity-Lab-Installer.zip` and `Google-Import.zip` one-click packages e
 - **Third-party models depend on this computer**: once third-party connections are configured, all of the host's model requests (Google's included) go through the forward to this computer. After you disconnect, agents still running on the host cannot call any model; in the original app they keep working. Without third-party connections the host talks to Google directly, as in the original app.
 - **No per-host opt-out**: as long as Lab has third-party connections, every SSH host uses the forward.
 - **A remote server that is already running keeps its route**: a server started before you added third-party connections still talks to Google directly; use Stop Server in the remote window, then reconnect.
-- **Aliases for an older running server**: a server started before this update has no forward marker, so Lab warns that it cannot confirm the forward. Connecting using the original address saves its effective configuration; aliases with the same configuration can then use the forward. You can also stop the remote server and reconnect. Servers started after the update can identify this computer's forward.
+- **Connecting to an older server by alias**: if the server has no forwarding marker, Lab warns that it cannot confirm the forward. Connect once using the original address so aliases with the same configuration can reuse the forward, or stop the remote server and reconnect.
 - **When the port is taken**: if a session from before sleep still holds the port, the server started this time uses Google models only; restart the remote server once the old session is gone. If another user's process holds it, Lab gives the host a new port and token and tells you; a remote server still running cannot call any model until it restarts.
 - **Effect on commands the agents run on the host**: they inherit the uppercase `HTTP_PROXY`. curl, wget and apt ignore the uppercase variable and are unaffected; Go and Python tools fetching external plain `http://` URLs are refused (`https://` and local addresses are unaffected), so run such commands without `HTTP_PROXY`. These commands can also read the token; they already run as you.
 - **Other**: the development variables `ANTIGRAVITY_SSH_LS_VERSION` / `ANTIGRAVITY_SSH_LS_REMOTE_PATH` have no effect in Lab. Remote windows may not show the Chinese UI. The usage plugin cannot read data on the host.
