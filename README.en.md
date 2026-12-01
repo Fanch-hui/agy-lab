@@ -4,9 +4,9 @@
 
 AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` terminal command. The desktop app runs on macOS (Apple Silicon and Intel), Windows x64, and Linux x64. You can use third-party models in the native model picker and Orchestrator, and switch between saved Google and ChatGPT accounts. The desktop app has its own identifier (`com.local.agy-lab`), data directory, and `agy-lab://` sign-in callback. The CLI keeps its own model configuration, credentials, and sessions.
 
-> **Third-party models added in Lab are unavailable in Antigravity cloud sessions.** [Remote Agents](https://antigravity.google/docs/remote-agents/) run on Google's servers and cannot access the model connections on your computer. To use those models from a phone or browser, use Remote Control to connect to a Lab session running on your computer.
+> **Third-party models added in Lab are unavailable in Antigravity cloud sessions.** [Remote Agents](https://antigravity.google/docs/remote-agents/) run on Google's servers and cannot access the model connections on your computer.
 
-> **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. Build your Lab copy locally from an official Antigravity desktop app or `agy` CLI that you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself.
+> **Unofficial project.** AGY Lab is not officially affiliated with Google, Antigravity, or OpenAI. Build your Lab copy locally from an official Antigravity desktop app or `agy` CLI that you legitimately obtained. Before modifying the client or using experimental subscription sign-in, verify the applicable licenses, terms of service, and account eligibility yourself. We share this project for others to try. Please weigh the risks before using it.
 
 ## Download v0.8.0
 
@@ -14,10 +14,8 @@ AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` termi
 | --- | --- |
 | [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer.zip) | For everyday use. With Antigravity 2.36.0, it supports SSH hosts and, on Windows, experimental WSL workspaces. |
 | [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
-| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Lite.zip) | For local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google account backup import. |
+| [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
 | [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/download/v0.8.0/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
-
-This release fixes a desktop sign-in issue where clicking **Sign in with ChatGPT** could report HTTP 403 before the browser opened. Third-party model requests now retry up to five times on transient network errors before the first HTTP response. [Full release notes](https://github.com/Fanch-hui/agy-lab/releases/tag/v0.8.0)
 
 [Desktop setup](#one-click-standalone-installation) · [CLI setup and usage](#standalone-terminal-command-agy-lab)
 
