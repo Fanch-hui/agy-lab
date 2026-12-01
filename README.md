@@ -20,7 +20,7 @@
 
 自定义安装的原版可通过 `--source` 指定。目标位置已有文件时会保留，也可以通过 `--install-dir` 选择另一个父目录。安装包已内置 SSH 远程主机所需的 Linux 语言服务和中文界面资源：macOS / Windows 上原版为 2.36.0 时默认就支持 SSH（无需另外传入 `--linux-server`），交互运行时会询问是否启用中文界面，回车即保持英文；非交互运行默认不启用中文，可用 `--zh` 指定自己的汉化项目或 `--no-zh` 明确关闭。`--no-ssh` 可构建不支持 SSH 的版本。各功能用法和支持版本见[本地构建](#本地构建)。
 
-发布提供三个安装包，安装时都会询问是否启用中文界面：
+发布提供三个桌面安装包，安装时都会询问是否启用中文界面。终端用户可直接下载下方的[独立 CLI 安装包](#独立终端命令-agy-lab)。
 
 | 安装包 | SSH 远程主机 | RT / JSON 导入 |
 | --- | --- | --- |
@@ -31,12 +31,15 @@
 制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个包默认都内嵌中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）。前两个包还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.36.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`，不内嵌语言服务、安装时构建为不支持 SSH 的版本。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
 
 ```sh
-python3 scripts/package_installer.py --output dist/0.7.7/Antigravity-Lab-Installer.zip
-python3 scripts/package_installer.py --google-import --output dist/0.7.7/Antigravity-Lab-Installer-Google-Import.zip
-python3 scripts/package_installer.py --no-ssh --output dist/0.7.7/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_installer.py --output dist/0.8.0/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/0.8.0/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/0.8.0/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_cli_installer.py --output dist/0.8.0/Antigravity-Lab-CLI-Installer.zip
 ```
 
 ## 独立终端命令 agy-lab
+
+下载并解压 [Antigravity-Lab-CLI-Installer.zip](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip)。在解压目录运行 `python3 scripts/install_cli.py`（Windows：`py -3 scripts/install_cli.py`），再运行 `agy-lab init`。安装器使用本机的官方 CLI，独立于桌面版。
 
 构建材料是本机官方 `agy 1.5.16`、Python 3.9+ 和 Node.js 22+。成品包含独立的官方终端副本和本机模型服务，有两种登录方式：默认的 `local` 只用 Lab 模型、不需要 Google 登录（单模型对话、工具审批及续聊已用真实 CLI 测试）；`google` 见下文。
 

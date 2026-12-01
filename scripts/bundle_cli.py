@@ -15,11 +15,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_base import sha256_file  # noqa: E402
+from bundle_binary import ElfX64Image, sha256_file  # noqa: E402
 from bundle_cli_linux import LINUX_CLI_CAP_PATCHES, LINUX_CLI_LAYOUTS  # noqa: E402
 from bundle_cli_windows import WINDOWS_CLI_CAP_PATCHES, WINDOWS_CLI_LAYOUTS  # noqa: E402
 from bundle_context import patch_macos_cap, patch_x64_cap  # noqa: E402
-from bundle_linux_server import ElfX64Image  # noqa: E402
 from bundle_login import (MacLayout, MacLoad, PE64Image, patch_macos_layout,
                           patch_x64_layout, strip_pe_signature)  # noqa: E402
 

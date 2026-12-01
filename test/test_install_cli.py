@@ -3,8 +3,10 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 
@@ -147,6 +149,39 @@ class WindowsEntryTest(unittest.TestCase):
 
     def test_portable_windows_entry_resolves_launcher_relative_to_itself(self):
         self.assertIn('node "%~dp0cli-launcher.cjs" %*', install_cli.portable_entry_text(True))
+
+
+class CliInstallerArchiveTest(unittest.TestCase):
+    def test_extracted_installer_uses_only_committed_cli_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "lab").mkdir()
+            (root / "scripts").mkdir()
+            for source in SCRIPT.parent.glob("*.py"):
+                shutil.copyfile(source, root / "scripts" / source.name)
+            for name in ("INSTALL-CLI.txt", "LICENSE", "package.json"):
+                shutil.copyfile(SCRIPT.parents[1] / name, root / name)
+            launcher = root / "lab/cli-launcher.cjs"
+            launcher.write_text("console.log(require('./model.cjs'));", encoding="utf-8")
+            (root / "lab/model.cjs").write_text("module.exports = 'packaged';", encoding="utf-8")
+            (root / "lab/desktop.cjs").write_text("require('electron');", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "--no-gpg-sign", "-qm", "fixture"], cwd=root, check=True)
+            launcher.write_text("require('./uncommitted.cjs');", encoding="utf-8")
+
+            output = root / "installer.zip"
+            subprocess.run([sys.executable, root / "scripts/package_cli_installer.py", "--output", output],
+                           check=True, capture_output=True)
+            with zipfile.ZipFile(output) as archive:
+                archive.extractall(root / "unpacked")
+            package = root / "unpacked/Antigravity-Lab-CLI-Installer"
+            self.assertFalse((package / "lab/desktop.cjs").exists())
+            subprocess.run([sys.executable, package / "scripts/install_cli.py", "--help"],
+                           check=True, capture_output=True)
+            self.assertEqual(subprocess.check_output(["node", package / "lab/cli-launcher.cjs"], text=True).strip(),
+                             "packaged")
 
 
 if __name__ == "__main__":

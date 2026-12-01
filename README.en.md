@@ -8,6 +8,8 @@ A local experimental copy of Antigravity for macOS (Apple Silicon and Intel), Wi
 
 ## Standalone terminal command: agy-lab
 
+Download and extract [Antigravity-Lab-CLI-Installer.zip](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip). From the extracted folder run `python3 scripts/install_cli.py` (Windows: `py -3 scripts/install_cli.py`), then `agy-lab init`. This installer uses the official CLI on your machine and runs independently of the desktop app.
+
 Build from an installed official `agy 1.5.16` with Python 3.9+ and Node.js 22+. The resulting directory contains its own official terminal executable and local model service, with two sign-in modes: the default `local` uses Lab models only and needs no Google sign-in (single-model chat, tool permissions and conversation resume are tested against the real CLI); `google` is described below.
 
 ```sh
@@ -111,7 +113,7 @@ The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Pr
 
 The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. The package already embeds the Linux language server needed for SSH remote hosts and the Chinese UI resources: with Antigravity 2.36.0, SSH is enabled by default on macOS / Windows (no separate `--linux-server` needed), and an interactive run asks whether to enable the Chinese UI (press Enter to stay in English). Non-interactive runs skip Chinese by default; use `--zh` to point at your own checkout or `--no-zh` to turn it off explicitly. Pass `--no-ssh` to build without SSH. See [Local Build](#local-build) for versions and details.
 
-Three installer packages are published; each asks whether to enable the Chinese UI at install time:
+Three desktop installers are published; each asks whether to enable the Chinese UI at install time. Terminal users can download the [standalone CLI installer](#standalone-terminal-command-agy-lab).
 
 | Package | SSH remote hosts | RT / JSON import |
 | --- | --- | --- |
@@ -122,9 +124,10 @@ Three installer packages are published; each asks whether to enable the Chinese 
 To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). The first two also embed the SSH language server and need `build/source/linux-server-2.36.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for the slim package: no language server is embedded and installs are built without SSH support. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
-python3 scripts/package_installer.py --output dist/0.7.7/Antigravity-Lab-Installer.zip
-python3 scripts/package_installer.py --google-import --output dist/0.7.7/Antigravity-Lab-Installer-Google-Import.zip
-python3 scripts/package_installer.py --no-ssh --output dist/0.7.7/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_installer.py --output dist/0.8.0/Antigravity-Lab-Installer.zip
+python3 scripts/package_installer.py --google-import --output dist/0.8.0/Antigravity-Lab-Installer-Google-Import.zip
+python3 scripts/package_installer.py --no-ssh --output dist/0.8.0/Antigravity-Lab-Installer-Lite.zip
+python3 scripts/package_cli_installer.py --output dist/0.8.0/Antigravity-Lab-CLI-Installer.zip
 ```
 
 ## Local Build

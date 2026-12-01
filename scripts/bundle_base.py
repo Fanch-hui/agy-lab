@@ -11,6 +11,8 @@ import subprocess
 import zipfile
 from pathlib import Path
 
+from bundle_binary import sha256_file
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 INSTALLER_OAUTH_CONFIG = Path("build/source/google-oauth-client.json")
@@ -37,14 +39,6 @@ TEAM_BOUND_ENTITLEMENTS = {
 
 def run(*args):
     subprocess.run([str(value) for value in args], check=True)
-
-
-def sha256_file(path):
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def tree_sha256(root):
