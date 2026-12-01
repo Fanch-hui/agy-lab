@@ -263,3 +263,19 @@ test('does not retry a request the caller cancelled', async () => {
   }));
   assert.equal(calls, 1);
 });
+
+test('cancelling during the retry delay ends the request immediately', { timeout: 2000 }, async () => {
+  const { postStream } = require('../lab/provider-wire.cjs');
+  const controller = new AbortController();
+  let calls = 0;
+  const request = postStream('https://example.test', { signal: controller.signal }, {
+    delay: 10000,
+    fetch: async () => {
+      calls++;
+      throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    },
+  });
+  setImmediate(() => controller.abort());
+  await assert.rejects(request, { name: 'AbortError' });
+  assert.equal(calls, 1);
+});
