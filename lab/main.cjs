@@ -209,7 +209,6 @@ function labMenuItems() {
   return [
     { id: 'agy-lab-connections', label: '账号与模型连接…', click: openConnections },
     { id: 'agy-lab-cloud-inventory', label: '显示云端请求清单', click: showCloudInventory },
-    { id: 'agy-lab-model-diagnostics', label: '导出模型诊断', click: showModelDiagnostics },
   ];
 }
 
@@ -223,8 +222,12 @@ function addModelMenu(menu) {
 }
 
 function addTrayMenu(insertTrayMenuItem) {
-  insertTrayMenuItem(3, { type: 'separator' });
-  labMenuItems().forEach((item, index) => insertTrayMenuItem(4 + index, item));
+  const items = [
+    { type: 'separator' },
+    ...labMenuItems(),
+    { id: 'agy-lab-model-diagnostics', label: '导出模型诊断', click: showModelDiagnostics },
+  ];
+  items.forEach((item, index) => insertTrayMenuItem(3 + index, item));
 }
 
 function registerLinuxDesktop() {
