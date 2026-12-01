@@ -6,6 +6,11 @@ const { startCloudProxy } = require('./cloud-proxy.cjs');
 const { disableAicodeRouting } = require('./orchestrator-roles.cjs');
 
 let shared;
+let skippedByConnection = new Map();
+
+function skippedModelLabels(connectionId) {
+  return skippedByConnection.get(connectionId)?.map(variant => variant.label);
+}
 
 function inventoryPath() {
   const { app } = require('electron');
@@ -30,6 +35,9 @@ function nativeRoute() {
       slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
       signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
       stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
+      onCatalogueSkipped(variants) {
+        skippedByConnection = Map.groupBy(variants, variant => variant.connectionId);
+      },
     }),
     rewriteExperiments: disableAicodeRouting,
   };
@@ -50,4 +58,4 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
-module.exports = { sharedProxy, cloudEndpoint, inventoryPath };
+module.exports = { sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels };

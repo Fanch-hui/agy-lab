@@ -265,6 +265,12 @@ async function renderConnections() {
     name.textContent = row.model;
     address.textContent = row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl;
     title.append(name, address);
+    if (row.skippedModels?.length) {
+      const warning = document.createElement('div');
+      warning.className = 'slot-warning';
+      warning.textContent = '目录已满，本次未加载：' + row.skippedModels.join('、');
+      title.append(warning);
+    }
     const add = button('获取模型', () => useSavedSource(row));
     const test = mode => runBusy('正在测试 ' + row.model + '…', async () => {
       const result = await api.test(row.id, mode).finally(() => { if (row.authType === 'siwc') return refreshAccounts(); });

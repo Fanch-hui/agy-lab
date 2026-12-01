@@ -73,8 +73,8 @@ function installErrorExport() {
     if (picker) return picker.focus();
     const { getFocusedHubWindow, getHubWindows, getHubWebContents } = require('../utils');
     const windows = getHubWindows();
-    const selected = focusedWindow ?? getFocusedHubWindow() ?? (windows.length === 1 ? windows[0] : null);
-    const parent = windows.includes(selected) ? selected : undefined;
+    const focused = windows.includes(focusedWindow) ? focusedWindow : getFocusedHubWindow();
+    const parent = focused ?? (windows.length === 1 ? windows[0] : undefined);
     const contents = parent && getHubWebContents(parent);
     currentId = null;
     picker = new BrowserWindow({
@@ -83,6 +83,7 @@ function installErrorExport() {
       webPreferences: { preload: path.join(__dirname, 'error-export-preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false },
     });
     const window = picker;
+    require('../hubWindows').registerAuxWindow(window);
     if (process.platform !== 'darwin') window.setMenu(null);
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     window.webContents.on('will-navigate', event => event.preventDefault());

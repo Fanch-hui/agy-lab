@@ -27,7 +27,7 @@ app.once('ready', () => {
 const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath } = require('./cloud-desktop.cjs');
+const { inventoryPath, skippedModelLabels } = require('./cloud-desktop.cjs');
 const showErrorExport = require('./error-export.cjs').installErrorExport();
 
 const settingsFile = path.join(__dirname, 'connections.html');
@@ -123,7 +123,9 @@ register('google-backup-import', async (text, indexes) => {
 register('google-remove', email => google.remove(googleEmail(email)));
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(safeStorage.getSelectedStorageBackend(), app.getPath('userData')) : undefined);
-register('list', connections.describeConnections);
+register('list', () => connections.describeConnections().map(row => ({
+  ...row, skippedModels: skippedModelLabels(row.id),
+})));
 register('discover', async input => {
   discovery?.abort();
   const controller = new AbortController();
@@ -180,6 +182,7 @@ function openConnections() {
       sandbox: true, nodeIntegration: false, contextIsolation: true,
     },
   });
+  require('../hubWindows').registerAuxWindow(settingsWindow);
   if (process.platform === 'win32' || process.platform === 'linux') settingsWindow.setMenu(null);
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.webContents.on('will-navigate', event => event.preventDefault());

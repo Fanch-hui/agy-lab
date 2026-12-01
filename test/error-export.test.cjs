@@ -48,15 +48,22 @@ test('exports the selected conversation after restart, and includes other failur
       document: { querySelectorAll: () => [{ checkVisibility: () => true, getAttribute: () => 'child-a' }] },
     }),
   };
-  const utils = { getHubWindows: () => [host], getHubWebContents: () => contents };
+  const auxiliary = new Set();
+  const utils = {
+    getHubWindows: () => [host, picker].filter(win => win && !auxiliary.has(win)),
+    getFocusedHubWindow: () => undefined,
+    getHubWebContents: win => win === host ? contents : undefined,
+  };
   const load = Module._load;
   t.mock.method(Module, '_load', function (name, ...args) {
     if (name === 'electron') return electron;
     if (name === '../utils') return utils;
+    if (name === '../hubWindows') return { registerAuxWindow: win => auxiliary.add(win) };
     return load.call(this, name, ...args);
   });
   const open = require('../lab/error-export.cjs').installErrorExport();
-  await open(null, host);
+  await open(null, {});
+  assert.deepEqual(utils.getHubWindows(), [host]);
   const event = { sender: picker.webContents, senderFrame: picker.webContents.mainFrame };
   const scopes = handlers.get('agy-lab:error-scopes')(event);
   assert.equal(scopes.current, 'root-a');
