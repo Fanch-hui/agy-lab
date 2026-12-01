@@ -6,10 +6,19 @@
 const { variantsFor } = require('./native-models.cjs');
 
 const ROLE_FLAG = 'orchestrator-model-roles';
-// When these are on, the CLI polls experiments from aicode.googleapis.com and may send generations
-// there, both outside CLOUD_CODE_URL: the next poll would restore Google's role lists and Lab
-// models would leave the proxy. It falls back to Cloud Code on its own, so this only keeps it there.
-const AICODE_ROUTING = new Set(['use-aicode-mendel', 'shadow-call-aicode-mendel', 'use-aicode-jetski-endpoint']);
+// Keep Lab's desktop and CLI language services on the Cloud Code transport so the local
+// proxy sees experiment polls and generations. Desktop role selection stays in the renderer.
+const AICODE_ROUTING = new Set([
+  'use-aicode-mendel', 'shadow-call-aicode-mendel', 'use-aicode-jetski-endpoint',
+  'use-aicode-preprod-endpoint', 'enable-inference-traffic-migration', 'shadow-call-aicode-models',
+]);
+
+function disableAicodeRouting(document) {
+  for (const item of document?.flags ?? []) {
+    if (AICODE_ROUTING.has(item?.name) && item.boolValue === true) item.boolValue = false;
+  }
+  return document;
+}
 
 function labModelNames(connections) {
   return connections.flatMap(connection => {
@@ -19,9 +28,7 @@ function labModelNames(connections) {
 }
 
 function allowLabRoles(document, connections) {
-  for (const item of document?.flags ?? []) {
-    if (AICODE_ROUTING.has(item?.name) && item.boolValue === true) item.boolValue = false;
-  }
+  disableAicodeRouting(document);
   const flag = document?.flags?.find(item => item?.name === ROLE_FLAG && typeof item.stringValue === 'string');
   if (!flag) return document;
   const roles = JSON.parse(flag.stringValue);
@@ -34,4 +41,4 @@ function allowLabRoles(document, connections) {
   return document;
 }
 
-module.exports = { allowLabRoles };
+module.exports = { allowLabRoles, disableAicodeRouting };

@@ -114,11 +114,15 @@ function messagesFor(request) {
           pendingCalls.push({ id: callId, name });
         } else if (part.thought && typeof part.text === 'string') {
           thought.push(part.text);
+        } else if ((part.thought || typeof part.thoughtSignature === 'string') &&
+                   Object.keys(part).every(key => key === 'thought' || key === 'thoughtSignature')) {
+          // Gemini may emit a redacted thought or standalone thoughtSignature part without text.
         } else {
           text.push(...contentParts([part]));
         }
       }
       const content = compactContent(text);
+      if (!content && !calls.length && !thought.length) continue;
       const message = { role: 'assistant', content: content || null };
       if (thought.length) message.reasoning_content = thought.join('');
       if (calls.length) message.tool_calls = calls;

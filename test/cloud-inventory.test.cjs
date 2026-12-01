@@ -132,16 +132,22 @@ test('logs every external call and describes each prefix variant once', t => {
   clearTimeout(inventory.timer);
 });
 
-test('experiment responses keep only the Orchestrator flags', () => {
+test('experiment responses keep Orchestrator and routing diagnostics without extra fields', () => {
   const inventory = new Inventory();
   const body = Buffer.from(JSON.stringify({ flags: [
     { name: 'orchestrator-model-roles', stringValue: '{"planner":["gemini-4-neon"]}' },
     { name: 'unrelated-flag', stringValue: 'private-value' },
     { name: 'enable-orchestrator-model-selection', boolValue: true },
+    { name: 'enable-inference-traffic-migration', boolValue: true, account: 'private-account' },
+    { name: 'plan-execute-config', stringValue: '{"executionModel":"MODEL_PLACEHOLDER_M669","account":"private-account"}' },
   ] }));
   inventory.sampleResponse('POST', '/v1internal:listExperiments', body, json);
   const [entry] = inventory.snapshot();
-  assert.deepEqual(entry.orchestratorFlags.map(flag => JSON.parse(flag).name),
-    ['orchestrator-model-roles', 'enable-orchestrator-model-selection']);
-  assert.doesNotMatch(JSON.stringify(entry), /private-value/);
+  assert.deepEqual(entry.orchestratorFlags.map(flag => JSON.parse(flag)), [
+    { name: 'orchestrator-model-roles', stringValue: '{"planner":["gemini-4-neon"]}' },
+    { name: 'enable-orchestrator-model-selection', boolValue: true },
+    { name: 'enable-inference-traffic-migration', boolValue: true },
+    { name: 'plan-execute-config', stringValue: '{"executionModel":"MODEL_PLACEHOLDER_M669"}' },
+  ]);
+  assert.doesNotMatch(JSON.stringify(entry), /private-value|private-account/);
 });

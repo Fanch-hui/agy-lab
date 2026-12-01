@@ -97,14 +97,35 @@ function decodeBody(buffer, encoding) {
 // Returns the JSON documents in a body: one for plain JSON, one per `data:` event for SSE.
 const MAX_FLAG_TEXT = 16 * 1024;
 
-// Returns the Orchestrator and aicode routing flags, as found, without other flags.
+function planExecuteFlag(name, stringValue) {
+  if (typeof stringValue !== 'string') return { name };
+  try {
+    const executionModel = JSON.parse(stringValue)?.executionModel;
+    if (typeof executionModel === 'string' && /^MODEL_[A-Z0-9_]{1,96}$/.test(executionModel)) {
+      return { name, stringValue: JSON.stringify({ executionModel }) };
+    }
+  } catch {
+    // The flag name is still useful when its value cannot be decoded.
+  }
+  return { name };
+}
+
+// Captures Orchestrator and routing flags; new diagnostics retain only known protocol fields.
 function orchestratorFlags(document, found = []) {
   if (Array.isArray(document)) {
     for (const item of document) orchestratorFlags(item, found);
   } else if (document && typeof document === 'object') {
     const name = ['name', 'flag', 'flagName', 'key', 'id'].map(key => document[key]).find(value => typeof value === 'string');
-    if (name && /orchestrator|aicode/i.test(name)) found.push(JSON.stringify(document).slice(0, MAX_FLAG_TEXT));
-    else for (const value of Object.values(document)) orchestratorFlags(value, found);
+    if (name && /orchestrator|aicode/i.test(name)) {
+      found.push(JSON.stringify(document).slice(0, MAX_FLAG_TEXT));
+    } else if (name === 'enable-inference-traffic-migration') {
+      const { boolValue } = document;
+      found.push(JSON.stringify(typeof boolValue === 'boolean' ? { name, boolValue } : { name }));
+    } else if (name === 'plan-execute-config') {
+      found.push(JSON.stringify(planExecuteFlag(name, document.stringValue)));
+    } else {
+      for (const value of Object.values(document)) orchestratorFlags(value, found);
+    }
   }
   return found;
 }

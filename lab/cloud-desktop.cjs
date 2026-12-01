@@ -3,6 +3,7 @@
 // The desktop's single Cloud Code proxy, with state in the Electron user data directory.
 const path = require('node:path');
 const { startCloudProxy } = require('./cloud-proxy.cjs');
+const { disableAicodeRouting } = require('./orchestrator-roles.cjs');
 
 let shared;
 
@@ -21,14 +22,17 @@ function nativeRoute() {
   const { createNativeRoute } = require('./native-route.cjs');
   const { PromptStability } = require('./prompt-stability.cjs');
   const data = app.getPath('userData');
-  return createNativeRoute({
-    listConnections: connections.listConnections,
-    getConnection: connections.resolveConnection,
-    generate,
-    slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
-    signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
-    stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
-  });
+  return {
+    ...createNativeRoute({
+      listConnections: connections.listConnections,
+      getConnection: connections.resolveConnection,
+      generate,
+      slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
+      signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
+      stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
+    }),
+    rewriteExperiments: disableAicodeRouting,
+  };
 }
 
 // The proxy in front of `officialEndpoint`, started once per process.

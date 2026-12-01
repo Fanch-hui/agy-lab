@@ -34,6 +34,33 @@ test('pairs tool results sent in model-role contents', () => {
   ]);
 });
 
+test('replays a Gemini handoff to ChatGPT without empty thought items', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const connection = { authType: 'siwc', model: 'gpt-6' };
+  const call = { functionCall: { name: 'exit_plan_mode', args: { plan: 'Update the sample.' } } };
+  const result = { functionResponse: { name: 'exit_plan_mode', response: 'Plan mode is off.' } };
+  const request = { contents: [
+    { role: 'user', parts: [{ text: 'Update the sample.' }] },
+    { role: 'model', parts: [{ thought: true, thoughtSignature: 'sig' }] },
+    { role: 'model', parts: [{ thoughtSignature: 'sig' }] },
+    { role: 'model', parts: [call] },
+    { role: 'model', parts: [result] },
+  ] };
+  assert.deepEqual(messagesFor(request).map(message => message.role), ['user', 'assistant', 'tool']);
+  assert.deepEqual(requestFor(connection, request).input, [
+    { role: 'user', content: 'Update the sample.' },
+    { type: 'function_call', call_id: 'call_history_1', name: 'exit_plan_mode', arguments: '{"plan":"Update the sample."}' },
+    { type: 'function_call_output', call_id: 'call_history_1', output: 'Plan mode is off.' },
+  ]);
+
+  const inlineData = { mimeType: 'application/pdf', data: 'AA==' };
+  for (const part of [{ inlineData }, { thought: true, inlineData }]) {
+    const attachment = { contents: [{ role: 'model', parts: [part] }] };
+    assert.throws(() => messagesFor(attachment), /does not support this message attachment/);
+    assert.throws(() => requestFor(connection, attachment), /does not support this message attachment/);
+  }
+});
+
 test('sends a model-role tool attachment in Chat and Responses requests', () => {
   const request = { contents: [
     { role: 'user', parts: [{ text: 'Describe the screenshot.' }] },
