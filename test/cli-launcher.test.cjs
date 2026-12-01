@@ -21,12 +21,17 @@ test('the CLI initializes its own catalogue and asks headless users to select a 
   const dir = temporary(t);
   const env = { HOME: dir, AGY_LAB_CLI_HOME: path.join(dir, 'config'), PATH: process.env.PATH };
   const cli = (...args) => run(process.execPath, [path.resolve(__dirname, '../lab/cli-launcher.cjs'), ...args], { env });
+  await assert.rejects(cli('--remote-control'), /agy-lab mode google/);
+  for (const flags of [[], ['--new-project'], ['--model', 'work'], ['--']]) {
+    await assert.rejects(cli(...flags, 'remote-control', 'status'), /仅支持当前会话远控/);
+  }
   const { stdout } = await cli('init');
   const file = path.join(env.AGY_LAB_CLI_HOME, 'connections.json');
   assert.equal(stdout.trim(), file);
   fs.writeFileSync(file, JSON.stringify(['one', 'two'].map(id => ({ id, model: id, baseUrl: 'http://localhost:8000/v1' }))));
   assert.match((await cli('models')).stdout, /agy-ext-one/);
   await assert.rejects(cli('-p', 'hello'), /agy-lab models/);
+  await assert.rejects(cli('--remote-control=false', '-p', 'remote-control'), /agy-lab models/);
   await assert.rejects(cli('--model', 'Orchestrator (Neon)', '-p', 'hello'), /原生 Orchestrator/);
   assert.deepEqual(fs.readdirSync(env.AGY_LAB_CLI_HOME), ['connections.json']);
 });
@@ -110,7 +115,9 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: true }));
   const calls = [];
   const server = http.createServer(async (req, res) => {
-    for await (const chunk of req) calls.push(chunk);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    calls.push({ model: JSON.parse(Buffer.concat(chunks)).model, auth: req.headers.authorization });
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     const event = { choices: [{ index: 0, delta: { content: 'SPLIT_OK' }, finish_reason: 'stop' }] };
     res.end('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n');
@@ -137,7 +144,17 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   assert.deepEqual(args.slice(-4), ['--model', 'agy-ext-work', '-p', 'hello']);
   assert.ok(!args.includes('--settings'));
   assert.match(text, /SPLIT_OK/);
-  assert.match(Buffer.concat(calls).toString(), /"model":"fixture"/);
+  assert.deepEqual(calls, [{ model: 'fixture', auth: 'Bearer local-only-test' }]);
+  await assert.rejects(cli('--remote-control', '-p', 'hello'), /需要交互终端/);
+  await assert.rejects(cli('--remote-control', 'remote-control', 'status'), /仅支持当前会话远控/);
+  await cli('--remote-control', '--model', 'work', '-i', 'remote-control');
+  const remote = JSON.parse(fs.readFileSync(report, 'utf8'));
+  assert.deepEqual(remote.args, ['--gemini_dir', path.join(data, 'gemini'), '--app_data_dir', 'agy-lab-cli',
+    '--model', 'agy-ext-work', '--remote-control', '-i', 'remote-control']);
+  assert.equal(remote.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, '1');
+  assert.equal(remote.env.TEST_PROVIDER_KEY, undefined);
+  assert.match(remote.text, /SPLIT_OK/);
+  assert.deepEqual(calls[1], { model: 'fixture', auth: 'Bearer local-only-test' });
   fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: false }));
   await assert.rejects(cli('mode', 'google'), /不支持 Google 登录/);
 });

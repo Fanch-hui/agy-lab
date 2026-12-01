@@ -15,6 +15,7 @@ agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新�
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
 agy-lab chatgpt [list|login|use|logout]  管理 ChatGPT 订阅账号
 agy-lab mode [google|local]     查看或切换登录方式
+agy-lab --remote-control        在 Google 模式下用浏览器接管当前交互会话
 `;
 // The CLI's own default (main.main); enterprise accounts would need cloudcode-pa instead.
 const CLOUD_CODE_UPSTREAM = 'https://daily-cloudcode-pa.googleapis.com';
@@ -27,25 +28,36 @@ const MODE_HINT = 'agy-lab mode google   使用 Google 登录，Google 模型与
 const MODEL_HINT = '运行 agy-lab models 查看可用模型，再用 agy-lab --model <ID> 选择。';
 const ROLE_LIMIT = '本地模式不支持原生 Orchestrator。运行 agy-lab mode google 改用 Google 登录模式。';
 const VALUE_FLAGS = new Set(['add-dir', 'agent', 'conversation', 'r', 'resume', 'effort', 'i', 'input-format',
-  'json-schema', 'log-file', 'mode', 'model', 'new-project', 'output-format', 'p', 'print', 'print-timeout',
+  'json-schema', 'log-file', 'mode', 'model', 'output-format', 'p', 'print', 'print-timeout',
   'project', 'prompt', 'prompt-interactive']);
 
 function sessionOptions(args) {
   let model;
+  let command;
+  let remoteControl = false;
   let print = false;
   const forwarded = [];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') {
+      command ??= args[i + 1];
       forwarded.push(...args.slice(i));
       break;
     }
     forwarded.push(arg);
     const flag = /^--?([^=]+)(?:=([\s\S]*))?$/.exec(arg);
-    if (!flag) continue;
+    if (!flag) {
+      command ??= arg;
+      continue;
+    }
     const [, name, inline] = flag;
-    if (['settings', 'gemini_dir', 'app_data_dir', 'remote-agent', 'remote-control'].includes(name)) {
+    if (['settings', 'gemini_dir', 'app_data_dir', 'remote-agent'].includes(name)) {
       throw new Error('agy-lab 管理本机专用配置，不能指定 ' + arg.split('=')[0] + '。');
+    }
+    if (name === 'remote-control') {
+      // Leave flag parsing to agy; explicit false values do not request a remote session.
+      remoteControl = !['0', 'f', 'F', 'false', 'False', 'FALSE'].includes(inline);
+      continue;
     }
     if (!VALUE_FLAGS.has(name)) continue;
     const value = inline ?? args[++i];
@@ -58,7 +70,7 @@ function sessionOptions(args) {
     }
     if (['p', 'print', 'prompt', 'input-format'].includes(name)) print = true;
   }
-  return { model, print, forwarded };
+  return { model, print, forwarded, command, remoteControl };
 }
 
 function selectModel(models, requested, profile, headless) {
@@ -172,9 +184,6 @@ async function main(args, directory = __dirname) {
     if (args[0] !== '--version') console.log(HELP);
     return launch(binary, [...profile, ...args], env);
   }
-  if (['update', 'install', 'remote-control'].includes(args[0])) {
-    throw new Error('agy-lab 管理本机专用配置。更新 CLI 请使用独立安装脚本。');
-  }
   // The keychain is touched only when a ChatGPT command or connection needs it.
   let chatgpt;
   const account = () => (chatgpt ??= createCliChatgpt(data));
@@ -197,6 +206,19 @@ async function main(args, directory = __dirname) {
     return problems.length ? 1 : 0;
   }
   const options = sessionOptions(args);
+  if (options.command === 'remote-control') {
+    throw new Error('Lab 仅支持当前会话远控。请用 agy-lab --remote-control 启动交互会话。');
+  }
+  if (['update', 'install'].includes(options.command)) {
+    throw new Error('agy-lab 管理本机专用配置。更新 CLI 请使用独立安装脚本。');
+  }
+  const googleMode = readMode(data) === 'google';
+  if (options.remoteControl && !googleMode) {
+    throw new Error('当前会话远控需要 Google 登录。请先运行 agy-lab mode google。');
+  }
+  if (options.remoteControl && options.print) {
+    throw new Error('当前会话远控需要交互终端，请使用 agy-lab --remote-control。');
+  }
   const capabilities = new Set([...connections.credentialEnvNames(), ...AUTH_OVERRIDES].map(name =>
     process.platform === 'win32' ? name.toUpperCase() : name));
   for (const name of Object.keys(env)) {
@@ -204,7 +226,7 @@ async function main(args, directory = __dirname) {
   }
   const noProxy = [env.NO_PROXY, env.no_proxy, '127.0.0.1', 'localhost'].filter(Boolean).join(',');
   env.NO_PROXY = env.no_proxy = noProxy;
-  if (readMode(data) === 'google' && !(args.length === 1 && args[0] === 'models')) {
+  if (googleMode && !(args.length === 1 && args[0] === 'models')) {
     if (!googleLogin) throw new Error('此构建不支持 Google 登录。运行 agy-lab mode local 切回本地模式。');
     return launchGoogle({ binary, profile, env, data, connections, options });
   }
