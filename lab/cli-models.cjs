@@ -1,8 +1,11 @@
 'use strict';
 
 // Queries providers for their model lists and records the results in connections.json.
+const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { discoverModels } = require('./model-discovery.cjs');
 const { CHATGPT, parseRows, readRows, writeRows } = require('./cli-config.cjs');
+const { withCliLock } = require('./cli-lock.cjs');
 
 const USAGE = 'agy-lab discover <连接 ID | chatgpt> [--add <模型>...]';
 
@@ -17,6 +20,10 @@ function sourceFields(raw) {
     .map(key => [key, raw[key]]));
 }
 
+function sameConnection(left, right) {
+  return sourceKey(left) === sourceKey(right) && left.wireApi === right.wireApi;
+}
+
 function newId(model, taken) {
   const base = model.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'model';
   if (!taken.has(base)) return base;
@@ -27,13 +34,19 @@ function newId(model, taken) {
 }
 
 // Desktop keeps a size the user set and replaces reported reasoning levels on every fetch.
-function applyReport(raw, reported) {
-  if (reported.reasoningEfforts?.length) raw.reasoningEfforts = reported.reasoningEfforts;
-  else delete raw.reasoningEfforts;
-  if (raw.contextTokens === undefined && reported.contextTokens) raw.contextTokens = reported.contextTokens;
+function applyReport(raw, reported, previous = raw) {
+  if (isDeepStrictEqual(raw.reasoningEfforts, previous.reasoningEfforts)) {
+    if (reported.reasoningEfforts?.length) raw.reasoningEfforts = reported.reasoningEfforts;
+    else delete raw.reasoningEfforts;
+  }
+  if (raw.contextTokens === undefined && previous.contextTokens === undefined && reported.contextTokens) {
+    raw.contextTokens = reported.contextTokens;
+  }
 }
 
 function createModelCatalog(directory, connections) {
+  const configFile = path.join(directory, 'connections.json');
+
   async function fetchFor(row, signal) {
     const connection = await connections.getConnection(row.id, signal);
     return discoverModels(connection, signal);
@@ -50,28 +63,47 @@ function createModelCatalog(directory, connections) {
   }
 
   async function add(target, models, signal) {
+    const previousRows = parseRows(readRows(directory));
+    const source = target === CHATGPT ? undefined : previousRows.find(row => row.id === target);
+    if (target !== CHATGPT && !source) throw new Error(`没有 ID 为 ${target} 的连接。` + USAGE);
     const available = new Map((await discover(target, signal)).map(model => [model.id, model]));
     const missing = models.filter(model => !available.has(model));
     if (missing.length) throw new Error(`服务未提供这些模型：${missing.join(', ')}`);
-    const values = readRows(directory);
-    const template = target === CHATGPT ? { auth: CHATGPT } : sourceFields(values.find(raw => raw.id === target));
-    const taken = new Set(values.map(raw => raw.id));
-    const added = [];
-    for (const model of new Set(models)) {
-      const raw = { id: newId(model, taken), model, ...template };
-      taken.add(raw.id);
-      applyReport(raw, available.get(model));
-      values.push(raw);
-      added.push(raw.id);
-    }
-    writeRows(directory, values);
-    return added;
+    return withCliLock(configFile, () => {
+      const values = readRows(directory);
+      const current = parseRows(values);
+      const index = current.findIndex(row => row.id === target);
+      if (source && (index < 0 || !sameConnection(source, current[index]))) {
+        throw new Error('模型连接已更改，请重新获取模型列表。');
+      }
+      const template = target === CHATGPT ? { auth: CHATGPT } : sourceFields(values[index]);
+      const added = [];
+      const taken = new Set(values.map(raw => raw.id));
+      let changed = false;
+      for (const model of new Set(models)) {
+        const existing = current.find(row => row.model === model &&
+          (source ? sameConnection(row, source) : row.authType === 'siwc'));
+        if (existing) {
+          added.push(existing.id);
+          continue;
+        }
+        const raw = { id: newId(model, taken), model, ...template };
+        taken.add(raw.id);
+        applyReport(raw, available.get(model));
+        values.push(raw);
+        current.push(parseRows([raw])[0]);
+        added.push(raw.id);
+        changed = true;
+      }
+      if (changed) writeRows(directory, values);
+      return added;
+    }, signal);
   }
 
   // Updates every connection from one request per service; failures are reported per service.
   async function refresh(signal) {
-    const values = readRows(directory);
-    const rows = parseRows(values);
+    const previous = readRows(directory);
+    const rows = parseRows(previous);
     const groups = new Map();
     for (const [index, row] of rows.entries()) {
       const key = sourceKey(row);
@@ -79,21 +111,37 @@ function createModelCatalog(directory, connections) {
       groups.get(key).push(index);
     }
     const report = [];
+    const updates = new Map();
     for (const indexes of groups.values()) {
       let models;
       try {
         models = new Map((await fetchFor(rows[indexes[0]], signal)).map(model => [model.id, model]));
       } catch (error) {
+        signal?.throwIfAborted();
         report.push(`${indexes.map(index => rows[index].id).join(', ')}：${error.message}`);
         continue;
       }
       for (const index of indexes) {
         const reported = models.get(rows[index].model);
-        if (reported) applyReport(values[index], reported);
+        if (reported) updates.set(rows[index].id, { row: rows[index], raw: previous[index], reported });
         else report.push(`${rows[index].id}：服务未列出模型 ${rows[index].model}`);
       }
     }
-    writeRows(directory, values);
+    if (!updates.size) return report;
+    await withCliLock(configFile, () => {
+      const values = readRows(directory);
+      const current = parseRows(values);
+      let changed = false;
+      for (const [index, row] of current.entries()) {
+        const update = updates.get(row.id);
+        if (update && row.model === update.row.model && sameConnection(row, update.row)) {
+          const before = structuredClone(values[index]);
+          applyReport(values[index], update.reported, update.raw);
+          if (!isDeepStrictEqual(values[index], before)) changed = true;
+        }
+      }
+      if (changed) writeRows(directory, values);
+    }, signal);
     return report;
   }
 

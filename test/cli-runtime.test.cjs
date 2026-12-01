@@ -35,15 +35,19 @@ function events(items) {
   return items.map(item => `data: ${JSON.stringify(item)}\n\n`).join('') + 'data: [DONE]\n\n';
 }
 
-async function separateRuntime(t, state, connection) {
+async function separateRuntime(t, state, connection, mode = 'local') {
   const script = `
-    const { startCliRuntime } = require(process.env.AGY_RUNTIME_MODULE);
+    const { startCliRuntime, startCliCloudProxy } = require(process.env.AGY_RUNTIME_MODULE);
     const connection = JSON.parse(process.env.AGY_FIXTURE_CONNECTION);
-    startCliRuntime({
+    const connections = {
       listConnections: () => [connection],
       getConnection: async () => connection,
-    }, process.env.AGY_FIXTURE_STATE).then(runtime => {
-      process.send({ port: runtime.port, key: runtime.key });
+    };
+    const state = process.env.AGY_FIXTURE_STATE;
+    const ready = process.env.AGY_FIXTURE_MODE === 'local' ? startCliRuntime(connections, state)
+      : startCliCloudProxy(connections, state, new URL(connection.baseUrl).origin);
+    ready.then(runtime => {
+      process.send({ port: runtime.port, key: runtime.key, url: runtime.url });
       process.once('message', () => runtime.close().then(() => process.exit(0)));
     }).catch(error => {
       console.error(error.message);
@@ -56,6 +60,7 @@ async function separateRuntime(t, state, connection) {
       AGY_RUNTIME_MODULE: path.resolve(__dirname, '../lab/cli-runtime.cjs'),
       AGY_FIXTURE_CONNECTION: JSON.stringify(connection),
       AGY_FIXTURE_STATE: state,
+      AGY_FIXTURE_MODE: mode,
     },
   });
   t.after(() => { if (child.exitCode === null) child.kill(); });
@@ -74,8 +79,82 @@ async function separateRuntime(t, state, connection) {
 
 function replyParts(stream) {
   return stream.trim().split(/\r?\n\r?\n/).map(event => JSON.parse(event.slice(6)))
-    .flatMap(event => event.candidates?.[0]?.content?.parts || []);
+    .flatMap(event => (event.response || event).candidates?.[0]?.content?.parts || []);
 }
+
+function sessionInstruction(state, id, rule) {
+  const directory = path.join(state, 'gemini', 'agy-lab-cli');
+  return { parts: [{ text: [
+    `App Data Directory: ${directory}\nConversation ID: ${id}\nArtifact Directory Path: ${path.join(directory, 'brain', id)}`,
+    'Common instruction one.', 'Common instruction two.', 'Common instruction three.',
+    `Active rule: ${rule}.`, 'Common instruction four.',
+  ].join('\n\n') }] };
+}
+
+test('local sessions route independently and adopt lasting instruction changes', async t => {
+  const state = stateDirectory(t);
+  const calls = [];
+  const provider = await serve(async (req, res) => {
+    const bytes = [];
+    for await (const chunk of req) bytes.push(chunk);
+    calls.push({ headers: req.headers, body: JSON.parse(Buffer.concat(bytes)) });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events([{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }]));
+  });
+  t.after(() => provider.close());
+  const connection = { id: '12345678-abcd', model: 'runtime-test', baseUrl: provider.url + '/v1' };
+  const runtime = await startCliRuntime({ listConnections: () => [connection], getConnection: async () => connection }, state);
+  t.after(() => runtime.close());
+  const firstId = '11111111-1111-4111-8111-111111111111';
+  const secondId = '22222222-2222-4222-8222-222222222222';
+  async function send(id, rule, systemInstruction = sessionInstruction(state, id, rule), currentRuntime = runtime) {
+    const endpoint = `http://127.0.0.1:${currentRuntime.port}/v1beta/models/agy-ext-12345678abcd:streamGenerateContent`;
+    const response = await fetch(endpoint, {
+      method: 'POST', headers: { 'x-goog-api-key': currentRuntime.key },
+      body: JSON.stringify({
+        sessionId: 'caller-supplied-session-id', systemInstruction,
+        contents: [{ role: 'user', parts: [{ text: 'same input' }] }],
+        tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT' } }] }],
+      }),
+    });
+    assert.equal(response.status, 200);
+    await response.text();
+  }
+  await send(firstId, 'old');
+  await send(secondId, 'other');
+  await send(firstId, 'new');
+  await send(secondId, 'other');
+  await send(firstId, 'new');
+  await send(firstId, 'new');
+  const firstRoute = calls[0].headers['x-session-id'];
+  const secondRoute = calls[1].headers['x-session-id'];
+  assert.ok(firstRoute);
+  assert.ok(secondRoute);
+  assert.notEqual(firstRoute, secondRoute);
+  assert.deepEqual(calls.map(call => call.headers['x-session-id']), [
+    firstRoute, secondRoute, firstRoute, secondRoute, firstRoute, firstRoute,
+  ]);
+  assert.match(calls[2].body.messages[0].content, /Active rule: old/);
+  assert.match(calls[2].body.messages.at(-1).content, /Active rule: new/);
+  assert.match(calls[3].body.messages[0].content, /Active rule: other/);
+  for (const call of calls.slice(4)) {
+    assert.match(call.body.messages[0].content, /Active rule: new/);
+    assert.doesNotMatch(call.body.messages.at(-1).content, /System instructions update/);
+  }
+  const untrusted = sessionInstruction(state, firstId, 'old');
+  untrusted.parts[0].text = untrusted.parts[0].text.replace('Artifact Directory Path:', 'Unknown Path:');
+  await send(firstId, 'old', untrusted);
+  assert.equal(calls.at(-1).headers['x-session-id'], undefined);
+  const secondRuntime = await separateRuntime(t, state, connection);
+  const previousCalls = calls.length;
+  await Promise.all([
+    send(firstId, 'new'),
+    send(secondId, 'other', sessionInstruction(state, secondId, 'other'), secondRuntime),
+  ]);
+  assert.deepEqual(calls.slice(previousCalls).map(call => call.headers['x-session-id']).sort(),
+    [firstRoute, secondRoute].sort());
+  await secondRuntime.close();
+});
 
 test('independent CLI runtime uses its configured provider for tool calls', async t => {
   const state = stateDirectory(t);
@@ -167,7 +246,7 @@ test('closing the runtime cancels an active provider request', async t => {
   await assert.rejects(fetch(endpoint));
 });
 
-test('concurrent CLI runtimes persist independent reasoning and restore it after restart', async t => {
+async function concurrentCliState(t, mode) {
   const state = stateDirectory(t);
   const calls = [];
   const provider = await serve(async (req, res) => {
@@ -187,32 +266,147 @@ test('concurrent CLI runtimes persist independent reasoning and restore it after
   t.after(() => provider.close());
   const connection = { id: '12345678-abcd', model: 'runtime-test', baseUrl: provider.url + '/v1', wireApi: 'responses' };
   const [first, second] = await Promise.all([
-    separateRuntime(t, state, connection),
-    separateRuntime(t, state, connection),
+    separateRuntime(t, state, connection, mode),
+    separateRuntime(t, state, connection, mode),
   ]);
-  const send = (runtime, contents) => fetch(
-    `http://127.0.0.1:${runtime.port}/v1beta/models/agy-ext-12345678abcd:streamGenerateContent`,
-    { method: 'POST', headers: { 'x-goog-api-key': runtime.key }, body: JSON.stringify({ contents }) },
-  ).then(response => response.text());
+  async function send(runtime, session, names, contents) {
+    const model = 'agy-ext-12345678abcd';
+    const tools = [{ functionDeclarations: names.map(name => ({ name, parameters: { type: 'OBJECT' } })) }];
+    const request = { contents, tools };
+    const options = { method: 'POST', headers: { 'content-type': 'application/json' } };
+    let url;
+    if (mode === 'local') {
+      url = `http://127.0.0.1:${runtime.port}/v1beta/models/${model}:streamGenerateContent`;
+      options.headers['x-goog-api-key'] = runtime.key;
+      options.body = JSON.stringify(request);
+    } else {
+      url = runtime.url + '/v1internal:streamGenerateContent';
+      options.body = JSON.stringify({ model, request: { ...request, sessionId: session } });
+    }
+    const response = await fetch(url, options);
+    const stream = await response.text();
+    assert.equal(response.status, 200, stream);
+    return stream;
+  }
   const user = { role: 'user', parts: [{ text: 'Read a file' }] };
-  const [firstResponse, secondResponse] = await Promise.all([send(first, [user]), send(second, [user])]);
+  const [firstResponse, secondResponse] = await Promise.all([
+    send(first, 'a', ['read_file', 'first_tool'], [user]),
+    send(second, 'b', ['read_file', 'second_tool'], [user]),
+  ]);
   const [firstCall] = replyParts(firstResponse);
   const [secondCall] = replyParts(secondResponse);
-  assert.notEqual(firstCall.thoughtSignature, secondCall.thoughtSignature);
+  if (mode === 'local') assert.notEqual(firstCall.thoughtSignature, secondCall.thoughtSignature);
   await Promise.all([first.close(), second.close()]);
 
-  const resumed = await separateRuntime(t, state, connection);
+  const resumed = await separateRuntime(t, state, connection, mode);
   for (const [index, call] of [firstCall, secondCall].entries()) {
     const callNumber = Number(call.functionCall.id.split('_').at(-1));
     const result = { role: 'user', parts: [{ functionResponse: {
       id: call.functionCall.id, name: 'read_file', response: { text: 'file contents' },
     } }] };
-    await send(resumed, [user, { role: 'model', parts: [call] }, result]);
+    await send(resumed, index === 0 ? 'a' : 'b', ['read_file'], [user, { role: 'model', parts: [call] }, result]);
     assert.ok(calls[index + 2].input.some(item =>
       item.type === 'reasoning' && item.encrypted_content === 'private-reasoning-' + callNumber));
+    assert.deepEqual(calls[index + 2].tools.map(tool => tool.name).sort(), ['first_tool', 'read_file', 'second_tool']);
   }
-  assert.equal(fs.readdirSync(path.join(state, 'signatures')).length, 2);
   await resumed.close();
+}
+
+for (const mode of ['google', 'local']) {
+  test(`${mode} CLI processes merge tools and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
+}
+
+test('existing local reasoning references survive when session routing is introduced', async t => {
+  const state = stateDirectory(t);
+  const calls = [];
+  const provider = await serve(async (req, res) => {
+    const bytes = [];
+    for await (const chunk of req) bytes.push(chunk);
+    calls.push(JSON.parse(Buffer.concat(bytes)));
+    const output = calls.length === 1 ? [
+      { type: 'reasoning', encrypted_content: 'existing-private-reasoning' },
+      { type: 'function_call', call_id: 'call_existing', name: 'read_file', arguments: '{}' },
+    ] : [];
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events([{ type: 'response.completed', response: { status: 'completed', output } }]));
+  });
+  t.after(() => provider.close());
+  const connection = { id: '12345678-abcd', model: 'runtime-test', baseUrl: provider.url + '/v1', wireApi: 'responses' };
+  const send = (runtime, body) => fetch(
+    `http://127.0.0.1:${runtime.port}/v1beta/models/agy-ext-12345678abcd:streamGenerateContent`,
+    { method: 'POST', headers: { 'x-goog-api-key': runtime.key }, body: JSON.stringify(body) },
+  ).then(response => response.text());
+  const user = { role: 'user', parts: [{ text: 'Read a file' }] };
+  const oldRuntime = await separateRuntime(t, state, connection);
+  const [call] = replyParts(await send(oldRuntime, { contents: [user] }));
+  await oldRuntime.close();
+  const resumed = await separateRuntime(t, state, connection);
+  const result = { role: 'user', parts: [{ functionResponse: {
+    id: call.functionCall.id, name: 'read_file', response: { text: 'file contents' },
+  } }] };
+  await send(resumed, {
+    systemInstruction: sessionInstruction(state, '11111111-1111-4111-8111-111111111111', 'new'),
+    contents: [user, { role: 'model', parts: [call] }, result],
+  });
+  assert.ok(calls[1].input.some(item =>
+    item.type === 'reasoning' && item.encrypted_content === 'existing-private-reasoning'));
+  await resumed.close();
+});
+
+test('official CLI uses the same cache route when continuing or resuming a session', {
+  skip: !process.env.AGY_TEST_CLI || process.platform === 'win32', timeout: 90000,
+}, async t => {
+  const state = stateDirectory(t);
+  const calls = [];
+  const provider = await serve(async (req, res) => {
+    const bytes = [];
+    for await (const chunk of req) bytes.push(chunk);
+    calls.push({ headers: req.headers, body: JSON.parse(Buffer.concat(bytes)) });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(events([{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }]));
+  });
+  t.after(() => provider.close());
+  const connection = { id: '12345678-abcd', model: 'runtime-test', baseUrl: provider.url + '/v1' };
+  const runtime = await startCliRuntime({ listConnections: () => [connection], getConnection: async () => connection }, state);
+  t.after(() => runtime.close());
+  const id = 'agy-ext-12345678abcd';
+  const config = path.join(state, 'settings.json');
+  fs.writeFileSync(config, JSON.stringify({
+    modelProvider: 'gemini',
+    customModelsConfig: { customModels: {
+      [id]: { modelName: `gemini-api://127.0.0.1:${runtime.port}/models/${id}`, label: 'Runtime test' },
+    } },
+  }));
+  const env = {
+    PATH: process.env.PATH, HOME: state, TMPDIR: state, USERPROFILE: state,
+    NO_PROXY: '127.0.0.1,localhost', HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1',
+    GEMINI_API_KEY: runtime.key, GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${runtime.port}`,
+    AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+  };
+  const base = ['--gemini_dir', path.join(state, 'gemini'), '--app_data_dir', 'agy-lab-cli',
+    '--settings', config, '--model', id];
+  const invoke = (flags, prompt) => run(process.env.AGY_TEST_CLI, [...base, ...flags, '-p', prompt], {
+    cwd: state, env, timeout: 30000,
+  });
+  await invoke([], 'First session');
+  await invoke([], 'Second session');
+  const ids = calls.slice(0, 2).map(call =>
+    /^Conversation ID: ([0-9a-f-]{36})$/m.exec(call.body.messages[0].content)?.[1]);
+  assert.ok(ids[0]);
+  assert.ok(ids[1]);
+  assert.notEqual(ids[0], ids[1]);
+  await invoke(['--conversation', ids[0]], 'Resume first session');
+  await invoke(['--resume', ids[1]], 'Resume second session');
+  await invoke(['--continue'], 'Continue second session');
+  assert.equal(calls.length, 5);
+  const firstRoute = calls[0].headers['x-session-id'];
+  const secondRoute = calls[1].headers['x-session-id'];
+  assert.ok(firstRoute);
+  assert.ok(secondRoute);
+  assert.notEqual(firstRoute, secondRoute);
+  assert.deepEqual(calls.map(call => call.headers['x-session-id']), [
+    firstRoute, secondRoute, firstRoute, secondRoute, secondRoute,
+  ]);
 });
 
 test('official CLI executes a tool within the independent runtime', {

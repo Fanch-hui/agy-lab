@@ -323,4 +323,4 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, resourc
   }
   return { signIn, signOut, getStatus, getSubject: () => read().subject, getAccessToken };
 }
-module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, formatSiwcError };
+module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, formatSiwcError, waitForSiwcOperation: wait };

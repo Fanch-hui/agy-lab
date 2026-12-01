@@ -2,6 +2,7 @@
 
 const { timingSafeEqual } = require('node:crypto');
 const { readBody } = require('./http-body.cjs');
+const { cliConversationId } = require('./cli-session.cjs');
 const { variantsFor } = require('./native-models.cjs');
 const { CLI_SIGNATURE_PREFIX, PLACEHOLDER_SIGNATURE } = require('./native-signatures.cjs');
 
@@ -20,7 +21,7 @@ function matchesToken(value, token) {
 
 // This endpoint only accepts Lab's local capability key; provider credentials are resolved
 // by the existing native route and do not come from the caller's request headers.
-function createCliHandler({ route, listConnections, token }) {
+function createCliHandler({ route, listConnections, token, appDataDir }) {
   const accessKey = Buffer.from(token);
   if (!accessKey.length) throw new Error('CLI access key is required');
 
@@ -77,9 +78,10 @@ function createCliHandler({ route, listConnections, token }) {
         }
       }
     }
-    // A desktop conversation ID is private to Cloud Code and is absent from Gemini REST.
+    // Gemini REST has no session field; use the CLI's own session metadata for cache routing.
+    const cacheSessionId = cliConversationId(generation.systemInstruction, appDataDir);
     delete generation.sessionId;
-    await route.handle({ model: match[1], request: generation }, response, { geminiRest: true });
+    await route.handle({ model: match[1], request: generation }, response, { geminiRest: true, cacheSessionId });
   }
 
   return function cliHandler(request, response) {

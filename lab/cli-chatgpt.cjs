@@ -5,8 +5,9 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createSiwcAccounts } = require('./siwc-accounts.cjs');
-const { SIWC_ISSUER } = require('./siwc.cjs');
+const { SIWC_ISSUER, createSiwcAuth, waitForSiwcOperation } = require('./siwc.cjs');
 const { createKeyringEncryption } = require('./cli-keyring.cjs');
+const { withCliLock } = require('./cli-lock.cjs');
 
 const USAGE = 'agy-lab chatgpt [list | login [序号] | use <序号> | logout <序号>]';
 
@@ -23,14 +24,50 @@ function openUrl(href) {
   child.unref();
 }
 
+function createLockedAuth(options) {
+  const auth = createSiwcAuth(options);
+  const locked = (operation, signal) => withCliLock(options.storageFile, operation, signal);
+  return {
+    ...auth,
+    getAccessToken(signal) {
+      signal?.throwIfAborted();
+      // Refresh continues after a request is cancelled; its lock must remain held until
+      // the provider's response has been written, or another CLI can reuse the old token.
+      return waitForSiwcOperation(locked(() => {
+        signal?.throwIfAborted();
+        return auth.getAccessToken();
+      }, signal), signal);
+    },
+    signIn(settings = {}) {
+      settings.signal?.throwIfAborted();
+      return locked(() => {
+        settings.signal?.throwIfAborted();
+        return auth.signIn(settings);
+      }, settings.signal);
+    },
+    signOut() {
+      return locked(() => auth.signOut());
+    },
+  };
+}
+
 function createCliChatgpt(directory, { encryption = createKeyringEncryption(directory), openBrowser = openUrl } = {}) {
-  const accounts = createSiwcAccounts({ directory: path.join(directory, 'chatgpt'), encryption });
+  const accounts = createSiwcAccounts({ directory: path.join(directory, 'chatgpt'), encryption, createAuth: createLockedAuth });
   // Surfaces the keychain's own error; siwc only reports that secure storage is unavailable.
-  const ready = () => encryption.masterKey();
+  let keyReady = false;
+  const ready = async signal => {
+    if (keyReady) return;
+    await withCliLock(encryption.keyLockResource ?? path.join(directory, 'credential-key'), () => {
+      if (keyReady) return;
+      encryption.masterKey();
+      keyReady = true;
+    }, signal);
+  };
   return {
     accounts,
     async getAccessToken(signal) {
-      ready();
+      signal?.throwIfAborted();
+      await ready(signal);
       return accounts.getAccessToken(signal);
     },
     ready,
@@ -70,7 +107,7 @@ async function runChatgptCommand(args, chatgpt, print = console.log) {
   const { accounts, openBrowser } = chatgpt;
   const [action = 'list', target, ...rest] = args;
   if (rest.length) throw new Error(USAGE);
-  chatgpt.ready();
+  await chatgpt.ready();
   if (action === 'list' && target === undefined) return print(describe(accounts.list()));
   if (action === 'login') {
     const signIn = target === undefined

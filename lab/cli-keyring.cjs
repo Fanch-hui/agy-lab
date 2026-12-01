@@ -4,6 +4,7 @@
 // standing in for Electron safeStorage. Files keep only ciphertext; the key never touches disk
 // in clear text and never appears on a command line.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { createCipheriv, createDecipheriv, randomBytes } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
@@ -104,6 +105,12 @@ function createKeyringEncryption(directory, backend = platformBackend(directory)
   }
 
   return {
+    get keyLockResource() {
+      if (backend === macBackend || backend === linuxBackend) {
+        return path.join(os.userInfo().homedir, '.agy-lab-cli', 'credential-key');
+      }
+      return backend.keyLockResource ?? path.join(directory, 'credential-key');
+    },
     masterKey,
     isAvailable() {
       try {

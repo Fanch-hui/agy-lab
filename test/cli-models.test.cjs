@@ -6,6 +6,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
+const { spawn } = require('node:child_process');
 const test = require('node:test');
 const { openCliConnections } = require('../lab/cli-config.cjs');
 const { createKeyringEncryption } = require('../lab/cli-keyring.cjs');
@@ -138,4 +139,142 @@ test('discover adds provider models with their reported settings and refresh kee
   const refreshed = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(refreshed[0].contextTokens, 32000);
   assert.deepEqual(refreshed[1].reasoningEfforts, ['low', 'high']);
+});
+
+test('a pending refresh preserves concurrent adds, edits, deletions and source changes', async t => {
+  const dir = directory(t);
+  const replies = [];
+  let received;
+  const server = http.createServer((req, res) => {
+    replies.push(res);
+    received?.();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const waitForRequest = async count => {
+    while (replies.length < count) await new Promise(resolve => { received = resolve; });
+  };
+  const respond = index => {
+    replies[index].writeHead(200, { 'content-type': 'application/json' });
+    replies[index].end(JSON.stringify({ data: [
+      { id: 'base-model', supported_reasoning_efforts: ['high'], context_length: 64000 },
+      { id: 'changed-model', supported_reasoning_efforts: ['high'] },
+      { id: 'new-model', supported_reasoning_efforts: ['low'], context_length: 32000 },
+    ] }));
+  };
+  const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
+  const file = path.join(dir, 'connections.json');
+  fs.writeFileSync(file, JSON.stringify([
+    { id: 'base', model: 'base-model', baseUrl, reasoningEfforts: ['low'] },
+    { id: 'changed', model: 'changed-model', baseUrl },
+    { id: 'deleted', model: 'changed-model', baseUrl },
+    { id: 'otherapi', model: 'new-model', baseUrl, wireApi: 'responses' },
+  ]));
+  const open = () => createModelCatalog(dir, openCliConnections(dir, {}));
+  const refresh = open().refresh();
+  await waitForRequest(1);
+  const addition = open().add('base', ['new-model']);
+  await waitForRequest(2);
+  respond(1);
+  assert.deepEqual(await addition, ['newmodel']);
+  const changed = JSON.parse(fs.readFileSync(file, 'utf8')).filter(row => row.id !== 'deleted');
+  changed[0].reasoningEfforts = ['medium'];
+  changed[0].effortOverride = ['low'];
+  changed[0].contextTokens = 24000;
+  changed[1].model = 'replaced-model';
+  fs.writeFileSync(file, JSON.stringify(changed));
+  respond(0);
+  assert.deepEqual(await refresh, []);
+  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(after.map(row => row.id), ['base', 'changed', 'otherapi', 'newmodel']);
+  assert.deepEqual(after[0].reasoningEfforts, ['medium']);
+  assert.deepEqual(after[0].effortOverride, ['low']);
+  assert.equal(after[0].contextTokens, 24000);
+  assert.equal(after[1].model, 'replaced-model');
+  assert.equal(after[1].reasoningEfforts, undefined);
+  assert.equal(after[2].wireApi, 'responses');
+  assert.equal(after[3].model, 'new-model');
+
+  const repeat = open().add('base', ['new-model']);
+  await waitForRequest(3);
+  respond(2);
+  assert.deepEqual(await repeat, ['newmodel']);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).length, 4);
+});
+
+test('discover refuses to add results if the source changed while fetching', async t => {
+  const dir = directory(t);
+  let respond;
+  let requested;
+  const request = new Promise(resolve => { requested = resolve; });
+  const server = http.createServer((req, res) => {
+    respond = () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'new-model' }] }));
+    };
+    requested();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const file = path.join(dir, 'connections.json');
+  const row = { id: 'base', model: 'base-model', baseUrl: `http://127.0.0.1:${server.address().port}/v1` };
+  fs.writeFileSync(file, JSON.stringify([row]));
+  const addition = createModelCatalog(dir, openCliConnections(dir, {})).add('base', ['new-model']);
+  await request;
+  const edited = { ...row, baseUrl: 'http://127.0.0.1:1/v1' };
+  fs.writeFileSync(file, JSON.stringify([edited]));
+  respond();
+  await assert.rejects(addition, /模型连接已更改/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), [edited]);
+});
+
+test('two CLI processes adding the same model reuse one connection', { timeout: 15000 }, async t => {
+  const dir = directory(t);
+  const pending = [];
+  const server = http.createServer((req, res) => {
+    pending.push(res);
+    if (pending.length !== 2) return;
+    for (const response of pending) {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ data: [{ id: 'new-model' }] }));
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const file = path.join(dir, 'connections.json');
+  fs.writeFileSync(file, JSON.stringify([
+    { id: 'base', model: 'base-model', baseUrl: `http://127.0.0.1:${server.address().port}/v1` },
+  ]));
+  const source = `
+    const { createModelCatalog } = require(process.env.AGY_MODEL_MODULE);
+    const { openCliConnections } = require(process.env.AGY_CONFIG_MODULE);
+    const dir = process.env.AGY_TEST_DIR;
+    createModelCatalog(dir, openCliConnections(dir, {})).add('base', ['new-model'])
+      .then(ids => process.stdout.write(JSON.stringify(ids)), error => {
+        console.error(error.message);
+        process.exitCode = 1;
+      });
+  `;
+  const env = {
+    AGY_TEST_DIR: dir,
+    AGY_MODEL_MODULE: path.resolve(__dirname, '../lab/cli-models.cjs'),
+    AGY_CONFIG_MODULE: path.resolve(__dirname, '../lab/cli-config.cjs'),
+  };
+  const child = () => spawn(process.execPath, ['-e', source], { env });
+  const children = [child(), child()];
+  t.after(() => children.forEach(process => process.kill()));
+  const results = await Promise.all(children.map(async process => {
+    let output = '';
+    let error = '';
+    process.stdout.on('data', chunk => { output += chunk; });
+    process.stderr.on('data', chunk => { error += chunk; });
+    const [code] = await once(process, 'close');
+    assert.equal(code, 0, error);
+    return JSON.parse(output);
+  }));
+  assert.deepEqual(results, [['newmodel'], ['newmodel']]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).map(row => row.id), ['base', 'newmodel']);
 });
