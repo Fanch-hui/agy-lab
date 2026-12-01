@@ -4,7 +4,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { labSlot } = require('./google-credential-slot.cjs');
 const restarter = require('./ls-restart.cjs');
-const { exchangeGoogleRefreshToken } = require('./google-oauth.cjs');
+const { exchangeGoogleRefreshToken, isConfigured } = require('./google-oauth.cjs');
 
 const REFRESH_MARGIN = 5 * 60 * 1000;
 
@@ -13,7 +13,7 @@ function credentialOf(slot, value) {
     const data = JSON.parse(slot.payloadOf(value));
     if (typeof data?.token?.refresh_token !== 'string' || !data.token.refresh_token ||
         typeof data.id_token_email !== 'string' || !data.id_token_email) throw new Error();
-    return { email: data.id_token_email, refreshToken: data.token.refresh_token,
+    return { profile: data, email: data.id_token_email, refreshToken: data.token.refresh_token,
       hasAccess: typeof data.token.access_token === 'string' && data.token.access_token.length > 0,
       expiry: typeof data.token.expiry === 'string' ? data.token.expiry : undefined };
   } catch {
@@ -118,14 +118,14 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
   }
   async function refreshCredential(credential, refreshToken, onRotation) {
     if (typeof refresh !== 'function') throw new Error('此平台暂不支持续期 Google 账号。');
-    const profile = await refresh(refreshToken, { onRotation });
-    const value = slot.valueFromPayload(JSON.stringify(profile));
-    const next = credentialOf(slot, value);
+    const profile = await refresh(refreshToken, { onRotation, savedProfile: credential.profile });
+    const refreshed = slot.valueFromPayload(JSON.stringify(profile));
+    const next = credentialOf(slot, refreshed);
     if (!sameEmail(next.email, credential.email)) {
       throw new Error('Google 返回的账号与已保存的账号不一致，未切换。');
     }
     if (!next.hasAccess) throw new Error('Google 未返回可用的访问令牌，请重新登录。');
-    return value;
+    return refreshed;
   }
   async function switchTo(email) {
     return mutation(async () => {
@@ -187,6 +187,12 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
 }
 
 let singleton;
+function refreshStoredAccount(token, options) {
+  return isConfigured()
+    ? exchangeGoogleRefreshToken(token, options)
+    : require('./google-native-refresh.cjs').refreshWithLanguageServer(token, options);
+}
+
 function defaults() {
   if (!singleton) {
     const slot = labSlot();
@@ -199,7 +205,7 @@ function defaults() {
       singleton = createGoogleAccounts({ storageFile: path.join(app.getPath('userData'), 'google-accounts.json'), slot,
         encryption: { isAvailable: () => safeStorage.isEncryptionAvailable(), encrypt: s => safeStorage.encryptString(s),
           decrypt: b => safeStorage.decryptString(b) }, restartWith: restarter.restartWith,
-        refresh: exchangeGoogleRefreshToken });
+        refresh: refreshStoredAccount });
     }
   }
   return singleton;

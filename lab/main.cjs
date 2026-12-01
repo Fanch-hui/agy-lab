@@ -37,6 +37,7 @@ let pendingSignIn;
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-desktop.cjs');
 const google = require('./google-accounts.cjs');
+require('./google-native-refresh.cjs').clearPreviousRenewal(app.getPath('userData'));
 const googleBackup = require('./google-backup.cjs');
 const googleOAuth = require('./google-oauth.cjs');
 let pendingRestore;
