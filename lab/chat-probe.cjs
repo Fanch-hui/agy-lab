@@ -19,9 +19,12 @@ async function probeChat(connection, signal, { reasoningEffort, serviceTier } = 
   const speed = subscriptionSpeed(serviceTier);
   if (!speed) return reply;
   const tier = result?.serviceTier;
-  if (!tier) return `${reply} · 已请求 ${speed.label}，服务端未报告实际档位。`;
+  if (!tier) return `${reply} · 已请求 ${speed.label}，服务端未返回档位字段。`;
   if (tier === speed.id || tier === speed.requestTier) return `${reply} · 本次已使用 ${speed.label}（${tier}）。`;
-  return `${reply} · 已请求 ${speed.label}，本次实际档位：${tier === 'default' ? '标准（default）' : tier}。`;
+  if (tier === 'default') {
+    return `${reply} · 已请求 ${speed.label}（服务端已接受，但响应回显 default；订阅加速时也可能如此，请以实际输出速度为准）。`;
+  }
+  return `${reply} · 已请求 ${speed.label}，服务端返回档位：${tier}。`;
 }
 
 module.exports = { probeChat };

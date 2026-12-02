@@ -164,7 +164,7 @@ function subscriptionSpeedField(row, speed, test) {
   box.disabled = busy;
   box.setAttribute('aria-label', `${row.model}：${caption}`);
   testSpeed.hidden = !speed.enabled;
-  testSpeed.title = `发送一次 ${speed.label} 请求，查看实际速度档位`;
+  testSpeed.title = `发送一次 ${speed.label} 请求，检查服务端是否接受并查看返回档位`;
   box.onchange = () => runBusy('正在保存…', async () => {
     const enabled = box.checked;
     try {

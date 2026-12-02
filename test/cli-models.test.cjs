@@ -113,11 +113,12 @@ test('one-off Fast and Ultra Fast probes report the tier served without changing
   const cases = [
     ['fast', 'priority', 'fast', /已使用 Fast（fast）/],
     ['fast', 'priority', 'priority', /已使用 Fast（priority）/],
-    ['fast', 'priority', 'default', /实际档位：标准/],
-    ['fast', 'priority', undefined, /未报告实际档位/],
+    ['fast', 'priority', 'default', /已请求 Fast（服务端已接受，但响应回显 default/],
+    ['fast', 'priority', undefined, /未返回档位字段/],
     ['ultra-fast', 'ultrafast', 'ultrafast', /已使用 Ultra Fast（ultrafast）/],
-    ['ultra-fast', 'ultrafast', 'default', /实际档位：标准/],
-    ['ultra-fast', 'ultrafast', undefined, /未报告实际档位/],
+    ['ultra-fast', 'ultrafast', 'priority', /服务端返回档位：priority/],
+    ['ultra-fast', 'ultrafast', 'default', /已请求 Ultra Fast（服务端已接受，但响应回显 default/],
+    ['ultra-fast', 'ultrafast', undefined, /未返回档位字段/],
   ];
   let probeCase;
   const endpoint = t.mock.method(globalThis, 'fetch', async (url, options) => {
