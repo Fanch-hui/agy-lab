@@ -12,6 +12,7 @@ const { readBody, MAX_BODY } = require('./http-body.cjs');
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
 const EXPERIMENTS_PATH = '/v1internal:listExperiments';
+const CATALOGUE_TIMEOUT_MS = 5000;
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
@@ -49,6 +50,48 @@ function collectResponse(incoming, inventory, request) {
   });
 }
 
+async function fetchExperimentCatalogue({ upstream, agent, inventory }, request, response, value) {
+  const project = value?.project || value?.metadata?.duetProject;
+  if (typeof project !== 'string' || !project) {
+    throw Object.assign(new Error('Missing Cloud Code project'), { code: 'CLOUD_CATALOGUE_PROJECT_MISSING' });
+  }
+
+  const target = new URL(CATALOGUE_PATH, upstream);
+  const client = target.protocol === 'https:' ? https : http;
+  const body = JSON.stringify({ project });
+  const headers = [
+    'Host', target.host,
+    ...forwardedHeaders(request.rawHeaders, ['content-type', 'content-encoding', 'content-length', 'x-goog-request-params']),
+    'Content-Type', 'application/json', 'Content-Length', String(Buffer.byteLength(body)),
+  ];
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  response.once('close', abort);
+  const deadline = AbortSignal.timeout(CATALOGUE_TIMEOUT_MS);
+  const signal = AbortSignal.any([controller.signal, deadline]);
+  let status = 'upstream-error';
+  try {
+    const incoming = await new Promise((resolve, reject) => {
+      const outgoing = client.request(target, { method: 'POST', agent, headers, signal }, resolve);
+      outgoing.once('error', reject);
+      outgoing.end(body);
+    });
+    status = incoming.statusCode;
+    if (status !== 200) {
+      incoming.destroy();
+      throw Object.assign(new Error('Unexpected Cloud Code catalogue status'), { statusCode: status });
+    }
+    const original = await readBody(incoming);
+    return JSON.parse(decodeBody(original, incoming.headers['content-encoding'], MAX_BODY).toString('utf8'));
+  } catch (error) {
+    if (deadline.aborted) throw deadline.reason;
+    throw error;
+  } finally {
+    response.off('close', abort);
+    inventory.record({ method: 'POST', url: CATALOGUE_PATH, status });
+  }
+}
+
 // Sends a rewritten copy of a successful JSON response; the original bytes are still sampled.
 function rewriteResponse(incoming, response, inventory, request, rewrite, record) {
   const chunks = [];
@@ -69,7 +112,7 @@ function rewriteResponse(incoming, response, inventory, request, rewrite, record
     }
     chunks.push(chunk);
   });
-  incoming.on('end', () => {
+  incoming.on('end', async () => {
     if (response.writableEnded || response.destroyed) return;
     const original = Buffer.concat(chunks);
     inventory.sampleResponse(request.method, request.url, original, incoming.headers);
@@ -77,8 +120,9 @@ function rewriteResponse(incoming, response, inventory, request, rewrite, record
     let body;
     try {
       const decoded = decodeBody(original, incoming.headers['content-encoding'], MAX_BODY);
-      body = Buffer.from(JSON.stringify(rewrite(JSON.parse(decoded.toString('utf8')))));
+      body = Buffer.from(JSON.stringify(await rewrite(JSON.parse(decoded.toString('utf8')))));
     } catch (error) {
+      if (response.writableEnded || response.destroyed) return;
       if (error.code === 'ERR_BUFFER_TOO_LARGE') {
         rejectOversizedResponse();
         return;
@@ -89,6 +133,7 @@ function rewriteResponse(incoming, response, inventory, request, rewrite, record
       response.end(original);
       return;
     }
+    if (response.writableEnded || response.destroyed) return;
     record(incoming.statusCode);
     response.writeHead(incoming.statusCode, incoming.statusMessage, [...headers, 'Content-Length', String(body.length)]);
     response.end(body);
@@ -156,7 +201,8 @@ function expectProbe() {
 }
 
 // `external` optionally serves generations for external models and extends the catalogue:
-// { matches(model), handle(envelope, response), rewriteCatalogue(catalogue), rewriteExperiments?(document) }.
+// { matches(model), handle(envelope, response), rewriteCatalogue(catalogue),
+//   rewriteExperiments?(document, fetchCatalogue) }.
 async function startCloudProxy({ upstream, inventoryFile, external }) {
   const upstreamUrl = new URL(upstream);
   if (upstreamUrl.pathname !== '/' || upstreamUrl.search) throw new Error('Cloud endpoint must be an origin');
@@ -198,8 +244,11 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
       return;
     }
     if (body.length) inventory.sampleRequest(request.method, request.url, value);
-    const rewrites = { [CATALOGUE_PATH]: external?.rewriteCatalogue, [EXPERIMENTS_PATH]: external?.rewriteExperiments };
-    const rewrite = Object.hasOwn(rewrites, pathname) ? rewrites[pathname] : undefined;
+    let rewrite;
+    if (pathname === CATALOGUE_PATH) rewrite = external?.rewriteCatalogue;
+    if (pathname === EXPERIMENTS_PATH && external?.rewriteExperiments) {
+      rewrite = document => external.rewriteExperiments(document, () => fetchExperimentCatalogue(context, request, response, value));
+    }
     forward(context, request, response, body, model, rewrite);
   };
   const server = http.createServer(handle);
