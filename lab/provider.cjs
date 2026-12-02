@@ -22,7 +22,10 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
   const config = request.generationConfig || {};
   if (config.temperature != null) payload.temperature = config.temperature;
   if (config.topP != null) payload.top_p = config.topP;
-  if (config.maxOutputTokens != null) payload.max_tokens = config.maxOutputTokens;
+  if (config.maxOutputTokens != null) {
+    // OpenAI's reasoning models reject the older name, which other services still expect.
+    payload[isOfficialOpenAI(connection) ? 'max_completion_tokens' : 'max_tokens'] = config.maxOutputTokens;
+  }
   if (config.stopSequences?.length) payload.stop = config.stopSequences;
   if (config.responseMimeType && config.responseMimeType !== 'text/plain') {
     throw new Error('The selected provider does not support this response format');

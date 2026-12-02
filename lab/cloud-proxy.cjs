@@ -251,15 +251,27 @@ async function startCloudProxy({ upstream, inventoryFile, external }) {
     }
     forward(context, request, response, body, model, rewrite);
   };
-  const server = http.createServer(handle);
+  let host;
+  const server = http.createServer((request, response) => {
+    // Web pages can reach loopback ports, directly or through DNS rebinding. Language servers
+    // send no Origin and address the proxy by its own URL. The WSL probe has no Host header.
+    if (!probes.has(request.url) && (request.headers.origin !== undefined || request.headers.host !== host)) {
+      inventory.record({ method: request.method, url: '/', status: 'rejected' });
+      response.writeHead(403, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+      response.end(JSON.stringify({ error: { code: 403, message: 'Only local language servers may use this proxy' } }));
+      return undefined;
+    }
+    return handle(request, response);
+  });
   // Generation responses are long-lived streams.
   server.requestTimeout = 0;
   await new Promise((resolve, reject) => {
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
+  host = `127.0.0.1:${server.address().port}`;
   return {
-    url: `http://127.0.0.1:${server.address().port}`,
+    url: `http://${host}`,
     inventory,
     // For other entry points (the SSH gate) that authenticate before handing over.
     handle,

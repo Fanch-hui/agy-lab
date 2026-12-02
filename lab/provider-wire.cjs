@@ -197,6 +197,11 @@ function toolsFor(request) {
   return declarations;
 }
 
+function eventData(event) {
+  const lines = event.split(/\r\n|\r|\n/).filter((line) => line.startsWith('data:'));
+  return lines.length ? lines.map((line) => line.slice(5).replace(/^ /, '')).join('\n') : undefined;
+}
+
 async function* sseData(body) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -210,12 +215,14 @@ async function* sseData(body) {
       while ((boundary = /\r\n\r\n|\r\n\n|\n\r\n|\n\n|\r\r/.exec(buffer))) {
         const event = buffer.slice(0, boundary.index);
         buffer = buffer.slice(boundary.index + boundary[0].length);
-        const lines = event.split(/\r\n|\r|\n/).filter((line) => line.startsWith('data:'));
-        if (lines.length) yield lines.map((line) => line.slice(5).replace(/^ /, '')).join('\n');
+        const data = eventData(event);
+        if (data !== undefined) yield data;
       }
       if (done) {
         ended = true;
-        if (buffer.trim()) throw new Error('The model stream ended with an incomplete event');
+        // Some services omit the blank line after the last event; a truncated one fails to parse.
+        const data = eventData(buffer);
+        if (data !== undefined) yield data;
         return;
       }
     }

@@ -73,7 +73,11 @@ function replayPrefix(input, content, prefix) {
          typeof input.at(-1).content === 'string') {
     actual = input.pop().content + actual;
   }
-  if (actual !== expected) throw new Error('Cannot replay the assistant message preceding this tool call');
+  // A reply continued after a rejected tool call reaches the host as one message, so it can
+  // start with text that precedes the provider's own message.
+  if (!actual.endsWith(expected)) throw new Error('Cannot replay the assistant message preceding this tool call');
+  const earlier = actual.slice(0, actual.length - expected.length);
+  if (earlier) input.push({ role: 'assistant', content: earlier });
   input.push(...prefix);
 }
 
