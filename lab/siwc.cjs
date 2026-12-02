@@ -25,6 +25,7 @@ const messages = {
 };
 // Allowed difference between the local clock and the issuer's when checking token times.
 const CLOCK_SKEW_SECONDS = 300;
+const UNREADABLE_LOGIN = 'siwc_unreadable_login';
 const fail = (code, message) => Object.assign(new Error(message), { code });
 
 function siwcRequestTier(selection) {
@@ -74,7 +75,7 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
       return data;
     } catch (error) {
       if (error.code === 'ENOENT') return { ...empty };
-      throw new Error('无法读取已保存的 ChatGPT 登录，原文件未更改。');
+      throw fail(UNREADABLE_LOGIN, '无法读取已保存的 ChatGPT 登录，原文件未更改。');
     }
   }
   function write(value) {
@@ -336,4 +337,4 @@ function createSiwcAuth({ storageFile, encryption, issuer = SIWC_ISSUER, provide
   }
   return { signIn, signOut, getStatus, getSubject: () => read().subject, getAccessToken };
 }
-module.exports = { createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, siwcRequestTier, formatSiwcError, waitForSiwcOperation: wait };
+module.exports = { UNREADABLE_LOGIN, createSiwcAuth, SIWC_RESOURCE_URL, SIWC_ISSUER, siwcRequestTier, formatSiwcError, waitForSiwcOperation: wait };

@@ -206,3 +206,52 @@ test('a temporary renewal failure never switches using expired, rotated, or unve
     });
   }
 });
+
+test('treats a signed-out login with a null token as no login', async t => {
+  const { accounts, seedStore, slot, restart } = fixture(t);
+  const saved = value('saved@example.test');
+  seedStore({ accounts: [{ email: 'saved@example.test', value: saved }] });
+  slot.value = encoded({ token: null, project_id: 'fixture' });
+  assert.deepEqual((await accounts.list()).accounts, [{ email: 'saved@example.test', current: false }]);
+  await accounts.prepareAdd();
+  assert.equal(restart.count, 0);
+  await accounts.switchTo('saved@example.test');
+  assert.equal(slot.value, saved);
+});
+
+test('preparing another login keeps a credential renewed just before the restart', async t => {
+  const { accounts, slot, restart, stored } = fixture(t);
+  slot.value = value('a@example.test', 'before');
+  await accounts.list();
+  restart.gate = Promise.resolve().then(() => { slot.value = value('a@example.test', 'rotated'); });
+  await accounts.prepareAdd();
+  assert.equal(slot.value, undefined);
+  assert.deepEqual(stored().accounts.map(row => row.value), [value('a@example.test', 'rotated')]);
+});
+
+test('a temporary renewal failure keeps a login the user completed for that account meanwhile', async t => {
+  const saved = payload('first@example.test', 'saved');
+  saved.token.expiry = new Date(Date.now() + 180000).toISOString();
+  const signedIn = value('first@example.test', 'native');
+  const { accounts, seedStore, slot, restart, stored } = fixture(t, {
+    refresh: async () => {
+      slot.value = signedIn;
+      throw Object.assign(new Error('temporary failure'), { retryableRenewal: true });
+    },
+    verifyAccess: async profile => profile,
+  });
+  seedStore({ accounts: [{ email: 'first@example.test', value: encoded(saved) }] });
+  slot.value = value('current@example.test');
+  const { accounts: listed } = await accounts.switchTo('first@example.test');
+  assert.equal(listed.find(row => row.current).email, 'first@example.test');
+  assert.equal(restart.count, 0);
+  assert.equal(slot.value, signedIn);
+  assert.equal(stored().accounts.find(row => row.email === 'first@example.test').value, signedIn);
+});
+
+test('explains a timed-out or rejected check of a saved access token', async () => {
+  const profile = payload('first@example.test', 'fixture');
+  const check = fetchImpl => verifyRenewedGoogleProfile(profile, profile.id_token_email, { fetchImpl });
+  await assert.rejects(check(async () => { throw new DOMException('timed out', 'TimeoutError'); }), /未能从 Google 取得验证结果/);
+  await assert.rejects(check(async () => Response.json({}, { status: 400 })), /请重新登录这个账号/);
+});

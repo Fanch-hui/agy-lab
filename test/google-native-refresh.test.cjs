@@ -285,3 +285,14 @@ test('startup cleans only the private directory left by an interrupted renewal',
   assert.equal(fs.existsSync(interrupted), false);
   assert.equal(fs.readFileSync(other, 'utf8'), 'unrelated');
 });
+
+test('keeps a successful renewal when its private directory cannot be removed yet', async t => {
+  const { refresh } = setup(t);
+  const warnings = t.mock.method(console, 'warn', () => {});
+  t.mock.method(require('node:fs/promises'), 'rm', async () => {
+    throw Object.assign(new Error('busy /private/path'), { code: 'EBUSY' });
+  });
+  const renewed = await refresh('fixture-old', { savedProfile: profile('old', Date.now() - 60000), onRotation() {} });
+  assert.equal(renewed.token.refresh_token, 'fixture-rotated');
+  assert.doesNotMatch(warnings.mock.calls[0].arguments.join(' '), /private/);
+});

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createSiwcAccounts } = require('../lab/siwc-accounts.cjs');
+const { UNREADABLE_LOGIN } = require('../lab/siwc.cjs');
 
 function fixture(t, legacy) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-siwc-accounts-'));
@@ -143,4 +144,22 @@ test('preserves other changes made while an add is waiting for sign-in', async t
   assert.equal(result.length, 1);
   assert.equal(result[0].active, true);
   assert.equal(await accounts.getAccessToken(), 'token-two');
+});
+
+test('an unreadable account is listed, skipped and removable without affecting the others', async t => {
+  const { accounts, instances } = fixture(t);
+  const [good] = await accounts.add({ subject: 'good' });
+  const broken = (await accounts.add({ subject: 'broken' }))[1];
+  const other = (await accounts.add({ subject: 'other' }))[2];
+  const damaged = [...instances.values()][1];
+  const unreadable = () => { throw Object.assign(new Error('unreadable'), { code: UNREADABLE_LOGIN }); };
+  Object.assign(damaged, { getStatus: unreadable, getSubject: unreadable, signOut: unreadable });
+
+  assert.deepEqual(accounts.list().map(row => row.status), ['connected', 'unreadable', 'connected']);
+  const { accounts: remaining } = await accounts.remove(good.id);
+  assert.deepEqual(remaining.map(row => [row.id, row.active]), [[broken.id, false], [other.id, true]]);
+  const result = await accounts.remove(broken.id);
+  assert.match(result.warning, /未能撤销远端授权/);
+  assert.equal(fs.existsSync(damaged.storageFile), false);
+  assert.deepEqual(result.accounts.map(row => row.id), [other.id]);
 });

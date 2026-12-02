@@ -230,7 +230,11 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       if (error.renewalHint) throw error;
       throw failure();
     } finally {
-      await fs.rm(root, { recursive: true, force: true });
+      // Windows scanners can briefly hold the files. The renewed login stays valid either way, and
+      // the next start removes what is left (clearPreviousRenewal).
+      await fs.rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }).catch(error => {
+        console.warn('[agy-lab] 无法清理 Google 账号续期目录，将在下次启动时重试：', error.code);
+      });
     }
     if (renewed && !identityMatches) throw accountError('原生续期返回的 Google 账号与已保存账号不一致。');
     const auth = status?.authResult;

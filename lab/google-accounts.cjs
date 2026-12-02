@@ -25,6 +25,14 @@ function credentialOf(slot, value) {
     throw new Error('无法识别 Lab 的 Google 登录格式。');
   }
 }
+// After a sign-out the language server can leave a login whose token is null.
+async function readLogin(slot) {
+  const value = await slot.read();
+  if (value === undefined) return undefined;
+  let data;
+  try { data = JSON.parse(slot.payloadOf(value)); } catch { /* credentialOf reports the format. */ }
+  return data?.token === null ? undefined : value;
+}
 const emailOf = (slot, value) => credentialOf(slot, value).email;
 const sameEmail = (left, right) => left?.toLowerCase() === right?.toLowerCase();
 function needsRefresh(credential, margin = REFRESH_MARGIN) {
@@ -105,7 +113,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
   }
   async function sync() {
     const data = readStore();
-    const value = await slot.read();
+    const value = await readLogin(slot);
     if (value === undefined) return { data, current: undefined };
     const { email: current, hasAccess } = credentialOf(slot, value);
     if (!hasAccess) {
@@ -189,7 +197,7 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     return target;
   }
   async function nativeEmail(includeIncomplete) {
-    const value = await slot.read();
+    const value = await readLogin(slot);
     if (value === undefined) return undefined;
     const { email, hasAccess } = credentialOf(slot, value);
     return includeIncomplete || hasAccess ? email : undefined;
@@ -284,6 +292,9 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     const verified = await verifyAccess(candidate.profile, job.email, { signal: AbortSignal.timeout(5000) });
     const expiresAt = Math.min(Date.parse(candidate.expiry), Date.parse(verified.token.expiry));
     return serialize(async () => {
+      // The user may have signed in to this account in the main window during the renewal.
+      const { current } = await sync();
+      if (sameEmail(current, job.email)) return listNow();
       if (!unchangedAccess(job) || !(expiresAt > Date.now())) throw error;
       return switchAccount(job.value, expiresAt);
     });
@@ -359,7 +370,13 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
   async function prepareAdd() {
     return mutation(async () => {
       const { slotEmail } = await sync();
-      if (slotEmail !== undefined) await restartWith(() => slot.remove());
+      if (slotEmail !== undefined) {
+        await restartWith(async () => {
+          // Keep credentials the language server renewed just before it stopped.
+          await sync();
+          await slot.remove();
+        });
+      }
       return listNow();
     });
   }

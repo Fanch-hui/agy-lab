@@ -12,17 +12,15 @@ require('./zh.cjs').enableChinese(app, session);
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
 const history = require('./history-sync.cjs');
-const historyMode = history.readMode(app.getPath('userData'));
+let historyMode;
 // Registered before the host's whenReady handler starts the language server.
 app.once('ready', () => {
-  if (historyMode === 'shared' && !history.confirmSharedStartup(dialog)) return app.exit(0);
   try {
-    history.applyHistoryMode(
-      path.join(app.getPath('userData'), 'gemini', 'agy-lab'),
-      path.join(require('node:os').homedir(), '.gemini', 'antigravity'), historyMode);
-  } catch (error) {
-    try { dialog.showErrorBox('AGY Lab 无法启动', error.message); }
-    finally { app.exit(1); }
+    historyMode = history.startHistory({
+      userData: app.getPath('userData'), originalAppDir: path.join(require('node:os').homedir(), '.gemini', 'antigravity'), dialog,
+    });
+  } finally {
+    if (!historyMode) app.exit(0);
   }
 });
 const connections = require('./connections.cjs');

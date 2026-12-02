@@ -316,6 +316,12 @@ async function renderConnections() {
   }
 }
 
+function accountState({ status, sharing }) {
+  if (status === 'unreadable') return '登录文件无法读取，请移除后重新添加';
+  if (status !== 'connected') return '登录已失效';
+  return sharing ? '已授权订阅共享' : '已登录，未授权订阅共享';
+}
+
 function renderAccounts(next) {
   accounts = next;
   $('siwcAccounts').replaceChildren(...accounts.map(account => {
@@ -333,8 +339,7 @@ function renderAccounts(next) {
       name.append(current);
     }
     name.append(document.createTextNode(accountName(account)));
-    address.textContent = account.status === 'connected'
-      ? (account.sharing ? '已授权订阅共享' : '已登录，未授权订阅共享') : '登录已失效';
+    address.textContent = accountState(account);
     title.append(name, address);
     item.append(title);
     if (!account.active) item.append(button('切换', () => runBusy('正在切换账号…', async () => {
@@ -342,8 +347,10 @@ function renderAccounts(next) {
       if (sourceMode === 'siwc') clearModels();
       $('status').textContent = `已切换到 ${accountName(account)}，后续请求使用该账号。`;
     })));
-    item.append(button(account.status === 'connected' ? '重新授权' : '重新登录',
-      () => signIn(() => api.siwcSignIn(account.id, account.status === 'connected'))));
+    if (account.status !== 'unreadable') {
+      item.append(button(account.status === 'connected' ? '重新授权' : '重新登录',
+        () => signIn(() => api.siwcSignIn(account.id, account.status === 'connected'))));
+    }
     item.append(button('移除', () => runBusy('正在移除 ChatGPT 账号…', async () => {
       const result = await api.siwcRemove(account.id);
       renderAccounts(result.accounts);
