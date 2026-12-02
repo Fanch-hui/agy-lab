@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { format } = require('node:util');
 
 const { configDirectory, initializeCliConfig, openCliConnections } = require('./cli-config.cjs');
 const { createCliChatgpt, runChatgptCommand } = require('./cli-chatgpt.cjs');
@@ -115,21 +116,37 @@ function modelSettings(models, port) {
   return { modelProvider: 'gemini', customModelsConfig: { customModels } };
 }
 
+// The official CLI draws its interface on this terminal. Messages from the local services wait
+// until it exits; repeated ones are kept once.
+function holdDiagnostics() {
+  const { error: print } = console;
+  const held = new Set();
+  console.error = (...values) => held.add(format(...values));
+  return () => {
+    console.error = print;
+    for (const message of held) print(message);
+  };
+}
+
 function launch(binary, args, env) {
+  const releaseDiagnostics = holdDiagnostics();
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { stdio: 'inherit', env });
     // The child shares the terminal foreground group and gets interactive Ctrl+C itself.
     const interrupt = () => {};
-    const terminate = () => child.kill('SIGTERM');
+    // Waiting for the child lets the session directory and local services be cleaned up.
+    const terminate = signal => child.kill(signal);
     process.on('SIGINT', interrupt);
     process.on('SIGTERM', terminate);
+    process.on('SIGHUP', terminate);
     child.once('error', reject);
     child.once('close', (code, signal) => {
       process.off('SIGINT', interrupt);
       process.off('SIGTERM', terminate);
+      process.off('SIGHUP', terminate);
       resolve(code ?? (signal === 'SIGINT' ? 130 : 1));
     });
-  });
+  }).finally(releaseDiagnostics);
 }
 
 function readInstall(directory) {

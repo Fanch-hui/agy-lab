@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { promisify } = require('node:util');
 const test = require('node:test');
@@ -247,4 +247,32 @@ fetch(process.env.CLOUD_CODE_URL + '/v1internal:streamGenerateContent?alt=sse', 
   assert.deepEqual(calls[1], { model: 'fixture', auth: 'Bearer local-only-test' });
   fs.writeFileSync(path.join(product, 'install.json'), JSON.stringify({ googleLogin: false }));
   await assert.rejects(cli('mode', 'google'), /不支持 Google 登录/);
+});
+
+test('holds local service messages until the CLI exits and cleans up after a hangup', {
+  skip: process.platform === 'win32', timeout: 20000,
+}, async t => {
+  const dir = temporary(t);
+  fs.writeFileSync(path.join(dir, 'connections.json'), JSON.stringify([{ id: 'work', model: 'fixture', baseUrl: 'http://127.0.0.1:1/v1' }]));
+  fs.mkdirSync(path.join(dir, 'bin'));
+  fs.writeFileSync(path.join(dir, 'bin', 'agy'), `#!${process.execPath}
+process.on('SIGHUP', () => { process.stderr.write('child done\\n'); process.exit(0); });
+setInterval(() => {}, 1000);
+console.log('ready');
+`, { mode: 0o755 });
+  const child = spawn(process.execPath, ['-e', `
+    require(process.argv[1]).main(['-p', 'test'], process.argv[2]).then(code => { process.exitCode = code; });
+    setTimeout(() => { console.error('service message'); console.error('service message'); }, 100);
+  `, path.resolve(__dirname, '../lab/cli-launcher.cjs'), dir], { env: { PATH: process.env.PATH, AGY_LAB_CLI_HOME: dir } });
+  t.after(() => { if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL'); });
+  let errors = '';
+  child.stderr.on('data', data => { errors += data; });
+  await once(child.stdout, 'data');
+  assert.ok(fs.readdirSync(dir).some(name => name.startsWith('session-')));
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(errors, '');
+  child.kill('SIGHUP');
+  assert.deepEqual(await once(child, 'close'), [0, null]);
+  assert.equal(errors, 'child done\nservice message\n');
+  assert.ok(!fs.readdirSync(dir).some(name => name.startsWith('session-')));
 });
