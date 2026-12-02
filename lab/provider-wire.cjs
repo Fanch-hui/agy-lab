@@ -84,7 +84,7 @@ function compactContent(parts) {
   return parts.map((part) => part.text).join('');
 }
 
-function messagesFor(request) {
+function messagesFor(request, historyUpdates = [], updateRole = 'user') {
   const messages = [];
   const pendingCalls = [];
   const pendingUserParts = [];
@@ -113,7 +113,17 @@ function messagesFor(request) {
     messages.push({ role: 'user', content: compactContent(pendingUserParts.splice(0)) });
   }
 
-  for (const item of request.contents || []) {
+  const contents = request.contents || [];
+  let nextUpdate = 0;
+  for (let index = 0; index <= contents.length; index++) {
+    // Each insertion follows a complete host request, including all pending tool results.
+    const update = historyUpdates[nextUpdate];
+    if (update?.after === index) {
+      messages.push({ role: updateRole, content: update.text });
+      nextUpdate++;
+    }
+    if (index === contents.length) break;
+    const item = contents[index];
     if (item.role && item.role !== 'user' && item.role !== 'model') {
       throw new Error(`Unsupported message role: ${item.role}`);
     }

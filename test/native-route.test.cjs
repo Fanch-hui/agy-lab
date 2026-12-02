@@ -630,8 +630,12 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   const user = { role: 'user', parts: [{ text: 'plan it' }] };
   await (await generation(proxy, { model: GROUP, request: { sessionId: 's1', contents: [user],
     systemInstruction: system('Plan mode is on.'), tools: [{ functionDeclarations: [tool('read_file'), tool('exit_plan_mode')] }] } })).text();
+  // The host can keep a declaration and restrict it using the per-step allowlist.
   const reply = events(await (await generation(proxy, { model: GROUP, request: { sessionId: 's1', contents: [user],
-    systemInstruction: system('Plan mode is off.'), tools: [{ functionDeclarations: [tool('read_file'), tool('enter_plan_mode')] }] } })).text());
+    systemInstruction: system('Plan mode is off.'),
+    tools: [{ functionDeclarations: [tool('read_file'), tool('exit_plan_mode'), tool('enter_plan_mode')] }],
+    toolConfig: { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['read_file', 'enter_plan_mode'] } },
+  } })).text());
 
   // The second request keeps the first system prompt and tool order, and states the change last.
   const [first, second, third] = provider.map(row => row.payload);
@@ -641,11 +645,11 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   assert.match(second.messages.at(-1).content, /Plan mode is off[\s\S]*do not call them: exit_plan_mode/);
 
   // The unoffered call is answered locally and the reply continues in the same response.
-  assert.deepEqual(third.messages.slice(-3, -1), [
+  assert.deepEqual(third.messages.slice(0, second.messages.length), second.messages);
+  assert.deepEqual(third.messages.slice(-2), [
     { role: 'assistant', content: '先退出。', tool_calls: [{ id: 'call_x', type: 'function', function: { name: 'exit_plan_mode', arguments: '{}' } }] },
     { role: 'tool', tool_call_id: 'call_x', content: '{"error":"Tool exit_plan_mode is not available at this step."}' },
   ]);
-  assert.equal(third.messages.at(-1).role, 'user');
   const parts = reply.flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
   assert.deepEqual(parts.filter(part => part.functionCall).map(part => part.functionCall.name), ['read_file']);
   assert.equal(parts.find(part => part.text)?.text, '先退出。');

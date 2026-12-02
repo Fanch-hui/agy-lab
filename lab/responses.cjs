@@ -77,11 +77,11 @@ function replayPrefix(input, content, prefix) {
   input.push(...prefix);
 }
 
-function inputFor(request) {
+function inputFor(request, historyUpdates, updateRole) {
   const signatures = callSignatures(request);
   const originalCallIds = new Map();
   const input = [];
-  for (const message of messagesFor(request)) {
+  for (const message of messagesFor(request, historyUpdates, updateRole)) {
     if (message.role === 'tool') {
       input.push({
         type: 'function_call_output',
@@ -151,9 +151,10 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
       request.generationConfig.responseMimeType !== 'text/plain') {
     throw new Error('The selected provider does not support this response format');
   }
-  const input = inputFor(request);
   // Other providers may not accept developer messages after the history.
-  if (cache.systemUpdate) input.push({ role: isCompatible(connection) ? 'user' : 'developer', content: cache.systemUpdate });
+  const updateRole = isCompatible(connection) ? 'user' : 'developer';
+  const input = inputFor(request, cache.historyUpdates, updateRole);
+  if (cache.systemUpdate) input.push({ role: updateRole, content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
   if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
   const payload = {

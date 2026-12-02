@@ -11,7 +11,7 @@ const { generateResponses } = require('./responses.cjs');
 // and tool list; a user message is the one role every provider accepts there.
 function requestFor(connection, request, reasoningEffort, cache = {}) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
-  const messages = messagesFor(request);
+  const messages = messagesFor(request, cache.historyUpdates);
   if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
   // Without `include_usage` most providers stream no token counts at all.
   const payload = {

@@ -33,28 +33,26 @@ function cacheKeyFor(connection) {
 // Sends a stable tool list and system prompt, stating changes after the history. The official
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-// The subscription gets the request as AGY built it.
+// The subscription uses the local tool check during plan-mode workflows.
 async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
   const key = cacheKeyFor(connection);
   // Some providers route a conversation's calls to one cache only by a session header
   // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
   const session = sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}` : undefined;
   const plain = { request, cache: { key, session } };
-  if (connection.authType === 'siwc' || !stability) return plain;
-  if (isOfficialOpenAI(connection) && usesResponses(connection, request, effort)) {
-    const stable = await stability.apply(stabilityId, request, { sessionId });
-    return {
-      request: stable.request,
-      cache: { key, session, allowedTools: stable.allowedTools, systemUpdate: stable.systemUpdate },
-    };
-  }
+  if (!stability) return plain;
+  const subscription = connection.authType === 'siwc';
+  const serverLimitsTools = !subscription && isOfficialOpenAI(connection) && usesResponses(connection, request, effort);
   // A request without tools would be handed the whole list with nothing to restrict it.
-  if (!request.tools?.length) return plain;
-  const stable = await stability.apply(stabilityId, request, { sessionId, describeUnavailable: true });
+  if (!serverLimitsTools && !request.tools?.length) return plain;
+  const stable = await stability.apply(stabilityId, request, {
+    sessionId, describeUnavailable: !serverLimitsTools, planOnly: subscription,
+  });
   if (!stable.allowedTools) return plain;
   return {
     request: stable.request,
-    cache: { key, session, systemUpdate: stable.systemUpdate },
+    cache: { key, session, allowedTools: serverLimitsTools ? stable.allowedTools : undefined,
+      systemUpdate: stable.systemUpdate, historyUpdates: stable.historyUpdates },
     offered: stable.offered,
   };
 }
@@ -106,7 +104,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       userTurns: (request.contents || []).filter(content => content.role === 'user' &&
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
-      systemUpdate: Boolean(cache?.systemUpdate),
+      systemUpdate: Boolean(cache.systemUpdate || cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
       requestedServiceTier: siwcRequestTier(variant.serviceTier),
       usage: undefined,
     };
