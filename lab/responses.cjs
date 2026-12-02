@@ -3,7 +3,7 @@
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
 const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
 
-const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
+const { SIWC_RESOURCE_URL, formatSiwcError, siwcRequestTier } = require('./siwc.cjs');
 
 const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
 
@@ -184,7 +184,8 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
 function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
-  if (serviceTier === 'fast') payload.service_tier = serviceTier;
+  const tier = siwcRequestTier(serviceTier);
+  if (tier) payload.service_tier = tier;
   if (effort) payload.reasoning = { effort };
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
