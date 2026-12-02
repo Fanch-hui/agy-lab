@@ -249,7 +249,7 @@ class LinuxSourceTest(unittest.TestCase):
 
 class LinuxVersionAndArchiveTest(unittest.TestCase):
     def test_registered_app_versions_are_supported_by_the_shared_elf_patch(self):
-        self.assertEqual(set(LINUX_APP_SHA256), {"2.36.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), {"2.36.0", "2.37.0"})
         self.assertLessEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")

@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 from bundle_base import (
-    ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, extract_zip_safely,
     find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive,
 )
@@ -22,7 +22,10 @@ DEFAULT_SOURCE = PROJECT_ROOT / "build" / "source" / "Antigravity-x64"
 EXPECTED_ELECTRON_VERSION = "44.9.1"
 DEFAULT_ARCHIVE = PROJECT_ROOT / "build" / "source" / f"electron-v{EXPECTED_ELECTRON_VERSION}-linux-x64.zip"
 DEFAULT_OUTPUT = PROJECT_ROOT / "dist" / DISPLAY_NAME
-LINUX_APP_SHA256 = {"2.36.0": ANTIGRAVITY_2360_ASAR_SHA256}
+LINUX_APP_SHA256 = {
+    "2.36.0": ANTIGRAVITY_2360_ASAR_SHA256,
+    "2.37.0": ANTIGRAVITY_2370_ASAR_SHA256,
+}
 
 
 def identify_source_version(source):
