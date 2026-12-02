@@ -27,6 +27,7 @@ app.once('ready', () => {
 });
 const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
+const { subscriptionSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
 const { inventoryPath, skippedModelLabels } = require('./cloud-desktop.cjs');
 const showErrorExport = require('./error-export.cjs').installErrorExport();
@@ -145,7 +146,7 @@ register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
-register('set-fast-mode', connections.setFastMode);
+register('set-subscription-speed', connections.setSubscriptionSpeed);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: historyMode }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
 register('test', async (id, mode) => {
@@ -159,9 +160,12 @@ register('test', async (id, mode) => {
       const result = await probeTools(connection, signal);
       return (result.ok ? '工具测试通过。' : '工具测试未通过。') + result.message;
     }
-    if (mode === 'fast') {
-      if (connection.authType !== 'siwc' || !connection.fastMode) throw new Error('请先为这个订阅模型勾选「同时提供 Fast 版」。');
-      return await probeChat(connection, signal, { serviceTier: 'fast' });
+    const speed = subscriptionSpeed(mode);
+    if (speed) {
+      if (connection.authType !== 'siwc' || !connection[speed.field]) {
+        throw new Error(`请先为这个订阅模型勾选「同时提供 ${speed.label} 版」。`);
+      }
+      return await probeChat(connection, signal, { serviceTier: speed.id });
     }
     return await probeChat(connection, signal);
   } finally {

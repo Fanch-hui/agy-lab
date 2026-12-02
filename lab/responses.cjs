@@ -261,12 +261,13 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   });
-  if (!response.ok) throw await httpError(response, connection.apiKey, isSiwc ? formatSiwcError : undefined);
+  const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
+  if (!response.ok) throw await httpError(response, connection.apiKey, formatError);
   return consumeProviderStream(response, signal, connection.apiKey,
-    () => readResponses(response, onChunk, { openai, isSiwc, apiKey: connection.apiKey }));
+    () => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey }));
 }
 
-async function readResponses(response, onChunk, { openai, isSiwc, apiKey }) {
+async function readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey }) {
   let finished = false;
   let completed;
   for await (const data of sseData(response.body)) {
@@ -288,7 +289,7 @@ async function readResponses(response, onChunk, { openai, isSiwc, apiKey }) {
       completed = event.response;
       finished = true;
     } else if (event.type === 'response.failed' || event.type === 'error') {
-      const error = isSiwc ? formatSiwcError(event.response || event, response.status)
+      const error = formatError ? formatError(event.response || event, response.status)
         : new Error('The model provider reported a response error');
       throw withProviderDetails(error, response, event, apiKey);
     }

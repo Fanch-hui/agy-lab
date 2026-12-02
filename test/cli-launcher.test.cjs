@@ -50,7 +50,7 @@ test('CLI mode and ChatGPT management can run with a malformed model catalogue',
   await assert.rejects(cli('models'), /不是有效的 JSON/);
 });
 
-test('the fast command accepts a listed model ID and sets its subscription connection', async t => {
+test('the speed commands accept listed model IDs and control subscription variants independently', async t => {
   const dir = temporary(t);
   const env = { HOME: dir, AGY_LAB_CLI_HOME: dir, PATH: process.env.PATH };
   const launcher = path.resolve(__dirname, '../lab/cli-launcher.cjs');
@@ -59,26 +59,35 @@ test('the fast command accepts a listed model ID and sets its subscription conne
     { id: 'luna', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'] },
     { id: 'api', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1' },
   ]));
-  const modelId = (await cli('models')).stdout.split('\t')[0];
-  assert.match((await cli('fast', modelId, 'on')).stdout, /提供普通版和 Fast 版/);
+  const listed = async () => (await cli('models')).stdout.split('\n').filter(line => line.startsWith('agy-ext-luna'));
+  const standard = 'agy-ext-luna-high\tgpt-6-luna · ChatGPT 订阅 (High)';
+  const fast = 'agy-ext-luna-fast-high\tgpt-6-luna · ChatGPT 订阅 Fast (High)';
+  const ultraFast = 'agy-ext-luna-ultrafast-high\tgpt-6-luna · ChatGPT 订阅 Ultra Fast (High)';
+  assert.deepEqual(await listed(), [standard]);
+  assert.match((await cli('fast', 'agy-ext-luna-high', 'on')).stdout, /提供普通版和 Fast 版/);
   assert.match((await cli('fast', 'luna')).stdout, /提供普通版和 Fast 版/);
-  const listed = (await cli('models')).stdout.split('\n').filter(line => line.startsWith('agy-ext-luna'));
-  assert.deepEqual(listed, [
-    'agy-ext-luna-high\tgpt-6-luna · ChatGPT 订阅 (High)',
-    'agy-ext-luna-fast-high\tgpt-6-luna · ChatGPT 订阅 Fast (High)',
-  ]);
-  assert.match((await cli('fast', 'agy-ext-luna-fast-high', 'off')).stdout, /仅提供普通版/);
-  assert.doesNotMatch((await cli('models')).stdout, /-fast-high/);
+  assert.match((await cli('ultra-fast', 'luna')).stdout, /不提供 Ultra Fast 版/);
+  assert.deepEqual(await listed(), [standard, fast]);
+  assert.match((await cli('ultra-fast', 'luna-high', 'on')).stdout, /提供普通版和 Ultra Fast 版/);
+  assert.deepEqual(await listed(), [standard, fast, ultraFast]);
+  assert.match((await cli('fast', 'agy-ext-luna-fast-high', 'off')).stdout, /不提供 Fast 版/);
+  assert.deepEqual(await listed(), [standard, ultraFast]);
+  assert.match((await cli('ultra-fast', 'agy-ext-luna-ultrafast-high', 'off')).stdout, /仅提供普通版/);
+  assert.deepEqual(await listed(), [standard]);
   await assert.rejects(cli('fast', 'api', 'on'), /仅适用于 ChatGPT 订阅/);
+  await assert.rejects(cli('ultra-fast', 'api', 'on'), /仅适用于 ChatGPT 订阅/);
+  await assert.rejects(cli('ultra-fast', 'luna', 'bad'), /agy-lab ultra-fast <模型 ID>/);
 });
 
-test('local CLI model selection keeps Standard defaults and falls back when a saved Fast model is disabled', {
+test('local CLI model selection keeps Standard defaults and falls back for saved disabled speed variants', {
   skip: process.platform === 'win32',
 }, async t => {
   const dir = temporary(t);
   const env = { PATH: process.env.PATH, AGY_LAB_CLI_HOME: dir };
   const connectionFile = path.join(dir, 'connections.json');
-  const connection = { id: 'luna', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'], fastMode: true };
+  const connection = {
+    id: 'luna', model: 'gpt-6-luna', auth: 'chatgpt', effortOverride: ['high'], fastMode: true, ultraFastMode: true,
+  };
   fs.writeFileSync(connectionFile, JSON.stringify([connection]));
   fs.mkdirSync(path.join(dir, 'bin'));
   fs.writeFileSync(path.join(dir, 'bin', 'agy'), `#!${process.execPath}
@@ -92,19 +101,25 @@ console.log(JSON.stringify({ choices, selected: process.argv[process.argv.indexO
     launcher, dir, ...args,
   ], { env });
   const session = async (...args) => JSON.parse((await cli('-p', 'test', ...args)).stdout);
-  const choices = ['agy-ext-luna-high', 'agy-ext-luna-fast-high'];
+  const choices = ['agy-ext-luna-high', 'agy-ext-luna-fast-high', 'agy-ext-luna-ultrafast-high'];
   assert.deepEqual(await session(), { choices, selected: choices[0] });
-  assert.deepEqual(await session('--model', choices[1]), { choices, selected: choices[1] });
+  for (const model of choices.slice(1)) {
+    assert.deepEqual(await session('--model', model), { choices, selected: model });
+  }
 
   const profile = path.join(dir, 'gemini', 'agy-lab-cli');
   fs.mkdirSync(profile, { recursive: true });
   const settings = path.join(profile, 'settings.json');
-  fs.writeFileSync(settings, JSON.stringify({ model: choices[1] }));
   fs.writeFileSync(connectionFile, JSON.stringify([{ ...connection, effortOverride: ['low', 'high'] }]));
-  await cli('fast', choices[1], 'off');
   const standard = ['agy-ext-luna-low', 'agy-ext-luna-high'];
-  assert.deepEqual(await session(), { choices: standard, selected: 'agy-ext-luna-high' });
-  await assert.rejects(session('--model', choices[1]), /模型不可用/);
+  for (const [command, model] of [['fast', choices[1]], ['ultra-fast', choices[2]]]) {
+    fs.writeFileSync(settings, JSON.stringify({ model }));
+    await cli(command, model, 'off');
+    const actual = await session();
+    assert.equal(actual.selected, standard[1]);
+    assert.ok(!actual.choices.includes(model));
+    await assert.rejects(session('--model', model), /模型不可用/);
+  }
 
   fs.writeFileSync(settings, JSON.stringify({ model: 'gemini-stale' }));
   await assert.rejects(session(), /agy-lab models/);

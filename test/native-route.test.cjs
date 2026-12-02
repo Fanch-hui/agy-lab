@@ -464,12 +464,15 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await proxy.close();
 });
 
-test('routes concurrent ordinary and Fast SIWC selections independently and records the tier served', { timeout: 10000 }, async context => {
+test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independently', { timeout: 10000 }, async context => {
   const { proxy, connections } = await nativeFixture(context, [], true);
-  Object.assign(connections[0], { model: 'gpt-6.2-astra', fastMode: true });
+  Object.assign(connections[0], { model: 'gpt-6.2-astra', fastMode: true, ultraFastMode: true });
   const upstreamFetch = globalThis.fetch;
   const sent = new Map();
-  const tiers = new Map([['Ordinary', 'default'], ['Fast', 'priority'], ['Downgraded', 'default'], ['Unknown', undefined]]);
+  const tiers = new Map([
+    ['Ordinary', 'default'], ['Fast', 'priority'], ['Ultra Fast', 'ultrafast'],
+    ['Downgraded', 'priority'], ['Unknown', undefined],
+  ]);
   const ordinaryStarted = Promise.withResolvers();
   const releaseOrdinary = Promise.withResolvers();
   context.signal.addEventListener('abort', releaseOrdinary.resolve, { once: true });
@@ -480,18 +483,24 @@ test('routes concurrent ordinary and Fast SIWC selections independently and reco
     }
     const payload = JSON.parse(options.body);
     const prompt = payload.input.at(-1).content;
+    assert.equal(sent.has(prompt), false, 'do not retry on another tier');
     sent.set(prompt, payload);
     if (prompt === 'Ordinary') {
       ordinaryStarted.resolve();
       await releaseOrdinary.promise;
     }
+    const error = { code: 'unsupported_value', param: 'service_tier' };
+    if (prompt === 'Ultra Rejected') return Response.json({ error }, { status: 400 });
     const event = tiers.has(prompt)
       ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers.get(prompt) } }
-      : { type: 'response.failed', response: { error: { code: 'unsupported_value', param: 'service_tier' } } };
+      : { type: 'response.failed', response: { error } };
     return new Response(`data: ${JSON.stringify(event)}\n\n`);
   });
   const ordinary = `${GROUP}-xhigh`;
   const fast = `${GROUP}-fast-xhigh`;
+  const ultra = `${GROUP}-ultrafast-xhigh`;
+  const catalog = await (await fetch(proxy.url + '/v1internal:fetchAvailableModels', { method: 'POST', body: '{}' })).json();
+  assert.equal(catalog.models[ultra].displayName, 'gpt-6.2-astra · ChatGPT 订阅 Ultra Fast (Xhigh)');
   const send = (model, text) => generation(proxy, { model, request: {
     sessionId: 'shared-session', contents: [{ role: 'user', parts: [{ text }] }],
   } });
@@ -504,34 +513,39 @@ test('routes concurrent ordinary and Fast SIWC selections independently and reco
   try {
     await ordinaryStarted.promise;
     await success(fast, 'Fast');
+    await success(ultra, 'Ultra Fast');
   } finally {
     releaseOrdinary.resolve();
     await ordinaryCall;
   }
-  await success(fast, 'Downgraded');
-  await success(fast, 'Unknown');
-  const rejected = await send(fast, 'Rejected');
-  assert.equal(rejected.status, 400);
-  assert.match((await rejected.json()).error.message, /改选普通版.*service_tier/);
+  await success(ultra, 'Downgraded');
+  await success(ultra, 'Unknown');
+  for (const [model, prompt, label] of [[fast, 'Rejected', 'Fast'], [ultra, 'Ultra Rejected', 'Ultra Fast']]) {
+    const rejected = await send(model, prompt);
+    assert.equal(rejected.status, 400);
+    assert.match((await rejected.json()).error.message, new RegExp(`未接受 ${label} 档位.*改选普通版.*service_tier`));
+  }
 
-  delete connections[0].fastMode;
-  const disabled = await send(fast, 'Disabled');
+  delete connections[0].ultraFastMode;
+  const disabled = await send(ultra, 'Disabled');
   assert.equal(disabled.status, 400);
   assert.match((await disabled.json()).error.message, /请重新选择模型/);
   assert.equal(sent.has('Disabled'), false);
   assert.equal(Object.hasOwn(sent.get('Ordinary'), 'service_tier'), false);
-  for (const prompt of ['Fast', 'Downgraded', 'Unknown', 'Rejected']) {
-    assert.equal(sent.get(prompt).service_tier, 'priority', prompt);
+  for (const prompt of ['Fast', 'Rejected']) assert.equal(sent.get(prompt).service_tier, 'priority', prompt);
+  for (const prompt of ['Ultra Fast', 'Downgraded', 'Unknown', 'Ultra Rejected']) {
+    assert.equal(sent.get(prompt).service_tier, 'ultrafast', prompt);
   }
   assert.ok([...sent.values()].every(payload => payload.model === 'gpt-6.2-astra' && payload.reasoning.effort === 'xhigh'));
   const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
   const recorded = entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier, call.failed]);
-  assert.deepEqual(new Map(recorded.slice(0, 2).map(([requested, actual]) => [requested, actual])),
-    new Map([[undefined, 'default'], ['priority', 'priority']]));
-  assert.deepEqual(recorded.slice(2), [
-    ['priority', 'default', undefined],
-    ['priority', undefined, undefined],
+  assert.deepEqual(new Map(recorded.slice(0, 3).map(([requested, actual]) => [requested, actual])),
+    new Map([[undefined, 'default'], ['priority', 'priority'], ['ultrafast', 'ultrafast']]));
+  assert.deepEqual(recorded.slice(3), [
+    ['ultrafast', 'priority', undefined],
+    ['ultrafast', undefined, undefined],
     ['priority', undefined, true],
+    ['ultrafast', undefined, true],
   ]);
 });
 
