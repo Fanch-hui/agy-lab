@@ -56,7 +56,9 @@ async function googleJson(url, options, fetchImpl, signal) {
 
 function tokenError(response, body) {
   if (body?.error === 'invalid_grant') {
-    return new Error('Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。');
+    return Object.assign(new Error('Google 未接受 Refresh Token，授权可能已撤销或需要重新登录。'), {
+      code: 'GOOGLE_REAUTH_REQUIRED',
+    });
   }
   if (body?.error === 'invalid_client') return new Error('Google 未接受 OAuth 客户端配置。');
   if (response.status === 401) {

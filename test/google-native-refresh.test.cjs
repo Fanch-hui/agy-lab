@@ -19,18 +19,18 @@ function profile(name, expiry, refreshToken = `fixture-${name}`) {
   } };
 }
 
-function setup(t, { outcome = 'success', legacyFileMode = false } = {}) {
+function setup(t, { outcome = 'success', legacyFileMode = false, respond } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-renew-fixture-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const worker = path.join(directory, 'worker.cjs');
-  const observation = path.join(directory, 'observation.json');
   fs.writeFileSync(worker, `
     const fs = require('node:fs');
     const path = require('node:path');
     const root = process.cwd();
     const file = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
     const gemini = process.argv[process.argv.indexOf('--gemini_dir') + 1];
-    fs.writeFileSync(process.argv[2], JSON.stringify({ root, beforeReady: fs.existsSync(file),
+    const observation = path.join(process.argv[2], 'observation-' + process.env.ANTIGRAVITY_SERVER_CSRF_TOKEN + '.json');
+    fs.writeFileSync(observation, JSON.stringify({ root, beforeReady: fs.existsSync(file),
       profile: fs.realpathSync(process.env.USERPROFILE), home: fs.realpathSync(process.env.HOME),
       arg: path.join(fs.realpathSync(path.dirname(gemini)), path.basename(gemini)),
       forceFiles: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, sshTerminal: process.env.SSH_TTY }));
@@ -41,21 +41,25 @@ function setup(t, { outcome = 'success', legacyFileMode = false } = {}) {
     }
     process.stdin.resume();
   `);
-  const observations = () => JSON.parse(fs.readFileSync(observation, 'utf8'));
+  const observations = csrf => {
+    const name = csrf ? `observation-${csrf}.json` : fs.readdirSync(directory).find(name => name.startsWith('observation-'));
+    return JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
+  };
   const probes = [];
   const refresh = createNativeRenewal({
-    userData: directory, executable: process.execPath, args: [worker, observation, outcome], legacyFileMode,
+    userData: directory, executable: process.execPath, args: [worker, directory, outcome], legacyFileMode,
     ...(outcome === 'no-file-mode' && { timeoutMs: 1500 }),
     async requestStatus(port, csrf, signal) {
       signal.throwIfAborted();
       assert.equal(port, 10001);
       assert.ok(csrf);
-      const { root } = observations();
+      const { root } = observations(csrf);
       const file = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
       const candidate = JSON.parse(fs.readFileSync(file, 'utf8'));
-      assert.equal(candidate.id_token_email, 'old@example.test');
       assert.ok(Date.parse(candidate.token.expiry) < Date.now());
       probes.push(candidate.token.refresh_token);
+      if (respond) return respond({ root, candidate, save: next => fs.writeFileSync(file, JSON.stringify(next)) });
+      assert.equal(candidate.id_token_email, 'old@example.test');
       candidate.token.refresh_token = 'fixture-rotated';
       candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
       candidate.native_metadata = { fixture: true };
@@ -78,7 +82,7 @@ function setup(t, { outcome = 'success', legacyFileMode = false } = {}) {
   const restarts = [];
   const accounts = createGoogleAccounts({ storageFile: path.join(directory, 'accounts.json'), slot, encryption, refresh,
     restartWith: async action => { restarts.push(slot.value); return action(); } });
-  return { accounts, slot, restarts, observations, probes };
+  return { accounts, slot, restarts, observations, probes, refresh };
 }
 
 async function nativeSignIns({ accounts, slot }, expiry) {
@@ -114,7 +118,7 @@ test('renews expired and near-expiry native Google accounts before replacing the
 test('keeps the current session and saves a rotation when native verification fails', async t => {
   const state = setup(t, { outcome: 'reject-first' });
   const current = await nativeSignIns(state, Date.now() - 60000);
-  await assert.rejects(state.accounts.switchTo('old@example.test'), /未能验证/);
+  await assert.rejects(state.accounts.switchTo('old@example.test'), /凭据已续期，但 Antigravity 未能验证/);
   assert.equal(state.slot.value, current);
   assert.deepEqual(state.restarts, []);
   assert.equal(fs.existsSync(state.observations().root), false);
@@ -138,7 +142,7 @@ test('2.35 native renewal uses the worker-only SSH marker and confirms its file 
 test('times out and never stages a credential when the worker does not confirm file-only storage', async t => {
   const state = setup(t, { outcome: 'no-file-mode' });
   await nativeSignIns(state, Date.now() - 60000);
-  await assert.rejects(state.accounts.switchTo('old@example.test'), /未能验证/);
+  await assert.rejects(state.accounts.switchTo('old@example.test'), /续期超时/);
   assert.deepEqual(state.probes, []);
   assert.deepEqual(state.restarts, []);
   assert.equal(state.observations().beforeReady, false);
@@ -155,13 +159,75 @@ test('rejects a renewed access token whose Google identity differs from the stor
   assert.deepEqual(state.probes, ['fixture-old', 'fixture-rotated']);
 });
 
+test('classifies native Google failures with fixed messages and never changes the current account', async t => {
+  const examples = [
+    ['oauth2: "invalid_grant" "Bad Request"', /授权已失效/, 'GOOGLE_REAUTH_REQUIRED'],
+    ['Post "https://oauth2.googleapis.com/token": proxyconnect tcp: connect: connection refused', /连接失败/],
+    ['Post "https://oauth2.googleapis.com/token": context deadline exceeded', /续期超时/],
+    ['An unexpected error; contact invalid_grant@example.test', /未返回新的有效登录凭据/],
+  ];
+  for (const [nativeMessage, expected, code] of examples) {
+    await t.test(expected.source, async t => {
+      const state = setup(t, { respond: () => ({ authResult: {
+        uiMessage: `${nativeMessage}; old@example.test; fixture-old`, generalError: 'UNAVAILABLE',
+      } }) });
+      const current = await nativeSignIns(state, Date.now() - 60000);
+      await assert.rejects(state.accounts.switchTo('old@example.test'), error => {
+        assert.match(error.message, expected);
+        assert.doesNotMatch(error.message, /old@example\.test|fixture-old/);
+        assert.equal(error.code, code);
+        return true;
+      });
+      assert.equal(state.slot.value, current);
+      assert.deepEqual(state.restarts, []);
+    });
+  }
+});
+
+test('overlapping renewals isolate staged files and each worker cleans up only its own directory', async t => {
+  const ready = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const roots = new Map();
+  const { refresh } = setup(t, { async respond({ root, candidate, save }) {
+    const token = candidate.token.refresh_token;
+    roots.set(token, root);
+    if (token === 'first-fixture') {
+      ready.resolve();
+      await resume.promise;
+    }
+    candidate.token.refresh_token = `${token}-rotated`;
+    candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
+    save(candidate);
+    return { authResult: { hasValidAuth: true } };
+  } });
+  const expiry = Date.now() - 60000;
+  const rotations = [];
+  const first = refresh('first-fixture', { savedProfile: profile('first', expiry), onRotation: token => rotations.push(token) });
+  try {
+    await Promise.race([ready.promise, first]);
+    const second = await refresh('second-fixture', {
+      savedProfile: profile('second', expiry), onRotation: token => rotations.push(token),
+    });
+    assert.equal(second.id_token_email, 'second@example.test');
+    assert.notEqual(roots.get('first-fixture'), roots.get('second-fixture'));
+    assert.equal(fs.existsSync(roots.get('first-fixture')), true);
+    assert.equal(fs.existsSync(roots.get('second-fixture')), false);
+  } finally {
+    resume.resolve();
+    await first;
+  }
+  assert.equal((await first).id_token_email, 'first@example.test');
+  assert.equal(fs.existsSync(roots.get('first-fixture')), false);
+  assert.deepEqual(rotations, ['second-fixture-rotated', 'first-fixture-rotated']);
+});
+
 test('startup cleans only the private directory left by an interrupted renewal', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-renew-fixture-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const interrupted = path.join(directory, 'google-renewal');
   const other = path.join(directory, 'unrelated');
-  fs.mkdirSync(interrupted);
-  fs.writeFileSync(path.join(interrupted, 'fixture'), 'candidate');
+  fs.mkdirSync(path.join(interrupted, 'attempt-interrupted'), { recursive: true });
+  fs.writeFileSync(path.join(interrupted, 'attempt-interrupted', 'fixture'), 'candidate');
   fs.writeFileSync(other, 'unrelated');
   clearPreviousRenewal(directory);
   assert.equal(fs.existsSync(interrupted), false);

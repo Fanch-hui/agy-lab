@@ -2,6 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('modelConnections', {
   googleAccounts: () => ipcRenderer.invoke('agy-lab:google-accounts'),
+  onGoogleRenewalChange: listener => { ipcRenderer.on('agy-lab:google-renewal-changed', () => listener()); },
   googleSwitch: email => ipcRenderer.invoke('agy-lab:google-switch', email),
   googleAdd: () => ipcRenderer.invoke('agy-lab:google-add'),
   googleBackupPreview: text => ipcRenderer.invoke('agy-lab:google-backup-preview', text),

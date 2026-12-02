@@ -3,7 +3,7 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
-const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog } = require('electron');
+const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog, powerMonitor } = require('electron');
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
 const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
@@ -50,6 +50,22 @@ if (process.platform === 'linux') {
     if (safeStorage.getSelectedStorageBackend() === 'basic_text') safeStorage.setUsePlainTextEncryption(true);
   });
 }
+
+app.once('ready', () => {
+  const unsubscribe = google.onRenewalChange(() => settingsWindow?.webContents.send('agy-lab:google-renewal-changed'));
+  const renew = () => {
+    void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
+  };
+  const timer = setInterval(renew, 60000);
+  timer.unref();
+  powerMonitor.on('resume', renew);
+  app.once('will-quit', () => {
+    clearInterval(timer);
+    powerMonitor.off('resume', renew);
+    unsubscribe();
+  });
+  renew();
+});
 
 function register(command, fn) {
   ipcMain.handle('agy-lab:' + command, async (event, ...args) => {

@@ -12,8 +12,12 @@ const selectedModels = new Set();
 const activeAccount = () => accounts.find(account => account.active);
 const accountName = account => account.account?.email || account.account?.name || 'ChatGPT 账号';
 
+function cleanError(error) {
+  return error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+}
+
 function reportError(error) {
-  $('status').textContent = error.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+  $('status').textContent = cleanError(error);
 }
 
 function updateControls() {
@@ -91,15 +95,15 @@ function sourceInput() {
     : { baseUrl: $('baseUrl').value, apiKey: $('apiKey').value };
 }
 
-async function runBusy(message, operation) {
+async function runBusy(message, operation, status = $('status')) {
   if (busy) return;
   busy = true;
   updateControls();
-  $('status').textContent = message;
+  status.textContent = message;
   try {
     await operation();
   } catch (error) {
-    reportError(error);
+    status.textContent = cleanError(error);
   } finally {
     busy = false;
     updateControls();
