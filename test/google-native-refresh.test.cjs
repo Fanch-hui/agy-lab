@@ -19,7 +19,7 @@ function profile(name, expiry, refreshToken = `fixture-${name}`) {
   } };
 }
 
-function setup(t, { outcome = 'success', legacyFileMode = false, respond } = {}) {
+function setup(t, { outcome = 'success', legacyFileMode = false, respond, requestUserStatus } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-renew-fixture-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const worker = path.join(directory, 'worker.cjs');
@@ -48,6 +48,7 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond } = {})
   const probes = [];
   const refresh = createNativeRenewal({
     userData: directory, executable: process.execPath, args: [worker, directory, outcome], legacyFileMode,
+    requestUserStatus,
     ...(outcome === 'no-file-mode' && { timeoutMs: 1500 }),
     async requestStatus(port, csrf, signal) {
       signal.throwIfAborted();
@@ -128,6 +129,57 @@ test('keeps the current session and saves a rotation when native verification fa
   assert.deepEqual(state.restarts, [current]);
 });
 
+test('switches back to an expired saved login that the native service verified without rewriting its file', async t => {
+  const checked = [];
+  const state = setup(t, {
+    respond: () => ({ authResult: { hasValidAuth: true } }),
+    requestUserStatus: async (port, csrf, signal) => {
+      signal.throwIfAborted();
+      assert.equal(port, 10001);
+      assert.ok(csrf);
+      checked.push('old@example.test');
+      return { userStatus: { email: 'Old@Example.Test' } };
+    },
+  });
+  const expiry = Date.now() - 60000;
+  const current = await nativeSignIns(state, expiry);
+  await state.accounts.renewSavedAccounts();
+  assert.equal(state.slot.value, current);
+  assert.deepEqual(state.restarts, []);
+  await state.accounts.switchTo('old@example.test');
+  assert.deepEqual(checked, ['old@example.test']);
+  assert.deepEqual(state.probes, ['fixture-old']);
+  assert.deepEqual(JSON.parse(state.slot.value), profile('old', expiry));
+});
+
+test('requires a positive native login and matching signed-in user before activating an unwritten session', async t => {
+  const cases = [
+    [{ hasValidAuth: true }, 'other@example.test', /邮箱与已保存的账号不一致/],
+    [{ hasValidAuth: true }, undefined, /未能返回可核对的账号资料/],
+    [{ hasValidAuth: true, grantedScopes: ['openid'] }, 'old@example.test', /缺少 Antigravity 桌面权限/],
+    [{ hasValidAuth: true, verificationRequired: {} }, undefined, /再次验证身份/],
+    [{ hasValidAuth: true, licenseRequired: {} }, undefined, /没有 Antigravity 桌面权限/],
+  ];
+  for (const [authResult, email, expected] of cases) {
+    await t.test(expected.source, async t => {
+      const state = setup(t, {
+        respond: () => ({ authResult }),
+        requestUserStatus: async () => {
+          assert.ok(!authResult.verificationRequired && !authResult.licenseRequired);
+          return { userStatus: { email } };
+        },
+      });
+      const current = await nativeSignIns(state, Date.now() - 60000);
+      await state.accounts.renewSavedAccounts();
+      const target = (await state.accounts.list()).accounts.find(account => !account.current);
+      assert.match(target.refreshError, expected);
+      await assert.rejects(state.accounts.switchTo('old@example.test'), expected);
+      assert.deepEqual(state.restarts, []);
+      assert.equal(state.slot.value, current);
+    });
+  }
+});
+
 test('2.35 native renewal uses the worker-only SSH marker and confirms its file storage message', async t => {
   const state = setup(t, { legacyFileMode: true });
   const current = await nativeSignIns(state, Date.now() - 60000);
@@ -164,12 +216,12 @@ test('classifies native Google failures with fixed messages and never changes th
     ['oauth2: "invalid_grant" "Bad Request"', /授权已失效/, 'GOOGLE_REAUTH_REQUIRED'],
     ['Post "https://oauth2.googleapis.com/token": proxyconnect tcp: connect: connection refused', /连接失败/],
     ['Post "https://oauth2.googleapis.com/token": context deadline exceeded', /续期超时/],
-    ['An unexpected error; contact invalid_grant@example.test', /未返回新的有效登录凭据/],
+    ['An unexpected error; contact invalid_grant@example.test', /Antigravity 验证该账号时返回了错误/],
   ];
   for (const [nativeMessage, expected, code] of examples) {
     await t.test(expected.source, async t => {
       const state = setup(t, { respond: () => ({ authResult: {
-        uiMessage: `${nativeMessage}; old@example.test; fixture-old`, generalError: 'UNAVAILABLE',
+        uiMessage: `${nativeMessage}; old@example.test; fixture-old`, generalError: {},
       } }) });
       const current = await nativeSignIns(state, Date.now() - 60000);
       await assert.rejects(state.accounts.switchTo('old@example.test'), error => {
