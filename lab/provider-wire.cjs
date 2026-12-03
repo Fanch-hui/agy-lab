@@ -209,9 +209,14 @@ function networkCause(error) {
   return [code, cause.message].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index).join(': ');
 }
 
+function failedBeforeSending(cause) {
+  return cause.syscall === 'getaddrinfo' || cause.syscall === 'connect' || cause.code === 'UND_ERR_CONNECT_TIMEOUT';
+}
+
 // Retry connection failures with doubling delays only until the first HTTP response arrives.
-async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS } = {}) {
+async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS, avoidReplay = false, onPost } = {}) {
   for (let attempt = 1; ; attempt += 1) {
+    onPost?.();
     try {
       return await send(url, init);
     } catch (error) {
@@ -219,8 +224,13 @@ async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETR
       // UND_ERR_SOCKET…); a refused redirect or bad URL has none and is never transient.
       if (init.signal?.aborted || !(error instanceof TypeError) || typeof error.cause?.code !== 'string') throw error;
       const cause = networkCause(error);
+      const message = cause ? `${error.message} (${cause})` : error.message;
+      // A reset or lost response may leave a generation running on the subscription server.
+      if (avoidReplay && !failedBeforeSending(error.cause)) {
+        throw new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
+      }
       if (attempt > CONNECT_RETRIES) {
-        throw new Error(`${error.message}${cause ? ` (${cause})` : ''}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
+        throw new Error(`${message}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
       }
       console.error(`[agy-lab] Model request failed before a response${cause ? ` (${cause})` : ''}; retry ${attempt}/${CONNECT_RETRIES}.`);
       await sleep(delay * 2 ** (attempt - 1), undefined, { signal: init.signal });

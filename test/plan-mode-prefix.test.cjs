@@ -94,11 +94,12 @@ for (const [name, connection, route, header] of [
 ]) {
   test(`${name} keeps the growing GPT request cacheable through repeated planning switches`, async t => {
     const send = outboundRequests(t, { id: 'prefix-fixture', model: 'gpt-6.2-sol', ...connection });
-    // A fresh connection cannot offer both mode tools before Lab has seen their definitions.
-    // Discover each one in a separate session so this long conversation starts with warm tools.
-    const warmup = [message('user', 'Warm the tool catalogue.')];
-    await send(requestForMode('execute', warmup, 'warmup'));
-    await send(requestForMode('plan', warmup, 'warmup'));
+    const subscription = connection.authType === 'siwc';
+    if (!subscription) {
+      const warmup = [message('user', 'Warm the connection tool catalogue.')];
+      await send(requestForMode('execute', warmup, 'warmup'));
+      await send(requestForMode('plan', warmup, 'warmup'));
+    }
 
     const contents = [message('user', 'Project reference:' + ' context'.repeat(270_000))];
     const modes = ['execute', 'plan', 'plan', 'execute', 'execute', 'plan', 'execute'];
@@ -126,13 +127,16 @@ for (const [name, connection, route, header] of [
       } else {
         assert.notEqual(payload.tool_choice?.type, 'allowed_tools');
       }
-      if (!previous) {
+      if (!previous || (subscription && turn === 1)) {
         const names = payload.tools.map(tool => tool.name ?? tool.function.name);
-        assert.deepEqual(names.sort(), declarations.map(tool => tool.name).sort());
+        const expected = subscription && turn === 0 ? activeTools(mode) : declarations.map(tool => tool.name);
+        assert.deepEqual(names.sort(), expected.sort());
       }
       if (previous) {
         assert.equal(headers[header], previous.session);
-        assert.deepEqual(payload.tools, previous.tools, `turn ${turn + 1}: tools must stay unchanged`);
+        if (!subscription || turn > 1) {
+          assert.deepEqual(payload.tools, previous.tools, `turn ${turn + 1}: tools must stay unchanged`);
+        }
         assert.ok(input.length > previous.input.length);
         assert.ok(JSON.stringify(input.slice(0, previous.input.length)) === JSON.stringify(previous.input),
           `turn ${turn + 1}: the complete preceding request must remain a prefix`);
@@ -162,4 +166,32 @@ test('a fresh tool catalogue expands when a mode tool is first discovered', asyn
   assert.deepEqual(expanded, [...activeTools('execute'), 'exit_plan_mode']);
   contents.push(...toolTurn('exit_plan_mode', 2));
   assert.deepEqual(await toolsAt('execute'), expanded);
+});
+
+test('interleaved subscription conversations keep separate tool schemas and cache prefixes', async t => {
+  const send = outboundRequests(t, {
+    id: 'subscription', model: 'gpt-6.2-sol', authType: 'siwc',
+  });
+  const contents = [message('user', 'Review these requirements:' + ' detail'.repeat(30_000))];
+  await send(requestForMode('execute', contents, 'first'));
+  contents.push(...toolTurn('enter_plan_mode', 1));
+  const { payload: previous } = await send(requestForMode('plan', contents, 'first'));
+
+  for (const revision of ['new_path', 'another_path']) {
+    const elsewhere = requestForMode('execute', [message('user', 'Work in another project.')], 'second');
+    elsewhere.tools[0].functionDeclarations = elsewhere.tools[0].functionDeclarations.map(declaration =>
+      declaration.name === 'write_file' ? { ...declaration, parameters: {
+        type: 'OBJECT', properties: { [revision]: { type: 'STRING' } },
+      } } : declaration);
+    const { payload: other } = await send(elsewhere);
+    assert.deepEqual(Object.keys(other.tools.find(tool => tool.name === 'write_file').parameters.properties), [revision]);
+    contents.push(...toolTurn('read_file', contents.length));
+    const { payload: next } = await send(requestForMode('plan', contents, 'first'));
+    assert.deepEqual(next.tools, previous.tools);
+    assert.deepEqual(next.input.slice(0, previous.input.length), previous.input);
+    assert.equal(other.tools.some(tool => tool.name === 'exit_plan_mode'), false);
+  }
+  const unscoped = await send(requestForMode('plan', [message('user', 'Plan another task.')]));
+  assert.deepEqual(unscoped.payload.tools.map(tool => tool.name), activeTools('plan'));
+  assert.equal(unscoped.headers['session-id'], undefined);
 });

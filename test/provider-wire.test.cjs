@@ -2,6 +2,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const http = require('node:http');
+const { once } = require('node:events');
 const { messagesFor, toolsFor } = require('../lab/provider-wire.cjs');
 
 test('converts Gemini integer keywords encoded as strings', () => {
@@ -251,6 +253,65 @@ test('retries a request that failed before any response, up to five times', asyn
     delay: 0, fetch: async () => { calls += 1; throw reset(); },
   }), /fetch failed \(ECONNRESET: other side closed\)，已自动重试 5 次/);
   assert.equal(calls, 6);
+});
+
+test('does not replay a ChatGPT subscription generation accepted by an upstream that disconnects', async context => {
+  const received = [];
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    received.push(JSON.parse(Buffer.concat(chunks)));
+    if (received.length === 1) {
+      request.socket.destroy();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end('data: {"type":"response.completed","response":{"status":"completed"}}\n\n');
+  });
+  context.after(() => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const fetchLocally = globalThis.fetch;
+  context.mock.method(globalThis, 'fetch', (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    return fetchLocally(`http://127.0.0.1:${server.address().port}/responses`, options);
+  });
+  const { generateResponses } = require('../lab/responses.cjs');
+  const outcome = await generateResponses({
+    connection: { authType: 'siwc', model: 'gpt-6.2-sol' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'Fixture' }] }] },
+    onChunk() {},
+  }).catch(error => error);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].model, 'gpt-6.2-sol');
+  assert.match(outcome.message, /UND_ERR_SOCKET|ECONNRESET/);
+  assert.match(outcome.message, /未自动重发/);
+});
+
+test('can retry subscription transport failures that occur before the body could be sent', async () => {
+  const { postStream } = require('../lab/provider-wire.cjs');
+  const failures = [
+    { code: 'EAI_AGAIN', syscall: 'getaddrinfo' },
+    { code: 'ECONNREFUSED', syscall: 'connect' },
+    { code: 'UND_ERR_CONNECT_TIMEOUT' },
+  ];
+  const ok = { ok: true };
+  let postAttempts = 0;
+  const outcome = await postStream('https://example.test', {}, {
+    avoidReplay: true,
+    onPost: () => { postAttempts++; },
+    delay: 0,
+    fetch: async () => {
+      if (failures.length) throw new TypeError('fetch failed', { cause: failures.shift() });
+      return ok;
+    },
+  });
+  assert.equal(outcome, ok);
+  assert.equal(failures.length, 0);
+  assert.equal(postAttempts, 4);
 });
 
 test('does not retry a request the caller cancelled', async () => {

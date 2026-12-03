@@ -81,9 +81,10 @@ function cachedTokens(usage) {
   return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
 }
 
-async function generate({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
+async function generate(options) {
+  const { connection, request, signal, onChunk, onPost, onUsage, reasoningEffort, cache } = options;
   if (usesResponses(connection, request, reasoningEffort)) {
-    return generateResponses({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache });
+    return generateResponses(options);
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
   const payload = requestFor(connection, request, reasoningEffort, cache);
@@ -91,13 +92,13 @@ async function generate({ connection, request, signal, onChunk, reasoningEffort,
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  });
+  }, { onPost });
   if (!response.ok) throw await httpError(response, connection.apiKey);
   return consumeProviderStream(response, signal, connection.apiKey,
-    () => readCompletions(response, onChunk, connection.apiKey));
+    () => readCompletions(response, onChunk, onUsage, connection.apiKey));
 }
 
-async function readCompletions(response, onChunk, apiKey) {
+async function readCompletions(response, onChunk, onUsage, apiKey) {
   const calls = new Map();
   let finished = false;
   for await (const data of sseData(response.body)) {
@@ -107,6 +108,17 @@ async function readCompletions(response, onChunk, apiKey) {
       event = JSON.parse(data);
     } catch {
       throw new Error('The model provider returned invalid stream data');
+    }
+    let usageMetadata;
+    if (event.usage) {
+      usageMetadata = {
+        promptTokenCount: event.usage.prompt_tokens,
+        candidatesTokenCount: event.usage.completion_tokens,
+        totalTokenCount: event.usage.total_tokens,
+        cachedContentTokenCount: cachedTokens(event.usage),
+        thoughtsTokenCount: event.usage.completion_tokens_details?.reasoning_tokens,
+      };
+      onUsage?.(usageMetadata);
     }
     if (event.error) {
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
@@ -145,16 +157,7 @@ async function readCompletions(response, onChunk, apiKey) {
         finished = true;
       }
     }
-    if (event.usage) {
-      await onChunk({
-        usageMetadata: {
-          promptTokenCount: event.usage.prompt_tokens,
-          candidatesTokenCount: event.usage.completion_tokens,
-          totalTokenCount: event.usage.total_tokens,
-          cachedContentTokenCount: cachedTokens(event.usage),
-        },
-      });
-    }
+    if (usageMetadata) await onChunk({ usageMetadata });
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
   return {};

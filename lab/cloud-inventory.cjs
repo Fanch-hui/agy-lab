@@ -181,7 +181,7 @@ class Inventory {
     }
   }
 
-  logCall(url, model, call, shape) {
+  logCall(url, call, shape) {
     if (!this.file || this.externalCallsIncomplete) return;
     const lines = [];
     for (const [kind, hash, description] of [
@@ -191,7 +191,7 @@ class Inventory {
       this.loggedVariants.add(kind + hash);
       lines.push({ variant: kind, hash, description });
     }
-    lines.push({ at: new Date().toISOString(), path: url, model, ...call });
+    lines.push({ path: url, ...call });
     const text = lines.map(line => JSON.stringify(line) + '\n').join('');
     const written = this.appendCalls(calls => fs.appendFileSync(calls, text, { mode: 0o600 }));
     if (written && this.externalCallsBytes !== undefined) this.externalCallsBytes += Buffer.byteLength(text);
@@ -250,8 +250,8 @@ class Inventory {
   // changes between turns of one conversation means the cacheable prefix is not stable. Each
   // distinct system prompt and tool set is described once, by paragraph and tool hashes.
   externalCall(url, {
-    model, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
-    requestedServiceTier, serviceTier, failed,
+    model, providerModel, reasoningEffort, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
+    generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: 0 };
@@ -261,14 +261,15 @@ class Inventory {
     entry.systemVariants = withVariant(entry.systemVariants, shape.system, shape.systemSections);
     entry.toolVariants = withVariant(entry.toolVariants, shape.tools, shape.toolList);
     const call = {
-      session, requestType, userTurns, system: shape.system, tools: shape.tools, systemUpdate,
+      at: new Date().toISOString(), model, providerModel, reasoningEffort, session, requestType, userTurns,
+      system: shape.system, tools: shape.tools, systemUpdate, generations, postAttempts, usageReports,
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
-      requestedServiceTier, serviceTier, failed,
-      // Calls to tools AGY did not offer, answered by Lab; the usage is the last continuation's.
+      outputTokens: usage?.candidatesTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
+      requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
-    this.logCall(url, model, call, shape);
+    this.logCall(url, call, shape);
     this.scheduleWrite();
   }
 

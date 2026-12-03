@@ -112,7 +112,17 @@ function snapshotText(output, streamed, openai) {
   return parts;
 }
 
-async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed) {
+function responseUsage(usage) {
+  return {
+    promptTokenCount: usage.input_tokens,
+    candidatesTokenCount: usage.output_tokens,
+    totalTokenCount: usage.total_tokens,
+    cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ?? 0,
+    thoughtsTokenCount: usage.output_tokens_details?.reasoning_tokens ?? 0,
+  };
+}
+
+async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed, usageMetadata) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
@@ -129,17 +139,8 @@ async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed) {
   const text = snapshotText(response.output || [], streamed, openai);
   if (text.length) await onChunk(responseChunk(text));
   await onChunk(responseChunk(parts, reason));
-  const usage = response.usage;
-  if (usage) {
-    await onChunk({ usageMetadata: {
-      promptTokenCount: usage.input_tokens,
-      candidatesTokenCount: usage.output_tokens,
-      totalTokenCount: usage.total_tokens,
-      cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ?? 0,
-      thoughtsTokenCount: usage.output_tokens_details?.reasoning_tokens ?? 0,
-    } });
-  }
-  const outcome = { cacheWriteTokens: usage?.input_tokens_details?.cache_write_tokens };
+  if (usageMetadata) await onChunk({ usageMetadata });
+  const outcome = { cacheWriteTokens: response.usage?.input_tokens_details?.cache_write_tokens };
   if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(response.service_tier)) {
     outcome.serviceTier = response.service_tier;
   }
@@ -184,6 +185,8 @@ async function readResponses(response, onChunk, options) {
       const event = parseFrame(frame);
       const type = event.type ?? frame.event ?? (event.error ? 'error' : undefined);
       const snapshot = event.response ?? event;
+      const usageMetadata = snapshot.usage && responseUsage(snapshot.usage);
+      if (usageMetadata) options.onUsage?.(usageMetadata, snapshot.usage.input_tokens_details?.cache_write_tokens);
       if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
           (format === 'JSON' && snapshot.status === 'failed')) {
@@ -197,7 +200,7 @@ async function readResponses(response, onChunk, options) {
         if ((format === 'JSON' || snapshot.output != null) && !Array.isArray(snapshot.output)) {
           throw new Error('The model provider returned a response without a valid output list');
         }
-        outcome = await emitCompleted(snapshot, onChunk, options, streamed);
+        outcome = await emitCompleted(snapshot, onChunk, options, streamed, usageMetadata);
       } else {
         await emitDelta(type, event, onChunk, openai, streamed);
       }

@@ -145,7 +145,9 @@ test('keeps signatures scoped to the call history, connection and session', cont
   store.track(scope, history);
   assert.equal(history[1].parts[0].thoughtSignature, 'first-state');
   assert.equal(history[3].parts[0].thoughtSignature, 'second-state');
-  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /Read this file twice|sample/);
+  for (const saved of fs.readdirSync(path.dirname(file))) {
+    assert.doesNotMatch(fs.readFileSync(path.join(path.dirname(file), saved), 'utf8'), /Read this file twice|sample/);
+  }
 
   for (const other of [{ ...scope, sessionId: 'other' }, { ...scope, connectionId: 'other' },
     { connectionId: scope.connectionId }]) {
@@ -285,6 +287,8 @@ test('reports upstream HTTP and partial-stream errors in the same Cloud Code gen
   const { statuses, recentCalls } = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
   assert.deepEqual(statuses, { 200: 1, 400: 1 });
   assert.deepEqual(recentCalls.map(call => call.failed), [true, true]);
+  assert.deepEqual(recentCalls.map(call => [call.postAttempts, call.usageReports, call.promptTokens]),
+    [[1, 0, undefined], [1, 0, undefined]]);
 });
 
 test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
@@ -305,9 +309,10 @@ test('preserves the ChatGPT subscription error and its upstream request ID', asy
     /ChatGPT 订阅共享额度已达上限.*HTTP 429.*request_id=req-subscription.*Shared usage reached its limit/);
 });
 
-test('does not expose unrelated fields from a failed Responses event', async context => {
+test('retains reported usage and keeps private output out of errors for failed Responses events', async context => {
   const { proxy, connections } = await nativeFixture(context, [{ events: [
-    { type: 'response.failed', response: { status: 'failed', output: [{ text: 'private-output' }] } },
+    { type: 'response.failed', response: { status: 'failed', output: [{ text: 'private-output' }],
+      usage: { input_tokens: 125, output_tokens: 18, output_tokens_details: { reasoning_tokens: 12 } } } },
   ] }]);
   connections[0].wireApi = 'responses';
   const response = await generation(proxy, {
@@ -318,6 +323,11 @@ test('does not expose unrelated fields from a failed Responses event', async con
   const { error } = await response.json();
   assert.match(error.message, /reported a response error.*HTTP 200/);
   assert.doesNotMatch(error.message, /private-output|"response"/);
+  const [row] = proxy.inventory.snapshot();
+  const [call] = row.recentCalls;
+  assert.equal(call.failed, true);
+  assert.deepEqual([call.usageReports, call.promptTokens, call.outputTokens, call.reasoningTokens], [1, 125, 18, 12]);
+  assert.doesNotMatch(JSON.stringify(row), /private-output/);
 });
 
 test('rejects a cached external model locally after its effort or connection is removed', async context => {
@@ -621,9 +631,12 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
     { events: [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }] },
     { events: [{ choices: [{ index: 0, delta: { content: '先退出。' } }] },
       { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_x', function: { name: 'exit_plan_mode', arguments: '{}' } }] } }] },
-      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
+      { choices: [], usage: { prompt_tokens: 90 } },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 100, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 80 } } }] },
     { events: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_r', function: { name: 'read_file', arguments: '{}' } }] } }] },
-      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+        usage: { prompt_tokens: 120, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 100 } } }] },
   ], false, new PromptStability());
   const tool = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
   const system = text => ({ role: 'user', parts: [{ text: `You are AGY.\n\nUse tools.\n\n${text}\n\nCite files.\n\nBe brief.` }] });
@@ -655,7 +668,51 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   assert.equal(parts.find(part => part.text)?.text, '先退出。');
   await proxy.close();
   const row = proxy.inventory.snapshot().find(item => item.path === '/agy-lab-external/v1internal:streamGenerateContent');
-  assert.equal(row.recentCalls.at(-1).unofferedCalls, 1);
+  const call = row.recentCalls.at(-1);
+  assert.equal(call.unofferedCalls, 1);
+  assert.deepEqual([call.generations, call.postAttempts, call.usageReports], [2, 2, 2]);
+  assert.deepEqual([call.promptTokens, call.cachedTokens, call.outputTokens], [220, 180, 12]);
+  assert.equal(row.cache.promptTokens, 220);
+});
+
+test('stops subscription tool correction after one follow-up and accounts for both generations', async context => {
+  const { proxy } = await nativeFixture(context, [], true, new PromptStability());
+  const fetchNormally = globalThis.fetch;
+  const payloads = [];
+  context.mock.method(globalThis, 'fetch', (url, options) => {
+    if (String(url) !== 'https://api.openai.com/v1/responses') return fetchNormally(url, options);
+    const sequence = payloads.push(JSON.parse(options.body));
+    return Response.json({
+      status: 'completed', output: [
+        { type: 'function_call', call_id: 'call_bad_' + sequence, name: 'write_file', arguments: '{}' },
+      ],
+      usage: { input_tokens: sequence * 100, input_tokens_details: { cached_tokens: sequence * 80, cache_write_tokens: 1 },
+        output_tokens: 7, output_tokens_details: { reasoning_tokens: 3 } },
+    });
+  });
+  const model = GROUP + '-medium';
+  const response = await generation(proxy, { model, request: {
+    sessionId: 'planning', contents: [{ role: 'user', parts: [{ text: 'Make a plan.' }] }],
+    tools: [{ functionDeclarations: [{ name: 'exit_plan_mode' }, { name: 'write_file' }] }],
+    toolConfig: { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['exit_plan_mode'] } },
+  } });
+  const body = await response.text();
+  assert.match(body, /已停止自动续写/);
+  assert.doesNotMatch(body, /"functionCall"/);
+  assert.equal(payloads.length, 2);
+  assert.deepEqual(payloads[1].tools, payloads[0].tools);
+  assert.deepEqual(payloads[1].input.slice(0, payloads[0].input.length), payloads[0].input);
+  assert.equal(payloads[1].input.at(-1).type, 'function_call_output');
+  const [row] = proxy.inventory.snapshot();
+  const [call] = row.recentCalls;
+  assert.equal(call.model, model);
+  assert.equal(call.providerModel, 'gpt-5.4');
+  assert.equal(call.reasoningEffort, 'medium');
+  assert.ok(Date.parse(call.at));
+  assert.equal(call.failed, true);
+  assert.deepEqual([call.generations, call.postAttempts, call.usageReports, call.unofferedCalls], [2, 2, 2, 2]);
+  assert.deepEqual([call.promptTokens, call.cachedTokens, call.cacheWriteTokens, call.outputTokens, call.reasoningTokens],
+    [300, 240, 2, 14, 6]);
 });
 
 for (const wireApi of ['chat', 'responses']) {
