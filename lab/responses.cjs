@@ -1,35 +1,13 @@
 'use strict';
 
-const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
-const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
-
+const { normalizeBaseUrl, messagesFor, toolsFor, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { consumeProviderStream } = require('./model-provider-error.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError, siwcRequestTier } = require('./siwc.cjs');
-
-const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
+const { readResponses, signatureFrom } = require('./responses-output.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
 function isCompatible(connection) {
   return connection.wireApi === 'responses';
-}
-
-function signatureFor(call, prefix) {
-  if (prefix.some(item => item.type === 'reasoning' && !item.encrypted_content)) {
-    throw new Error('The model provider did not return encrypted reasoning for the tool call');
-  }
-  return Buffer.from(SIGNATURE_PREFIX + JSON.stringify({ call, prefix })).toString('base64');
-}
-
-function signatureFrom(signature) {
-  if (!signature) return undefined;
-  const decoded = Buffer.from(signature, 'base64').toString();
-  if (!decoded.startsWith(SIGNATURE_PREFIX)) return undefined;
-  const metadata = JSON.parse(decoded.slice(SIGNATURE_PREFIX.length));
-  if (metadata.call?.type !== 'function_call' || !metadata.call.call_id ||
-      !Array.isArray(metadata.prefix) || metadata.prefix.some(item =>
-        item.type !== 'message' && (item.type !== 'reasoning' || !item.encrypted_content))) {
-    throw new Error('The conversation contains invalid encrypted reasoning');
-  }
-  return metadata;
 }
 
 function callSignatures(request) {
@@ -200,61 +178,6 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
   return { ...payload, ...tools };
 }
 
-// OpenAI's own endpoints return only these item types and always encrypt reasoning. Other
-// providers may add item types of their own and send plain reasoning, which cannot be
-// replayed, so those items are left out of the history.
-function toolParts(output, openai) {
-  const parts = [];
-  let prefix = [];
-  for (const item of output) {
-    if (item.type === 'reasoning' && !openai && !item.encrypted_content) continue;
-    if (item.type === 'reasoning' || item.type === 'message') {
-      prefix.push(item);
-      continue;
-    }
-    if (item.type !== 'function_call') {
-      if (!openai) continue;
-      throw new Error(`Unsupported OpenAI output item: ${item.type}`);
-    }
-    if (!item.call_id || !item.name) throw new Error('The model returned an incomplete function call');
-    const args = JSON.parse(item.arguments || '{}');
-    if (!args || Array.isArray(args) || typeof args !== 'object') {
-      throw new Error(`The model returned non-object arguments for tool ${item.name}`);
-    }
-    const part = { functionCall: { id: item.call_id, name: item.name, args } };
-    part.thoughtSignature = signatureFor(item, prefix);
-    prefix = [];
-    parts.push(part);
-  }
-  return parts;
-}
-
-async function emitCompleted(response, onChunk, openai) {
-  let parts = [];
-  let reason;
-  if (response.status === 'completed') {
-    parts = toolParts(response.output || [], openai);
-    reason = 'STOP';
-  } else if (response.status === 'incomplete' && response.incomplete_details?.reason === 'max_output_tokens') {
-    reason = 'MAX_TOKENS';
-  } else if (response.status === 'incomplete' && response.incomplete_details?.reason === 'content_filter') {
-    reason = 'SAFETY';
-  } else {
-    throw new Error(`The model response did not complete: ${response.incomplete_details?.reason || response.status}`);
-  }
-  await onChunk(responseChunk(parts, reason));
-  const usage = response.usage;
-  if (usage) {
-    await onChunk({ usageMetadata: {
-      promptTokenCount: usage.input_tokens,
-      candidatesTokenCount: usage.output_tokens,
-      totalTokenCount: usage.total_tokens,
-      cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ?? 0,
-      thoughtsTokenCount: usage.output_tokens_details?.reasoning_tokens ?? 0,
-    } });
-  }
-}
-
 // Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
 async function generateResponses({ connection, request, signal, onChunk, reasoningEffort, serviceTier, cache }) {
   const isSiwc = connection?.authType === 'siwc';
@@ -269,43 +192,7 @@ async function generateResponses({ connection, request, signal, onChunk, reasoni
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
   if (!response.ok) throw await httpError(response, connection.apiKey, formatError);
   return consumeProviderStream(response, signal, connection.apiKey,
-    () => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey }));
-}
-
-async function readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey }) {
-  let finished = false;
-  let completed;
-  for await (const data of sseData(response.body)) {
-    if (data === '[DONE]') break;
-    let event;
-    try {
-      event = JSON.parse(data);
-    } catch {
-      throw new Error('The model provider returned invalid stream data');
-    }
-    if (event.type === 'response.output_text.delta' || event.type === 'response.refusal.delta') {
-      await onChunk(responseChunk([{ text: event.delta }]));
-    } else if (event.type === 'response.reasoning_summary_text.delta' ||
-               (!openai && event.type === 'response.reasoning_text.delta')) {
-      await onChunk(responseChunk([{ text: event.delta, thought: true }]));
-    } else if (event.type === 'response.completed' || event.type === 'response.incomplete') {
-      if (finished) throw new Error('The model returned multiple finish events');
-      await emitCompleted(event.response, onChunk, openai);
-      completed = event.response;
-      finished = true;
-    } else if (event.type === 'response.failed' || event.type === 'error') {
-      const error = formatError ? formatError(event.response || event, response.status)
-        : new Error('The model provider reported a response error');
-      throw withProviderDetails(error, response, event, apiKey);
-    }
-  }
-  if (!finished) throw new Error('The model stream ended before a finish event');
-  const outcome = { cacheWriteTokens: completed.usage?.input_tokens_details?.cache_write_tokens };
-  const actualTier = completed.service_tier;
-  if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(actualTier)) {
-    outcome.serviceTier = actualTier;
-  }
-  return outcome;
+    () => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey, signal }));
 }
 
 module.exports = { generateResponses, requestFor };

@@ -122,6 +122,116 @@ test('reports an unfinished response stream', async context => {
   }), /before a finish event/);
 });
 
+function mockSubscription(context, replies, onChunk = () => {}) {
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    assert.equal(JSON.parse(options.body).stream, true);
+    return replies.shift();
+  });
+  return () => generateResponses({
+    connection: { model: 'gpt-6.2-sol', authType: 'siwc' },
+    request: {
+      contents: [{ role: 'user', parts: [{ text: 'Hi' }] }],
+      tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
+    },
+    onChunk,
+  });
+}
+
+function subscriptionSse(body, contentType = 'text/event-stream') {
+  return new Response(body, { headers: { 'content-type': contentType } });
+}
+
+function replyParts(chunks) {
+  return chunks.flatMap(chunk => chunk.candidates?.[0].content.parts ?? []);
+}
+
+test('delivers a complete subscription JSON response once, with its tool call and usage', async context => {
+  const chunks = [];
+  const reply = {
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [
+      { type: 'output_text', text: '先读文件。' },
+      { type: 'refusal', refusal: '文件内容不便披露。' },
+    ] }, { type: 'function_call', call_id: 'call_test', name: 'read_file', arguments: '{}' }],
+    usage: { input_tokens: 10, output_tokens: 3, total_tokens: 13 },
+  };
+  const send = mockSubscription(context, [Response.json(reply)], chunk => chunks.push(chunk));
+  await send();
+  const parts = replyParts(chunks);
+  assert.deepEqual(parts.map(part => part.text).filter(Boolean), ['先读文件。', '文件内容不便披露。']);
+  assert.deepEqual(parts.flatMap(part => part.functionCall ? [part.functionCall] : []), [
+    { id: 'call_test', name: 'read_file', args: {} },
+  ]);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0].finishReason || []), ['STOP']);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.usageMetadata?.totalTokenCount ?? []), [13]);
+});
+
+test('preserves partial subscription JSON text and skips unfinished tool calls', async context => {
+  const chunks = [];
+  const reply = {
+    status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Partial' }] },
+      { type: 'function_call', call_id: 'call_test', name: 'read_file', arguments: '{' }],
+  };
+  const send = mockSubscription(context, [Response.json(reply)], chunk => chunks.push(chunk));
+  await send();
+  assert.deepEqual(replyParts(chunks), [{ text: 'Partial' }]);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0].finishReason || []), ['MAX_TOKENS']);
+});
+
+test('uses the SSE event name when subscription data omits its type, with no repeated text', async context => {
+  const chunks = [];
+  const response = { status: 'completed', output: ['正在检查。', '已完成'].map(text => ({
+    type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
+  })) };
+  const body = 'data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"正在检查。"}\n\n' +
+    `event: response.completed\ndata: ${JSON.stringify({ response })}`;
+  const send = mockSubscription(context, [subscriptionSse(body, 'application/json')], chunk => chunks.push(chunk));
+  await send();
+  assert.deepEqual(replyParts(chunks), [{ text: '正在检查。' }, { text: '已完成' }]);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0].finishReason || []), ['STOP']);
+});
+
+test('preserves explicit subscription failures in JSON and SSE with HTTP 200', async context => {
+  const error = { code: 'model_not_found', message: 'Model retired', request_id: 'req_fixture', detailIgnored: 'private-detail' };
+  const payload = { error, output: [{ text: 'private-output' }] };
+  const replies = [
+    Response.json(payload),
+    subscriptionSse(`data: ${JSON.stringify(payload)}\n\n`),
+    subscriptionSse(`event: error\ndata: ${JSON.stringify(error)}\n\n`),
+  ];
+  const send = mockSubscription(context, [...replies]);
+  for (const reply of replies) {
+    await assert.rejects(send(), failure => {
+      assert.match(failure.message, /此模型不可用.*HTTP 200.*code=model_not_found.*request_id=req_fixture.*Model retired/);
+      assert.doesNotMatch(failure.message, /private-|before a finish event/);
+      return true;
+    }, reply.headers.get('content-type'));
+  }
+});
+
+test('distinguishes subscription stream EOF, the done sentinel, and a non-stream HTML response', async context => {
+  const cases = [
+    [subscriptionSse('data: {"type":"response.created","response":{"input":"private-prompt"}}\n\n'),
+      [/before a finish event/, /format=SSE/, /last_event=response\.created/, /end=EOF/]],
+    [subscriptionSse('data: {"type":"private-custom-event"}\n\n'), [/last_event=unknown/, /end=EOF/]],
+    [subscriptionSse('data: [DONE]\n\n'),
+      [/before a finish event/, /format=SSE/, /last_event=none/, /end=\[DONE\]/]],
+    [new Response(''), [/format=empty/, /end=EOF/]],
+    [new Response('<html><body>private-page</body></html>', { headers: { 'content-type': 'text/html' } }),
+      [/format=HTML/]],
+  ];
+  const send = mockSubscription(context, cases.map(([reply]) => reply));
+  for (const [, diagnostics] of cases) {
+    await assert.rejects(send(), error => {
+      for (const diagnostic of diagnostics) assert.match(error.message, diagnostic);
+      assert.doesNotMatch(error.message, /private-/);
+      return true;
+    });
+  }
+});
+
 test('does not execute a tool call from a token-limited incomplete response', async context => {
   const baseUrl = await serverFor((request, response) => {
     request.resume();
