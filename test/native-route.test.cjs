@@ -327,6 +327,9 @@ test('retains reported usage and keeps private output out of errors for failed R
   const [call] = row.recentCalls;
   assert.equal(call.failed, true);
   assert.deepEqual([call.usageReports, call.promptTokens, call.outputTokens, call.reasoningTokens], [1, 125, 18, 12]);
+  assert.equal(call.cachedTokens, undefined);
+  assert.equal(row.cache.hitRate, null);
+  assert.equal(call.unreportedPromptTokens, 125);
   assert.doesNotMatch(JSON.stringify(row), /private-output/);
 });
 
@@ -636,7 +639,7 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
         usage: { prompt_tokens: 100, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 80 } } }] },
     { events: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_r', function: { name: 'read_file', arguments: '{}' } }] } }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
-        usage: { prompt_tokens: 120, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 100 } } }] },
+        usage: { prompt_tokens: 120, completion_tokens: 5 } }] },
   ], false, new PromptStability());
   const tool = name => ({ name, parameters: { type: 'OBJECT', properties: {} } });
   const system = text => ({ role: 'user', parts: [{ text: `You are AGY.\n\nUse tools.\n\n${text}\n\nCite files.\n\nBe brief.` }] });
@@ -671,8 +674,9 @@ test('keeps third-party prefixes stable and answers calls to tools AGY did not o
   const call = row.recentCalls.at(-1);
   assert.equal(call.unofferedCalls, 1);
   assert.deepEqual([call.generations, call.postAttempts, call.usageReports], [2, 2, 2]);
-  assert.deepEqual([call.promptTokens, call.cachedTokens, call.outputTokens], [220, 180, 12]);
-  assert.equal(row.cache.promptTokens, 220);
+  assert.deepEqual([call.promptTokens, call.cachedTokens, call.outputTokens], [220, 80, 12]);
+  assert.equal(call.unreportedPromptTokens, 120);
+  assert.deepEqual(row.cache, { promptTokens: 220, cachedTokens: 80, unreportedPromptTokens: 120, hitRate: 0.8 });
 });
 
 test('stops subscription tool correction after one follow-up and accounts for both generations', async context => {

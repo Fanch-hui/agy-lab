@@ -94,7 +94,7 @@ class PromptStability {
     }
     const allowed = new Set(allowedTools);
     const unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
-    const stable = prepareInstructions(session, request, planTools, unavailable);
+    const stable = prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson: planOnly });
     return {
       request: {
         ...request, systemInstruction: stable.systemInstruction, toolConfig,

@@ -1,5 +1,7 @@
 'use strict';
 
+const { usageTracker } = require('./provider-usage.cjs');
+
 const { responseFrames, responseChunk } = require('./provider-wire.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 
@@ -112,17 +114,7 @@ function snapshotText(output, streamed, openai) {
   return parts;
 }
 
-function responseUsage(usage) {
-  return {
-    promptTokenCount: usage.input_tokens,
-    candidatesTokenCount: usage.output_tokens,
-    totalTokenCount: usage.total_tokens,
-    cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ?? 0,
-    thoughtsTokenCount: usage.output_tokens_details?.reasoning_tokens ?? 0,
-  };
-}
-
-async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed, usageMetadata) {
+async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed, usage) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
@@ -139,8 +131,8 @@ async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed, us
   const text = snapshotText(response.output || [], streamed, openai);
   if (text.length) await onChunk(responseChunk(text));
   await onChunk(responseChunk(parts, reason));
-  if (usageMetadata) await onChunk({ usageMetadata });
-  const outcome = { cacheWriteTokens: response.usage?.input_tokens_details?.cache_write_tokens };
+  if (usage) await onChunk({ usageMetadata: usage.metadata });
+  const outcome = { cacheWriteTokens: usage?.cacheWriteTokens };
   if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(response.service_tier)) {
     outcome.serviceTier = response.service_tier;
   }
@@ -169,10 +161,11 @@ async function emitDelta(type, event, onChunk, openai, streamed) {
 async function readResponses(response, onChunk, options) {
   const { openai, formatError, apiKey, signal } = options;
   const streamed = new Set();
+  const observeUsage = usageTracker(options.onUsage);
   let format;
   let lastEvent = 'none';
   let end = 'EOF';
-  let outcome;
+  let usage;
   let problem;
   try {
     for await (const frame of responseFrames(response)) {
@@ -185,8 +178,7 @@ async function readResponses(response, onChunk, options) {
       const event = parseFrame(frame);
       const type = event.type ?? frame.event ?? (event.error ? 'error' : undefined);
       const snapshot = event.response ?? event;
-      const usageMetadata = snapshot.usage && responseUsage(snapshot.usage);
-      if (usageMetadata) options.onUsage?.(usageMetadata, snapshot.usage.input_tokens_details?.cache_write_tokens);
+      usage = observeUsage(snapshot.usage) ?? usage;
       if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
           (format === 'JSON' && snapshot.status === 'failed')) {
@@ -196,21 +188,18 @@ async function readResponses(response, onChunk, options) {
           : new Error('The model provider reported a response error');
       }
       if (format === 'JSON' || type === 'response.completed' || type === 'response.incomplete') {
-        if (outcome) throw new Error('The model returned multiple finish events');
         if ((format === 'JSON' || snapshot.output != null) && !Array.isArray(snapshot.output)) {
           throw new Error('The model provider returned a response without a valid output list');
         }
-        outcome = await emitCompleted(snapshot, onChunk, options, streamed, usageMetadata);
-      } else {
-        await emitDelta(type, event, onChunk, openai, streamed);
+        // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
+        return await emitCompleted(snapshot, onChunk, options, streamed, usage);
       }
+      await emitDelta(type, event, onChunk, openai, streamed);
       end = 'read_error';
     }
-    if (!outcome) {
-      format ??= 'SSE';
-      if (end !== '[DONE]') end = 'EOF';
-      throw new Error('The model stream ended before a finish event');
-    }
+    format ??= 'SSE';
+    if (end !== '[DONE]') end = 'EOF';
+    throw new Error('The model stream ended before a finish event');
   } catch (error) {
     if (signal?.aborted || !format) throw error;
     const details = [`format=${format}`];
@@ -218,7 +207,6 @@ async function readResponses(response, onChunk, options) {
     details.push(`end=${end}`);
     throw withProviderDetails(error, response, problem, apiKey, details);
   }
-  return outcome;
 }
 
 module.exports = { readResponses, signatureFrom };

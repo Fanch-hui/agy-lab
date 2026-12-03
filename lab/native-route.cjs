@@ -10,6 +10,7 @@ const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { siwcRequestTier } = require('./siwc.cjs');
+const { cacheSample } = require('./provider-usage.cjs');
 
 function errorBody(status, message) {
   return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
@@ -33,6 +34,11 @@ function addReportedUsage(result, usage) {
   const totals = result.usage ??= {};
   for (const [field, value] of Object.entries(usage)) {
     if (Number.isFinite(value)) totals[field] = (totals[field] ?? 0) + value;
+  }
+  const sample = cacheSample(usage);
+  if (sample) {
+    result.cacheUsage.promptTokens += sample.promptTokens;
+    result.cacheUsage.cachedTokens += sample.cachedTokens;
   }
 }
 
@@ -129,7 +135,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
     const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
     let signatureContext, prepared;
     try {
-      signatureContext = signatures.track({
+      signatureContext = await signatures.track({
         connectionId: connection.id, sessionId: original.sessionId, cliReferences: geminiRest,
       }, original.contents);
       prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
@@ -152,6 +158,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       systemUpdate: Boolean(cache.systemUpdate || cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
       requestedServiceTier: siwcRequestTier(variant.serviceTier),
       generations: 0, postAttempts: 0, usageReports: 0,
+      cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
     async function forward(chunk) {
       for (const candidate of chunk.candidates || []) {
@@ -186,9 +193,12 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
       // A non-retryable status keeps the language server from repeating a billed request.
       if (!response.headersSent) writeError(response, 400, message);
-      else if (geminiRest) response.destroy(error);
-      // The Cloud Code receiver reads JSON error blocks separately from SSE data fields.
-      else response.end(errorBody(400, message) + '\r\n\r\n');
+      else {
+        // Gemini REST reads an SSE data error; resetting the socket makes the CLI resend the POST.
+        // Cloud Code reads its JSON error block outside the SSE data field.
+        const prefix = geminiRest ? 'data: ' : '';
+        response.end(prefix + errorBody(400, message) + '\r\n\r\n');
+      }
     }
     return result;
   }

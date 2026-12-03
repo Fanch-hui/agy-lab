@@ -195,3 +195,73 @@ test('interleaved subscription conversations keep separate tool schemas and cach
   assert.deepEqual(unscoped.payload.tools.map(tool => tool.name), activeTools('plan'));
   assert.equal(unscoped.headers['session-id'], undefined);
 });
+
+test('subscription mode switches send only the changed instructions around unchanged skills', async t => {
+  const send = outboundRequests(t, { id: 'subscription', model: 'gpt-6.2-sol', authType: 'siwc' });
+  const contents = [message('user', 'Review the project and plan its changes.')];
+  const skills = 'Unchanged project skill: ' + 'Inspect the code, validate the output, and preserve every rule. '.repeat(2_500);
+  const request = (mode, permission) => {
+    const task = requestForMode(mode, contents, 'skills');
+    task.systemInstruction.parts[0].text = [
+      'You are the coding agent.',
+      modeInstruction[mode],
+      skills,
+      permission,
+      'Describe the outcome clearly.',
+    ].join('\n\n');
+    return task;
+  };
+  await send(request('execute', 'Apply approved changes.'));
+  contents.push(...toolTurn('enter_plan_mode', 1));
+  const { payload: planned } = await send(request('plan', 'Read files only while planning.'));
+  const update = planned.input.at(-1).content;
+  assert.match(update, /Prepare the proposal and await approval/);
+  assert.match(update, /Read files only while planning/);
+  assert.doesNotMatch(update, /Unchanged project skill/);
+  assert.ok(Buffer.byteLength(update) < 2_000);
+  assert.equal(planned.input[0].content.includes(skills), true);
+
+  contents.push(...toolTurn('read_file', 2));
+  const { payload: continued } = await send(request('plan', 'Read files only while planning.'));
+  assert.deepEqual(continued.input.slice(0, planned.input.length), planned.input);
+});
+
+test('subscription rewind keeps matched mode updates and drops updates from the discarded branch', async t => {
+  const send = outboundRequests(t, { id: 'subscription', model: 'gpt-6.2-sol', authType: 'siwc' });
+  const opening = [message('user', 'Project reference:' + ' context'.repeat(30_000))];
+  await send(requestForMode('execute', opening, 'rewind'));
+  const proposed = [...opening, ...toolTurn('enter_plan_mode', 1)];
+  const { payload: plan } = await send(requestForMode('plan', proposed, 'rewind'));
+  const { payload: executed } = await send(requestForMode('execute',
+    [...proposed, ...toolTurn('exit_plan_mode', 2)], 'rewind'));
+  assert.deepEqual(executed.input.slice(0, plan.input.length), plan.input);
+
+  const { payload: resumed } = await send(requestForMode('plan',
+    [...proposed, ...toolTurn('read_file', 3)], 'rewind'));
+  assert.deepEqual(resumed.tools, plan.tools);
+  assert.deepEqual(resumed.input.slice(0, plan.input.length), plan.input);
+  assert.equal(resumed.input.some(item => item.name === 'exit_plan_mode'), false);
+
+  const { payload: compacted } = await send(requestForMode('plan',
+    [message('user', 'Compacted task summary.')], 'rewind'));
+  assert.match(compacted.input[0].content, /Prepare the proposal and await approval/);
+  assert.equal(compacted.input.some(item => item.content?.includes('Project reference:')), false);
+  assert.equal(compacted.input.some(item => item.content?.includes('System instructions update')), false);
+});
+
+test('subscription keeps plan history when the host reorders keys in structured tool history', async t => {
+  const send = outboundRequests(t, { id: 'subscription', model: 'gpt-6.2-sol', authType: 'siwc' });
+  const contents = [message('user', 'Review the project and prepare a plan.')];
+  await send(requestForMode('execute', contents, 'tool-history'));
+  const [call, result] = toolTurn('read_file', 1);
+  call.parts[0].functionCall.args = { path: 'sample.txt', start: 5 };
+  result.parts[0].functionResponse.response = { file: 'sample.txt', text: 'hello' };
+  contents.push(call, result, ...toolTurn('enter_plan_mode', 2));
+  const { payload: planned } = await send(requestForMode('plan', contents, 'tool-history'));
+
+  call.parts[0].functionCall.args = { start: 5, path: 'sample.txt' };
+  result.parts[0].functionResponse.response = { text: 'hello', file: 'sample.txt' };
+  contents.push(...toolTurn('read_file', 3));
+  const { payload: continued } = await send(requestForMode('plan', contents, 'tool-history'));
+  assert.deepEqual(continued.input.slice(0, planned.input.length), planned.input);
+});

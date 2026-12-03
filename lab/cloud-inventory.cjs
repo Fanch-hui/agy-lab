@@ -5,6 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { cacheSample } = require('./provider-usage.cjs');
 
 const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
@@ -250,21 +251,27 @@ class Inventory {
   // changes between turns of one conversation means the cacheable prefix is not stable. Each
   // distinct system prompt and tool set is described once, by paragraph and tool hashes.
   externalCall(url, {
-    model, providerModel, reasoningEffort, usage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
+    model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
   }) {
     const { entry } = this.entry('POST', url);
-    const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: 0 };
-    totals.promptTokens += usage?.promptTokenCount || 0;
-    totals.cachedTokens += usage?.cachedContentTokenCount || 0;
-    totals.hitRate = totals.promptTokens ? Number((totals.cachedTokens / totals.promptTokens).toFixed(3)) : 0;
+    const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
+    const sample = cacheUsage ?? cacheSample(usage);
+    const input = usage?.promptTokenCount ?? 0;
+    totals.promptTokens += input;
+    totals.cachedTokens += sample?.cachedTokens ?? 0;
+    const unreported = input - (sample?.promptTokens ?? 0);
+    if (unreported) totals.unreportedPromptTokens = (totals.unreportedPromptTokens ?? 0) + unreported;
+    const knownInput = totals.promptTokens - (totals.unreportedPromptTokens ?? 0);
+    totals.hitRate = knownInput ? Number((totals.cachedTokens / knownInput).toFixed(3)) : null;
     entry.systemVariants = withVariant(entry.systemVariants, shape.system, shape.systemSections);
     entry.toolVariants = withVariant(entry.toolVariants, shape.tools, shape.toolList);
     const call = {
       at: new Date().toISOString(), model, providerModel, reasoningEffort, session, requestType, userTurns,
       system: shape.system, tools: shape.tools, systemUpdate, generations, postAttempts, usageReports,
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
-      outputTokens: usage?.candidatesTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
+      ...(unreported ? { unreportedPromptTokens: unreported } : {}),
+      outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
       requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
     };

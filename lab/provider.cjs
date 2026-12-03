@@ -6,6 +6,7 @@ const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
 const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
+const { usageTracker } = require('./provider-usage.cjs');
 
 // `cache.systemUpdate` states, after the history, what changed in the stable system prompt
 // and tool list; a user message is the one role every provider accepts there.
@@ -76,11 +77,6 @@ function toolParts(calls) {
   });
 }
 
-// Cache hits are reported in the standard field, except by DeepSeek.
-function cachedTokens(usage) {
-  return usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ?? 0;
-}
-
 async function generate(options) {
   const { connection, request, signal, onChunk, onPost, onUsage, reasoningEffort, cache } = options;
   if (usesResponses(connection, request, reasoningEffort)) {
@@ -100,6 +96,7 @@ async function generate(options) {
 
 async function readCompletions(response, onChunk, onUsage, apiKey) {
   const calls = new Map();
+  const observeUsage = usageTracker(onUsage);
   let finished = false;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
@@ -109,17 +106,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey) {
     } catch {
       throw new Error('The model provider returned invalid stream data');
     }
-    let usageMetadata;
-    if (event.usage) {
-      usageMetadata = {
-        promptTokenCount: event.usage.prompt_tokens,
-        candidatesTokenCount: event.usage.completion_tokens,
-        totalTokenCount: event.usage.total_tokens,
-        cachedContentTokenCount: cachedTokens(event.usage),
-        thoughtsTokenCount: event.usage.completion_tokens_details?.reasoning_tokens,
-      };
-      onUsage?.(usageMetadata);
-    }
+    const usage = observeUsage(event.usage);
     if (event.error) {
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
     }
@@ -157,7 +144,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey) {
         finished = true;
       }
     }
-    if (usageMetadata) await onChunk({ usageMetadata });
+    if (usage) await onChunk({ usageMetadata: usage.metadata });
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
   return {};

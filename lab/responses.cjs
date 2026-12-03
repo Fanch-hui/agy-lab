@@ -4,6 +4,7 @@ const { normalizeBaseUrl, messagesFor, toolsFor, httpError, postStream, clientHe
 const { consumeProviderStream } = require('./model-provider-error.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError, siwcRequestTier } = require('./siwc.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
+const { orderedJsonObject } = require('./canonical-json.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
 function isCompatible(connection) {
@@ -59,11 +60,16 @@ function replayPrefix(input, content, prefix) {
   input.push(...prefix);
 }
 
-function inputFor(request, historyUpdates, updateRole) {
+function subscriptionToolJson(value) {
+  // The host can rebuild structured tool objects in a different key order on a later turn.
+  return JSON.stringify(orderedJsonObject(value));
+}
+
+function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
   const signatures = callSignatures(request);
   const originalCallIds = new Map();
   const input = [];
-  for (const message of messagesFor(request, historyUpdates, updateRole)) {
+  for (const message of messagesFor(request, historyUpdates, updateRole, stringifyToolValue)) {
     if (message.role === 'tool') {
       input.push({
         type: 'function_call_output',
@@ -135,10 +141,11 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   }
   // Other providers may not accept developer messages after the history.
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
-  const input = inputFor(request, cache.historyUpdates, updateRole);
+  const isSiwc = connection.authType === 'siwc';
+  const input = inputFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
   if (cache.systemUpdate) input.push({ role: updateRole, content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
-  if (connection.authType === 'siwc') return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
+  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
   const payload = {
     model: connection.model,
     input,

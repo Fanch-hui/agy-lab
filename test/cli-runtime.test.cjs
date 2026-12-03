@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { text: streamText } = require('node:stream/consumers');
 const { promisify } = require('node:util');
 const test = require('node:test');
 const { gzipSync } = require('node:zlib');
@@ -378,8 +379,13 @@ test('local CLI inventory tracks completed, failed and interrupted requests with
   assert.equal(stream.status, 200);
   const reader = stream.body.getReader();
   assert.match(Buffer.from((await reader.read()).value).toString(), /hello/);
+  reader.releaseLock();
   failStream();
-  await assert.rejects(reader.read());
+  const errorFrame = (await streamText(stream.body)).trim();
+  assert.match(errorFrame, /^data: /);
+  const failure = JSON.parse(errorFrame.slice(6)).error;
+  assert.equal(failure.code, 400);
+  assert.equal(failure.status, 'FAILED_PRECONDITION');
 
   const interrupted = await send();
   assert.equal(interrupted.status, 200);

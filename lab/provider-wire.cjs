@@ -85,7 +85,7 @@ function compactContent(parts) {
   return parts.map((part) => part.text).join('');
 }
 
-function messagesFor(request, historyUpdates = [], updateRole = 'user') {
+function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
   const messages = [];
   const pendingCalls = [];
   const pendingUserParts = [];
@@ -104,7 +104,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user') {
     if (position < 0) throw new Error('A tool result has no matching call in the conversation');
     const [call] = pendingCalls.splice(position, 1);
     const value = result.response;
-    const content = typeof value === 'string' ? value : JSON.stringify(value ?? {});
+    const content = typeof value === 'string' ? value : stringifyToolValue(value ?? {});
     messages.push({ role: 'tool', tool_call_id: call.id, content });
     if (result.parts?.length) pendingUserParts.push(...contentParts(result.parts));
   }
@@ -148,7 +148,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user') {
           const { name, args, id } = part.functionCall;
           if (!name) throw new Error('A tool call in the conversation has no name');
           const callId = id || `call_history_${++callNumber}`;
-          calls.push({ id: callId, type: 'function', function: { name, arguments: JSON.stringify(args ?? {}) } });
+          calls.push({ id: callId, type: 'function', function: { name, arguments: stringifyToolValue(args ?? {}) } });
           pendingCalls.push({ id: callId, name });
         } else if (part.thought && typeof part.text === 'string') {
           thought.push(part.text);

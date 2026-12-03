@@ -5,40 +5,32 @@ const { createHash, randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { DesktopSignatures } = require('./desktop-signatures.cjs');
+const { CliSignatures, readJson } = require('./cli-signatures.cjs');
+const { orderedJsonValue } = require('./canonical-json.cjs');
 
 const PLACEHOLDER_SIGNATURE = 'skip_thought_signature_validator';
 // Cloud Code can read the placeholder as base64url bytes and return standard base64 in history.
 const PROTOJSON_PLACEHOLDER = Buffer.from(PLACEHOLDER_SIGNATURE, 'base64url').toString('base64');
 const CLI_SIGNATURE_PREFIX = 'agy-lab-cli-v1:';
 const CLI_SIGNATURE_PATTERN = /^agy-lab-cli-v1:([A-Za-z0-9_-]{32})$/;
-const MAX_ENTRIES = 5000;
-
-function canonical(value) {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])]));
-}
 
 function update(hash, value) {
-  hash.update(JSON.stringify(canonical(value)) + '\n');
+  hash.update(JSON.stringify(orderedJsonValue(value)) + '\n');
+}
+
+function isPlaceholder(signature) {
+  return signature === PLACEHOLDER_SIGNATURE || signature === PROTOJSON_PLACEHOLDER;
 }
 
 class SignatureStore {
   constructor(file, { cliDirectory, withLock } = {}) {
-    this.file = file;
     this.cliDirectory = cliDirectory;
-    this.withLock = withLock;
-    if (file && !withLock && !cliDirectory) this.desktop = new DesktopSignatures(file, () => this.readEntries());
-    this.entries = this.desktop || withLock ? new Map() : this.readEntries();
+    if (withLock) this.cloud = new CliSignatures(file, withLock);
+    else if (file) this.desktop = new DesktopSignatures(file, () => new Map(readJson(file) || []));
+    this.entries = new Map();
     if (cliDirectory) {
       fs.mkdirSync(cliDirectory, { recursive: true, mode: 0o700 });
-      this.savedSincePrune = 0;
-      this.pruneCliReferences();
     }
-  }
-
-  readEntries() {
-    return new Map(this.file && fs.existsSync(this.file) ? JSON.parse(fs.readFileSync(this.file, 'utf8')) : []);
   }
 
   referencePath(reference) {
@@ -47,46 +39,11 @@ class SignatureStore {
   }
 
   readCliReference(reference) {
-    if (this.entries.has(reference)) return this.entries.get(reference);
     const file = this.referencePath(reference);
-    if (!file) return;
-    try {
-      const entry = JSON.parse(fs.readFileSync(file, 'utf8'));
-      this.entries.set(reference, entry);
-      return entry;
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-  }
-
-  saveCliReference(reference, entry) {
-    fs.writeFileSync(this.referencePath(reference), JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
-    this.savedSincePrune++;
-    if (this.savedSincePrune >= 256) {
-      this.pruneCliReferences();
-      this.savedSincePrune = 0;
-    }
-  }
-
-  pruneCliReferences() {
-    const files = fs.readdirSync(this.cliDirectory).filter(name => /^[A-Za-z0-9_-]{32}\.json$/.test(name));
-    if (files.length <= MAX_ENTRIES) return;
-    const dated = files.map(name => {
-      const file = path.join(this.cliDirectory, name);
-      const stat = fs.statSync(file, { throwIfNoEntry: false });
-      return stat && { file, modified: stat.mtimeMs };
-    }).filter(Boolean).sort((left, right) => right.modified - left.modified);
-    for (const { file } of dated.slice(MAX_ENTRIES)) {
-      try {
-        fs.unlinkSync(file);
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-    }
+    return file ? readJson(file) : this.entries.get(reference);
   }
 
   restoreHistory(contents, { sessionId, cliReferences, hash, keyForId, keyForCall, addCall }) {
-    let reloadHistory = Boolean(this.withLock && sessionId);
     let lookup;
     const get = key => {
       if (!key) return undefined;
@@ -94,10 +51,7 @@ class SignatureStore {
         lookup ??= this.desktop.lookup();
         return lookup.get(key);
       }
-      if (reloadHistory) {
-        this.entries = this.readEntries();
-        reloadHistory = false;
-      }
+      if (this.cloud) return this.cloud.get(key);
       return this.entries.get(key);
     };
 
@@ -111,7 +65,7 @@ class SignatureStore {
               if (entry?.history === keyForCall(call) && entry.id === call.id) part.thoughtSignature = entry.signature;
               else delete part.thoughtSignature;
             }
-            if (part.thoughtSignature === PLACEHOLDER_SIGNATURE || part.thoughtSignature === PROTOJSON_PLACEHOLDER) {
+            if (isPlaceholder(part.thoughtSignature)) {
               // A native placeholder only identifies private reasoning through its scoped
               // call ID or position in the original conversation history.
               const signature = sessionId && (get(keyForId(call.id)) || get(keyForCall(call)));
@@ -132,7 +86,16 @@ class SignatureStore {
     }
   }
 
-  track({ connectionId, sessionId, cliReferences = false }, contents) {
+  track(scope, contents) {
+    if (this.cloud && scope.sessionId && contents?.some(content => content.parts?.some(part =>
+      part.functionCall && isPlaceholder(part.thoughtSignature)))) {
+      const pending = this.cloud.prepare();
+      if (pending) return pending.then(() => this.trackReady(scope, contents));
+    }
+    return this.trackReady(scope, contents);
+  }
+
+  trackReady({ connectionId, sessionId, cliReferences = false }, contents) {
     const hash = createHash('sha256');
     update(hash, [connectionId, sessionId]);
     const scope = hash.copy().digest('hex');
@@ -146,57 +109,37 @@ class SignatureStore {
     this.restoreHistory(contents, { sessionId, cliReferences, hash, keyForId, keyForCall, addCall });
 
     const conceal = parts => {
-      let changed = false;
-      const desktopEntries = [];
+      const scoped = [];
       for (const part of parts) {
         if (!part.functionCall) continue;
         const call = part.functionCall;
         if (cliReferences && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
           const reference = CLI_SIGNATURE_PREFIX + randomBytes(24).toString('base64url');
           const entry = { history: keyForCall(call), id: call.id, signature: part.thoughtSignature };
-          this.entries.set(reference, entry);
-          if (this.cliDirectory) this.saveCliReference(reference, entry);
+          const file = this.referencePath(reference);
+          if (file) fs.writeFileSync(file, JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
+          else this.entries.set(reference, entry);
           part.thoughtSignature = reference;
-          changed = true;
         } else if (sessionId && part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE) {
           const keys = [keyForId(call.id), keyForCall(call)].filter(Boolean);
-          if (this.desktop) {
-            desktopEntries.push({ keys, value: part.thoughtSignature });
-          } else {
-            for (const key of keys) {
-              const previous = this.entries.get(key);
-              // A regenerated reply may occupy an existing position with different state.
-              this.entries.set(key, previous === undefined || previous === part.thoughtSignature ? part.thoughtSignature : null);
-            }
-            changed = true;
-          }
+          scoped.push({ keys, value: part.thoughtSignature });
         }
         if (!cliReferences || !part.thoughtSignature || part.thoughtSignature === PLACEHOLDER_SIGNATURE) {
           part.thoughtSignature = PLACEHOLDER_SIGNATURE;
         }
         addCall(call);
       }
-      if (desktopEntries.length) this.desktop.write(desktopEntries);
-      if (changed) this.save();
+      if (!scoped.length) return;
+      if (this.desktop) return this.desktop.write(scoped);
+      if (this.cloud) return this.cloud.write(scoped);
+      for (const { keys, value } of scoped) {
+        for (const key of keys) {
+          const previous = this.entries.get(key);
+          this.entries.set(key, previous === undefined || previous === value ? value : null);
+        }
+      }
     };
-    return {
-      conceal: parts => {
-        if (!this.withLock || !sessionId || !parts.some(part => part.functionCall &&
-            part.thoughtSignature && part.thoughtSignature !== PLACEHOLDER_SIGNATURE)) return conceal(parts);
-        // Merge only when there is provider state to save. Streaming text never takes the lock.
-        return this.withLock(this.file, () => {
-          this.entries = this.readEntries();
-          conceal(parts);
-        });
-      },
-    };
-  }
-
-  save() {
-    while (this.entries.size > MAX_ENTRIES) this.entries.delete(this.entries.keys().next().value);
-    if (!this.file) return;
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify([...this.entries]), { mode: 0o600 });
-    fs.renameSync(this.file + '.tmp', this.file);
+    return { conceal };
   }
 }
 
