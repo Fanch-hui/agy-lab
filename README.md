@@ -12,7 +12,7 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 
 | 安装包 | 怎么选 |
 | --- | --- |
-| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 日常使用。原版与包内语言服务版本一致时，可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
+| [桌面标准版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 WSL 2 或 SSH 时选用。原版与包内语言服务版本一致时，可用 SSH 远程主机；Windows 还可用实验性 WSL 工作区。 |
 | [桌面 Google 导入版（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 在标准版基础上，增加从 Refresh Token 或 JSON 备份导入 Google 账号。 |
 | [桌面精简版 Lite（ZIP，约 3 MB）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | 只用本机工作区。纯本地工作的首选，保留 Google 登录、ChatGPT 订阅和第三方 API；不含 SSH、WSL、RT导入。 |
 | [独立 CLI 安装包（ZIP）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 在终端里使用 `agy-lab`。需要官方 `agy 1.5.16`，可独立于桌面版安装。 |
@@ -195,7 +195,7 @@ Windows 构建只用到 Python 和 `asar`，也可以在 macOS 上对一份原�
 
 #### WSL 工作区（实验性）
 
-支持 2.36.0 和 2.37.0。2.36.0 已在 Windows + Ubuntu 上确认可以把随包的 Linux 语言服务安装到发行版并启动；登录和第三方模型交接尚未验收。
+Windows x64 上的 WSL 2 工作区支持原版 2.36.0 和 2.37.0。请选择带匹配版本 Linux 语言服务的**桌面标准版**或 **Google 导入版**；只用本机工作区可选 Lite。
 
 WSL 工作区需要在构建时加入与原版一致的官方 Linux x64 语言服务（[2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64)、[2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会按登记的 SHA-256 核验并补丁后随 Lab 携带：
 
@@ -203,7 +203,9 @@ WSL 工作区需要在构建时加入与原版一致的官方 Linux x64 语言�
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
 ```
 
-WSL 里的语言服务还需要能访问 Windows 上的 Lab 模型代理：在 `%UserProfile%\.wslconfig` 的 `[wsl2]` 下加入 `networkingMode=mirrored`（Windows 11 22H2+），执行 `wsl --shutdown` 后重新打开 Lab。Lab 启动 WSL 会话时会从发行版内探测代理（需要发行版里有 `bash`）；探测不通时 WSL 会话仍可使用，但只走 Google 官方模型，Lab 会提示第三方模型不可用。未带 `--linux-server`（旧名 `--wsl-server` 仍可用）的构建不能连接 WSL。Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；与 Windows 一样，全局规则和 Skills 会链接到发行版内原版应用的 `~/.gemini` 副本。
+打开 WSL 工作区时，Lab 先用发行版内的 `bash` 探测能否直接连接 Windows 模型代理，能连就沿用直连。**Windows 10 默认 NAT 网络**下，Lab 会通过 `wsl.exe` 和发行版内的 `python3`（3.7 或更高版本）接通模型请求和桌面回调。用户保留现有网络设置即可。若助手无法启动，本次会话会使用 Google 官方端点；安装好发行版内的 Python 3 后重新打开工作区即可重试。
+
+Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；全局规则和 Skills 链接到发行版内原版应用的 `~/.gemini`。2.36.0 已在 Windows + Ubuntu 上验证语言服务安装和启动。NAT 通道已用临时模型服务验证流式回复、并发、取消和桌面回调，真实 Win10 机器上的登录及模型交接仍待验收。
 
 ### Linux x64
 

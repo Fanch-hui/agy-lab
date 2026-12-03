@@ -12,7 +12,7 @@ AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` termi
 
 | Installer | When to choose it |
 | --- | --- |
-| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For everyday use. Supports SSH hosts and, on Windows, experimental WSL workspaces when the bundled server matches your Antigravity version. |
+| [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For WSL 2 or SSH. Supports SSH hosts and, on Windows, experimental WSL workspaces when the bundled server matches your Antigravity version. |
 | [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
 | [Desktop Lite (ZIP, about 3 MB)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
 | [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.16` CLI and installs independently of the desktop app. |
@@ -198,7 +198,9 @@ WSL workspaces require bundling the matching version of the official Linux x64 l
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
 ```
 
-The language server inside WSL also needs to reach Lab's model proxy on Windows: add `networkingMode=mirrored` under `[wsl2]` in `%UserProfile%\.wslconfig` (Windows 11 22H2+), run `wsl --shutdown`, and reopen Lab. When starting a WSL session, Lab probes the proxy from inside the distro (requires `bash` in the distro); if the probe fails, the WSL session still works using official Google models only, and Lab notifies you that third-party models are unavailable. Builds without `--linux-server` (the old name `--wsl-server` still works) cannot connect to WSL. Inside the distro, Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories; as on Windows, global rules and Skills are symlinked to the original app's `~/.gemini` copy inside the distro.
+Use the **Desktop Standard** or **Google Import** installer with a matching Linux server for WSL 2 on Windows x64. Lite is for local workspaces. When a WSL workspace opens, Lab probes the Windows model proxy using the distro's `bash` and uses the direct connection when available. On **Windows 10 with default NAT networking**, Lab carries model requests and desktop callbacks through `wsl.exe` using the distro's `python3` (3.7 or later). The existing WSL network configuration works as is. If the helper cannot start, the session falls back to the official Google endpoint. Install Python 3 in the distro and reopen the workspace to retry.
+
+Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories and links global rules and Skills to the distro's original `~/.gemini`. The NAT connection has been tested with local model streams, concurrent requests, cancellation and desktop callbacks. Sign-in and model handoff still need verification on a real Windows 10 installation.
 
 ### Linux x64
 

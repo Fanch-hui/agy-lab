@@ -227,7 +227,7 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, l
         (resources / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
 
-        install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh)
+        install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh, wsl_nat=linux_server is not None)
         if linux_server is not None:
             bundle_linux_server(linux_server, version, resources, app_root)
         package_file = app_root / "package.json"
