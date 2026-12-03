@@ -74,6 +74,20 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
 });
 
+test('keeps Orchestrator-only models out of the group the conversation picker shows', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const listed = { id: CONNECTION_ID, model: 'plain', baseUrl: 'https://api.example.test/v1' };
+  const hidden = { ...listed, id: 'b'.repeat(36), model: 'worker', orchestratorOnly: true };
+  const { catalogue, variants } = injectCatalogue(officialCatalogue(), [listed, hidden], new SlotTable(file));
+  const [listedId] = variantsFor(listed).map(variant => variant.id);
+  const [hiddenId] = variantsFor(hidden).map(variant => variant.id);
+  assert.deepEqual(catalogue.agentModelSorts[0].groups, [
+    { modelIds: ['gemini-4-neon-low', listedId] }, { modelIds: [hiddenId] },
+  ]);
+  assert.ok(catalogue.models[hiddenId]);
+  assert.ok(variants.has(hiddenId));
+});
+
 test('never reuses a retired Lab placeholder for a new subscription speed or effort', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
   const nextCatalogue = new SlotTable(file);

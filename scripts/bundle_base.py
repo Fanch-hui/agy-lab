@@ -29,7 +29,7 @@ OFFICIAL_REQUIREMENT = (
     'and certificate leaf[field.1.2.840.113635.100.6.1.13] '
     'and certificate leaf[subject.OU] = EQHXZ8M8AV'
 )
-WSL_NAT_FILES = ("wsl-nat.cjs", "wsl-http-peer.py")
+WSL_HELPER_FILES = ("wsl-nat.cjs", "wsl-http-peer.py", "wsl-history.py")
 TEAM_BOUND_ENTITLEMENTS = {
     "application-identifier",
     "com.apple.application-identifier",
@@ -484,10 +484,10 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=Fal
     if not (lab_dir / "main.cjs").is_file():
         raise RuntimeError("Missing lab/main.cjs")
     # Lite source archives can still be built with a manually supplied WSL server.
-    wsl_nat = wsl_nat and all((lab_dir / name).is_file() for name in WSL_NAT_FILES)
+    wsl_nat = wsl_nat and all((lab_dir / name).is_file() for name in WSL_HELPER_FILES)
     ignored = ("google-oauth-client.json", "cli-*.cjs", "__pycache__", "*.pyc")
     if not wsl_nat:
-        ignored += WSL_NAT_FILES
+        ignored += WSL_HELPER_FILES
     shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
                     ignore=shutil.ignore_patterns(*ignored))
     bundle_google_oauth_client(app_root / "dist" / "lab")

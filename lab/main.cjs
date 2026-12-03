@@ -12,15 +12,14 @@ require('./zh.cjs').enableChinese(app, session);
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
 const history = require('./history-sync.cjs');
-let historyMode;
 // Registered before the host's whenReady handler starts the language server.
 app.once('ready', () => {
   try {
-    historyMode = history.startHistory({
+    history.startHistory({
       userData: app.getPath('userData'), originalAppDir: path.join(require('node:os').homedir(), '.gemini', 'antigravity'), dialog,
     });
   } finally {
-    if (!historyMode) app.exit(0);
+    if (!history.activeMode()) app.exit(0);
   }
 });
 const connections = require('./connections.cjs');
@@ -160,8 +159,9 @@ register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
+register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
-register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: historyMode }));
+register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: history.activeMode() }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');

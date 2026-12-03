@@ -88,6 +88,7 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertIn(prefix + SSH_SERVER.as_posix(), names)
             self.assertIn(prefix + "lab/wsl-nat.cjs", names)
             self.assertIn(prefix + "lab/wsl-http-peer.py", names)
+            self.assertIn(prefix + "lab/wsl-history.py", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/runtime/translator.js", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/locales/desktop-0.json", names)
@@ -112,6 +113,7 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertNotIn(prefix + SSH_SERVER.as_posix(), names)
             self.assertNotIn(prefix + "lab/wsl-nat.cjs", names)
             self.assertNotIn(prefix + "lab/wsl-http-peer.py", names)
+            self.assertNotIn(prefix + "lab/wsl-history.py", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
             self.assertEqual(manifest, {"ssh_disabled": True})
 

@@ -167,10 +167,15 @@ function injectCatalogue(catalogue, connections, slotTable) {
       };
     }
   }
-  // The picker shows only the first group of the Recommended sort, so external models join it.
+  // The picker shows only the first group of the Recommended sort. Orchestrator-only models go
+  // into a trailing group: the role menus read the whole model list, not that group.
+  const orchestratorOnly = new Set(connections.filter(item => item.orchestratorOnly).map(item => item.id));
+  const hiddenIds = variants.filter(item => orchestratorOnly.has(item.connectionId)).map(item => item.id);
+  const listedIds = ids.filter(id => !hiddenIds.includes(id));
+  const hiddenGroups = hiddenIds.length ? [{ modelIds: hiddenIds }] : [];
   const agentModelSorts = (catalogue.agentModelSorts || []).map(sort => {
     const [first, ...rest] = sort.groups || [];
-    return { ...sort, groups: [{ ...first, modelIds: [...(first?.modelIds || []), ...ids] }, ...rest] };
+    return { ...sort, groups: [{ ...first, modelIds: [...(first?.modelIds || []), ...listedIds] }, ...rest, ...hiddenGroups] };
   });
   return {
     catalogue: { ...catalogue, models, groupedModels, agentModelSorts },
