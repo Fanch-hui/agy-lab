@@ -82,6 +82,17 @@ test('separate history needs no Python in a distro that never shared', posixOnly
   await assert.rejects(applyWslHistory({ wslExe: 'wsl.exe', distro: 'Ubuntu', mode: 'shared', run }), /没有 Python 3/);
 });
 
+test('a package without the helper reports it and passes no empty argument', posixOnly, async context => {
+  const { run } = fixture(context);
+  const existsSync = fs.existsSync;
+  context.mock.method(fs, 'existsSync', file => !String(file).endsWith('wsl-history.py') && existsSync(file));
+  let passed;
+  const recording = (wsl, args, ...rest) => { passed = args; run(wsl, args, ...rest); };
+  await assert.rejects(applyWslHistory({ wslExe: 'wsl.exe', distro: 'Ubuntu', mode: 'shared', run: recording }),
+    error => /不含 WSL 支持/.test(error.message) && error.unchanged === true);
+  assert.equal(passed.includes(''), false);
+});
+
 test('warns when nothing changed, and otherwise stops before the server opens the wrong history', async context => {
   const warnings = [];
   const saved = [];

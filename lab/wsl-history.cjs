@@ -18,13 +18,15 @@ if [ "$mode" = separate ]; then
   done
   [ -n "$found" ] || exit 0
 fi
-[ -n "$source" ] || { echo "此安装包不含 WSL 支持，请使用桌面标准版或 Google 导入版。" >&2; exit 2; }
+[ "$source" != missing ] || { echo "此安装包不含 WSL 支持，请使用桌面标准版或 Google 导入版。" >&2; exit 2; }
 command -v python3 >/dev/null || { echo "发行版中没有 Python 3，请安装后重新打开工作区。" >&2; exit 2; }
 exec python3 -I -c "$source" "$mode" "$@"`;
 
+// Lite packages leave the helper out. An empty argument might not survive wsl.exe and would shift
+// the others, so its absence is spelled out.
 function helperSource() {
   const file = path.join(__dirname, 'wsl-history.py');
-  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : 'missing';
 }
 
 function applyWslHistory({ wslExe, distro, mode, run = execFile }) {
