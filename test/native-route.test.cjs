@@ -74,22 +74,64 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
 });
 
-test('reclaims retired placeholders while preserving live assignments under capacity pressure', context => {
+test('never reuses a retired Lab placeholder for a new subscription speed or effort', context => {
   const file = path.join(temporaryDirectory(context), 'slots.json');
-  const retired = Array.from({ length: 450 }, (_, i) => ['retired-' + i, 1200 + i]);
-  fs.writeFileSync(file, JSON.stringify(Object.fromEntries([...retired, ['still-active', 1650]])));
+  const nextCatalogue = new SlotTable(file);
+  const standard = {
+    id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['low', 'high'],
+  };
+  const lowId = GROUP + '-low';
+  const saved = injectCatalogue(officialCatalogue(), [standard], new SlotTable(file)).catalogue.models[lowId].model;
+  // The native Orchestrator remembers this numeric value, even after the Low option is hidden.
+  const fast = { ...standard, fastMode: true, ultraFastMode: true, effortOverride: ['high'] };
+  const hidden = injectCatalogue(officialCatalogue(), [fast], nextCatalogue).catalogue.models;
+  assert.ok(hidden[GROUP + '-fast-high']);
+  assert.ok(hidden[GROUP + '-ultrafast-high']);
+  assert.equal(Object.values(hidden).some(model => model.model === saved), false);
+
+  const restored = injectCatalogue(officialCatalogue(), [
+    { ...fast, effortOverride: ['low', 'high'] },
+  ], new SlotTable(file)).catalogue.models;
+  assert.equal(restored[lowId].model, saved);
+  assert.equal(restored[GROUP + '-fast-high'].model, hidden[GROUP + '-fast-high'].model);
+});
+
+test('never offers a placeholder that an earlier official catalogue reserved', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const connection = { id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['low'] };
+  const lowId = GROUP + '-low';
+  fs.writeFileSync(file, JSON.stringify({ [lowId]: 1200 }));
+  const official = officialCatalogue();
+  official.models['gemini-new'] = { model: 'MODEL_PLACEHOLDER_M1201' };
+  assert.deepEqual(injectCatalogue(official, [], new SlotTable(file)).catalogue, official);
+  const occupied = injectCatalogue(official, [connection], new SlotTable(file)).catalogue.models;
+  assert.equal(occupied['gemini-4-neon-low'].model, 'MODEL_PLACEHOLDER_M1200');
+  assert.equal(occupied[lowId].model, 'MODEL_PLACEHOLDER_M1202');
+
+  const released = injectCatalogue({}, [
+    { ...connection, fastMode: true },
+  ], new SlotTable(file)).catalogue.models;
+  assert.equal(released[lowId].model, 'MODEL_PLACEHOLDER_M1202');
+  assert.equal(released[GROUP + '-fast-low'].model, 'MODEL_PLACEHOLDER_M1203');
+});
+
+test('keeps legacy bindings when no new placeholders remain', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const retired = Array.from({ length: 450 }, (_, i) => ['agy-ext-retired' + i, 1200 + i]);
+  const active = 'agy-ext-still';
+  const legacy = Object.fromEntries([...retired, [active, 1650]]);
+  fs.writeFileSync(file, JSON.stringify(legacy));
   const table = new SlotTable(file);
-  const expected = { 'new-effort': 1201, 'still-active': 1650 };
-  assert.deepEqual(table.assign(['new-effort', 'still-active'], [1200]), expected);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), expected);
-  const limited = { 'still-active': 1650 };
-  assert.deepEqual(table.assign(['too-many', ...Object.keys(expected)], Array.from({ length: 450 }, (_, i) => 1200 + i)), limited);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), limited);
-  assert.deepEqual(table.assign(Object.keys(expected), [1200]), expected);
+  assert.deepEqual(table.assign(['agy-ext-new-high', active], [1200]), { [active]: 1650 });
 
   const original = officialCatalogue();
   assert.deepEqual(injectCatalogue(original, [], new SlotTable(file)).catalogue, original);
-  assert.deepEqual(JSON.parse(fs.readFileSync(file)), {});
+  const { officialSlots, ...bindings } = JSON.parse(fs.readFileSync(file));
+  assert.deepEqual(bindings, legacy);
+  assert.deepEqual(officialSlots, [1200]);
+  assert.deepEqual(new SlotTable(file).assign([retired[1][0], active], []), {
+    [retired[1][0]]: 1201, [active]: 1650,
+  });
 });
 
 test('publishes only assigned Standard and Fast variants when placeholders run out', context => {

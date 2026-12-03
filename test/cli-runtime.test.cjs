@@ -318,6 +318,28 @@ for (const mode of ['google', 'local']) {
   test(`${mode} CLI processes merge tools and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
 }
 
+test('concurrent Google CLI catalogues keep separate model numbers across terminals', async t => {
+  const state = stateDirectory(t);
+  const origin = await serve((_request, response) => {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ models: {}, groupedModels: {}, agentModelSorts: [] }));
+  });
+  t.after(() => origin.close());
+  const clients = await Promise.all(['first', 'second'].map(id => separateRuntime(t, state, {
+    id, model: 'fixture-' + id, baseUrl: origin.url + '/v1', effortOverride: [],
+  }, 'google')));
+  async function modelNumber(client, id) {
+    const response = await fetch(client.url + '/v1internal:fetchAvailableModels', { method: 'POST' });
+    const { models } = await response.json();
+    return models['agy-ext-' + id].model;
+  }
+  const [first, second] = await Promise.all([modelNumber(clients[0], 'first'), modelNumber(clients[1], 'second')]);
+  assert.notEqual(first, second);
+  assert.equal(await modelNumber(clients[0], 'first'), first);
+  assert.equal(await modelNumber(clients[1], 'second'), second);
+  await Promise.all(clients.map(client => client.close()));
+});
+
 test('local CLI inventory tracks completed, failed and interrupted requests without saving payloads', async t => {
   const state = stateDirectory(t);
   const directory = path.join(state, 'request-inventories');
