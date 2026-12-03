@@ -76,6 +76,8 @@ In **Orchestrator Settings**, you can choose any native chat model available to 
 
 Orchestrator saves role selections as numbers. Lab keeps numbers assigned to disabled model variants and avoids numbers it has seen in the official catalogue. If the range 1200–1650 is exhausted, new variants are marked as omitted. If you removed connections, hid reasoning levels, or changed speed options in an older build, check both saved roles after upgrading.
 
+The planner you pick inside a conversation is saved for that conversation and restored after Lab or its language server restarts. New conversations use the main model from **Orchestrator Settings**, or the official default if none is set. The executor is chosen only in settings.
+
 ### Request Routing and Diagnostics
 
 - Only generation requests for a selected third-party model are routed to that provider. Lab reconstructs requests without copying Google headers or project metadata, though it **does send the conversation, code snippets, and tool results required for generation to the selected provider**. Google sign-in, quota checks, and requests for official models still go to Google; Lab only appends your local connections to the returned model catalog.

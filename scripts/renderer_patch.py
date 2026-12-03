@@ -16,11 +16,66 @@ ROLE_FILTER = re.compile(
 )
 
 
-def patch_source(source):
-    patched, count = ROLE_FILTER.subn(r'\1', source)
+# The host saves the last selected model here, but keeps each conversation's Orchestrator model
+# only in page memory. A language server restart reloads every window on a new port, so the
+# choice would silently return to the default. App storage survives both.
+# The leading lookbehinds keep matching linear across the bundle's long encoded strings.
+PERSISTENCE_START = re.compile(
+    r'(?<![\w$])(?P<start>[\w$]+)=[\w$]+\("modelSelection/startPersistence"\);\s*'
+    r'function [\w$]+\(\)\{var a=null,b=null,(?P<listener>[\w$]+)=[\w$]+\(\);'
+)
+PICK_ACTION = re.compile(r'(?<![\w$])(?P<pick>[\w$]+)=[\w$]+\.orchestratorModelPicked\b')
+PICK_PERSISTENCE = """
+(function(listener,start,pick){
+const KEY="agy-lab.orchestratorPicks",LIMIT=500,storage=globalThis.window?.nativeStorage;
+if(!storage)return;
+const picksOf=state=>state?.modelSelection?.orchestratorByConversation??{};
+const read=async()=>new Map(JSON.parse((await storage.getItems())?.[KEY]??"[]"));
+const report=error=>console.error("[AGY Lab] Orchestrator model storage failed",error);
+const known=new Map;
+let writes=Promise.resolve();
+listener.startListening({actionCreator:start,effect:async(_,{dispatch,getState})=>{
+try{for(const [id,model] of await read()){
+if(id in picksOf(getState()))continue;
+known.set(id,model);
+dispatch(pick({conversationId:id,model}));
+}}catch(error){report(error)}
+}});
+listener.startListening({predicate:(_,now,before)=>picksOf(now)!==picksOf(before),effect:(_,{getState,getOriginalState})=>{
+const now=picksOf(getState()),before=picksOf(getOriginalState());
+const changed=Object.keys({...before,...now}).filter(id=>before[id]!==now[id]&&known.get(id)!==now[id]);
+if(!changed.length)return;
+for(const id of changed)now[id]===void 0?known.delete(id):known.set(id,now[id]);
+writes=writes.then(async()=>{
+const saved=await read();
+for(const id of changed){saved.delete(id);if(now[id]!==void 0)saved.set(id,now[id]);}
+await storage.updateItems({[KEY]:JSON.stringify([...saved].slice(-LIMIT))});
+}).catch(report);
+}});
+})"""
+
+
+def replace_one(pattern, replacement, source, description):
+    patched, count = pattern.subn(replacement, source)
     if count != 1:
-        raise RuntimeError(f"Unsupported runtime: expected one Orchestrator role filter, found {count}")
+        raise RuntimeError(f"Unsupported runtime: expected one {description}, found {count}")
     return patched
+
+
+def persist_orchestrator_picks(source):
+    actions = PICK_ACTION.findall(source)
+    if len(actions) != 1:
+        raise RuntimeError(f"Unsupported runtime: expected one Orchestrator pick action, found {len(actions)}")
+
+    def install(match):
+        return f"{match[0]}{PICK_PERSISTENCE}({match['listener']},{match['start']},{actions[0]});"
+
+    return replace_one(PERSISTENCE_START, install, source, "model selection persistence")
+
+
+def patch_source(source):
+    source = replace_one(ROLE_FILTER, r"\1", source, "Orchestrator role filter")
+    return persist_orchestrator_picks(source)
 
 
 def find_renderer(binary):
