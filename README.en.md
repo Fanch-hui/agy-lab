@@ -76,7 +76,7 @@ In **Orchestrator Settings**, you can choose any native chat model available to 
 
 Orchestrator saves role selections as numbers. Lab keeps numbers assigned to disabled model variants and avoids numbers it has seen in the official catalogue. If the range 1200–1650 is exhausted, new variants are marked as omitted. If you removed connections, hid reasoning levels, or changed speed options in an older build, check both saved roles after upgrading.
 
-The planner you pick inside a conversation is saved for that conversation and restored after Lab or its language server restarts. New conversations use the main model from **Orchestrator Settings**, or the official default if none is set. The executor is chosen only in settings.
+A planner picked by name stays with that conversation when you reopen it or restart Lab. The executor follows **Orchestrator Settings**, which also supplies the planner for new conversations. Choosing **Default** in the conversation menu uses the official defaults for both roles. If settings are still loading or a selected model is unavailable, Lab shows a message and holds the send.
 
 ### Request Routing and Diagnostics
 
