@@ -209,8 +209,13 @@ function networkCause(error) {
   return [code, cause.message].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index).join(': ');
 }
 
+// Node reports a connection closed during the TLS handshake as a plain ECONNRESET; only the message
+// tells it from a reset after the request was sent. "read ECONNRESET" stays ambiguous.
+const TLS_HANDSHAKE_CLOSED = 'Client network socket disconnected before secure TLS connection was established';
+
 function failedBeforeSending(cause) {
-  return cause.syscall === 'getaddrinfo' || cause.syscall === 'connect' || cause.code === 'UND_ERR_CONNECT_TIMEOUT';
+  return cause.syscall === 'getaddrinfo' || cause.syscall === 'connect' || cause.code === 'UND_ERR_CONNECT_TIMEOUT'
+    || cause.message === TLS_HANDSHAKE_CLOSED;
 }
 
 // Retry connection failures with doubling delays only until the first HTTP response arrives.

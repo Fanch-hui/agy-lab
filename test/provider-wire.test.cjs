@@ -3,6 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
+const net = require('node:net');
 const { once } = require('node:events');
 const { messagesFor, toolsFor } = require('../lab/provider-wire.cjs');
 
@@ -312,6 +313,23 @@ test('can retry subscription transport failures that occur before the body could
   assert.equal(outcome, ok);
   assert.equal(failures.length, 0);
   assert.equal(postAttempts, 4);
+});
+
+test('retries a subscription request whose connection closes during the TLS handshake', async context => {
+  const { postStream } = require('../lab/provider-wire.cjs');
+  let connections = 0;
+  const server = net.createServer(socket => {
+    connections += 1;
+    socket.on('error', () => {});
+    socket.once('data', () => socket.end());
+  });
+  context.after(() => new Promise(resolve => server.close(resolve)));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  await assert.rejects(postStream(`https://127.0.0.1:${server.address().port}`, { method: 'POST', body: 'Fixture' }, {
+    avoidReplay: true, delay: 0,
+  }), /before secure TLS connection was established\)，已自动重试 5 次/);
+  assert.equal(connections, 6);
 });
 
 test('does not retry a request the caller cancelled', async () => {
