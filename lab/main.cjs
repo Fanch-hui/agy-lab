@@ -226,6 +226,7 @@ const menuHandlers = {
   Connections: openConnections,
   CloudInventory: showCloudInventory,
   ExportErrors: showErrorExport,
+  CheckForUpdates: () => require('./updater-desktop.cjs').handleMenuClick(),
 };
 
 function labMenuItems() {

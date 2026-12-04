@@ -13,8 +13,8 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_UNPACKED_TREE_SHA256,
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, extract_zip_safely,
-    find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, bundle_chinese, extract_zip_safely,
+    find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive, write_build_info,
 )
 from bundle_context import patch_context_cap
 from bundle_linux_server import bundle_linux_server
@@ -248,6 +248,17 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, l
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         strip_pe_signature(server)
+        write_build_info(
+            app_root,
+            antigravity_version=version,
+            platform_name="win32",
+            arch="x64",
+            electron_version=EXPECTED_ELECTRON_VERSION,
+            zh=zh_project is not None,
+            ssh=ssh,
+            wsl=linux_server is not None and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES),
+            google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
+        )
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
         staged.rename(output)
     print(f"Built {output}")

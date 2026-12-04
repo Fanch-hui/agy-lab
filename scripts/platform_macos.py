@@ -11,7 +11,7 @@ from pathlib import Path
 from bundle_base import (
     BUNDLE_ID, DEFAULT_CHECKSUMS, DISPLAY_NAME, OFFICIAL_REQUIREMENT, PROJECT_ROOT,
     bundle_chinese, find_asar, install_lab, run,
-    replace_once, sign_item, update_file, verified_electron_archive,
+    replace_once, sign_item, update_file, verified_electron_archive, write_build_info,
 )
 from bundle_context import patch_context_cap
 from bundle_linux_server import bundle_linux_server
@@ -185,6 +185,17 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         package = json.loads(package_file.read_text(encoding="utf-8"))
         package["productName"] = "AGY Lab"
         package_file.write_text(json.dumps(package, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        write_build_info(
+            app_root,
+            antigravity_version=version,
+            platform_name="darwin",
+            arch=arch,
+            electron_version="44.9.1",
+            zh=zh_project is not None,
+            ssh=ssh,
+            wsl=False,
+            google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
+        )
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
         sign_item(original_server, server, scratch / "server-entitlements.plist")
         run("codesign", "--verify", "--strict", server)

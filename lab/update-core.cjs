@@ -1,0 +1,461 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { Readable } = require('node:stream');
+const { pipeline } = require('node:stream/promises');
+const { promisify } = require('node:util');
+
+const execFileAsync = promisify(execFile);
+
+const REPO_OWNER = 'Fanch-hui';
+const REPO_NAME = 'agy-lab';
+const REPO_SLUG = `${REPO_OWNER}/${REPO_NAME}`;
+const MANIFEST_URL = `https://github.com/${REPO_SLUG}/releases/latest/download/update-manifest.json`;
+const RELEASES_API_URL = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
+const RELEASE_PAGE_PREFIX = `https://github.com/${REPO_SLUG}/releases/`;
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'github.com',
+  'api.github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+]);
+const DESKTOP_ASSETS = Object.freeze({
+  lite: 'Antigravity-Lab-Installer-Lite.zip',
+  full: 'Antigravity-Lab-Installer.zip',
+  googleImport: 'Antigravity-Lab-Installer-Google-Import.zip',
+});
+const CLI_ASSET = 'Antigravity-Lab-CLI-Installer.zip';
+const HEX_SHA256 = /^[0-9a-f]{64}$/;
+const DEFAULT_TIMEOUT_MS = 20000;
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const USER_AGENT = 'agy-lab-updater';
+
+function parseVersion(value) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.trim().replace(/^v/i, '');
+  if (!/^\d+(?:\.\d+)*$/.test(cleaned)) return null;
+  return cleaned.split('.').map(part => Number.parseInt(part, 10));
+}
+
+function compareVersions(left, right) {
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  if (!a || !b) return 0;
+  const length = Math.max(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+function normalizeSha256(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim().toLowerCase().replace(/^sha256:/, '');
+  return HEX_SHA256.test(trimmed) ? trimmed : null;
+}
+
+function assertAllowedUrl(rawUrl, { allowedHosts = ALLOWED_DOWNLOAD_HOSTS, allowLoopback = false } = {}) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error(`无效的更新地址：${rawUrl}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('更新地址不允许包含凭据信息。');
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (allowLoopback && parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')) {
+    return parsed;
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`更新请求仅允许 HTTPS：${parsed.origin}`);
+  }
+  if (!allowedHosts.has(host)) {
+    throw new Error(`更新请求域名不在允许列表中：${host}`);
+  }
+  return parsed;
+}
+
+function isAllowedReleasePage(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.protocol === 'https:' && parsed.href.startsWith(RELEASE_PAGE_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
+function combineSignal(signal, timeoutMs) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+async function fetchWithAllowlist(url, {
+  fetchImpl = fetch,
+  headers = {},
+  signal,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRedirects = 5,
+  allowedHosts = ALLOWED_DOWNLOAD_HOSTS,
+  allowLoopback = false,
+} = {}) {
+  let current = assertAllowedUrl(url, { allowedHosts, allowLoopback });
+  const requestSignal = combineSignal(signal, timeoutMs);
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const baseHeaders = { 'user-agent': USER_AGENT, ...headers };
+    const response = await fetchImpl(current.href, {
+      method: 'GET',
+      headers: hop === 0 ? baseHeaders : { 'user-agent': USER_AGENT },
+      redirect: 'manual',
+      signal: requestSignal,
+    });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      if (!location) throw new Error(`更新服务器返回无效重定向（HTTP ${response.status}）。`);
+      try { await response.body?.cancel?.(); } catch { /* ignore */ }
+      current = assertAllowedUrl(new URL(location, current).href, { allowedHosts, allowLoopback });
+      continue;
+    }
+    return { response, url: current.href };
+  }
+  throw new Error('更新请求重定向次数过多。');
+}
+
+function normalizeAssets(rawAssets, tagName, releaseOrigin) {
+  const assets = Object.create(null);
+  const add = (name, entry) => {
+    if (typeof name !== 'string' || !name || !entry || typeof entry !== 'object') return;
+    const sha256 = normalizeSha256(entry.sha256 ?? entry.digest);
+    const url = typeof entry.url === 'string' && entry.url
+      ? entry.url
+      : (typeof entry.browser_download_url === 'string' && entry.browser_download_url
+        ? entry.browser_download_url
+        : `${releaseOrigin}/${REPO_SLUG}/releases/download/${encodeURIComponent(tagName)}/${encodeURIComponent(name)}`);
+    const size = Number.isSafeInteger(entry.size) && entry.size >= 0 ? entry.size : null;
+    assets[name] = { name, url, sha256, size };
+  };
+  if (Array.isArray(rawAssets)) {
+    for (const item of rawAssets) add(item?.name, item);
+  } else if (rawAssets && typeof rawAssets === 'object') {
+    for (const [key, item] of Object.entries(rawAssets)) {
+      add(item?.name || key, item);
+    }
+  }
+  return assets;
+}
+
+function normalizeManifest(raw, origin = 'https://github.com') {
+  if (!raw || typeof raw !== 'object') throw new Error('更新清单格式无效。');
+  const labVersion = typeof raw.labVersion === 'string' ? raw.labVersion.trim().replace(/^v/i, '') : '';
+  if (!parseVersion(labVersion)) throw new Error('更新清单缺少有效的版本号。');
+  const tagName = typeof raw.tagName === 'string' && raw.tagName.trim() ? raw.tagName.trim() : `v${labVersion}`;
+  const releaseUrl = typeof raw.releaseUrl === 'string' && isAllowedReleasePage(raw.releaseUrl)
+    ? raw.releaseUrl
+    : `https://github.com/${REPO_SLUG}/releases/tag/${encodeURIComponent(tagName)}`;
+  return {
+    source: 'manifest',
+    labVersion,
+    tagName,
+    releaseUrl,
+    notes: typeof raw.notes === 'string' ? raw.notes.trim() : '',
+    minUpdaterVersion: parseVersion(raw.minUpdaterVersion) ? raw.minUpdaterVersion.trim().replace(/^v/i, '') : null,
+    electronVersion: typeof raw.electronVersion === 'string' ? raw.electronVersion.trim() : null,
+    supportedAntigravity: raw.supportedAntigravity && typeof raw.supportedAntigravity === 'object'
+      ? raw.supportedAntigravity : null,
+    zhCompatible: Array.isArray(raw.zhCompatible) ? raw.zhCompatible.filter(v => typeof v === 'string') : null,
+    sshServerVersion: typeof raw.sshServerVersion === 'string' ? raw.sshServerVersion.trim() : null,
+    cliSupportedVersion: typeof raw.cliSupportedVersion === 'string' ? raw.cliSupportedVersion.trim() : null,
+    oauthConfigUpdatedAt: typeof raw.oauthConfigUpdatedAt === 'string' ? raw.oauthConfigUpdatedAt : null,
+    assets: normalizeAssets(raw.assets, tagName, origin),
+  };
+}
+
+function normalizeGithubRelease(raw) {
+  if (!raw || typeof raw !== 'object') throw new Error('GitHub Release 响应无效。');
+  const tagName = typeof raw.tag_name === 'string' ? raw.tag_name.trim() : '';
+  const labVersion = tagName.replace(/^v/i, '');
+  if (!parseVersion(labVersion)) throw new Error('GitHub Release 缺少有效版本标签。');
+  const releaseUrl = typeof raw.html_url === 'string' && isAllowedReleasePage(raw.html_url)
+    ? raw.html_url
+    : `https://github.com/${REPO_SLUG}/releases/tag/${encodeURIComponent(tagName)}`;
+  return {
+    source: 'github-api',
+    labVersion,
+    tagName,
+    releaseUrl,
+    notes: typeof raw.body === 'string' ? raw.body.trim() : '',
+    minUpdaterVersion: null,
+    electronVersion: null,
+    supportedAntigravity: null,
+    zhCompatible: null,
+    sshServerVersion: null,
+    cliSupportedVersion: null,
+    oauthConfigUpdatedAt: null,
+    assets: normalizeAssets(raw.assets, tagName, 'https://github.com'),
+  };
+}
+
+async function fetchLatestRelease({
+  fetchImpl = fetch,
+  manifestUrl = MANIFEST_URL,
+  apiUrl = RELEASES_API_URL,
+  signal,
+  allowLoopback = false,
+} = {}) {
+  let manifestError;
+  if (manifestUrl) {
+    try {
+      const { response, url } = await fetchWithAllowlist(manifestUrl, {
+        fetchImpl, headers: { accept: 'application/json' }, signal, allowLoopback,
+      });
+      if (response.ok) {
+        const parsed = await response.json();
+        return normalizeManifest(parsed, new URL(url).origin);
+      }
+      if (response.status !== 404) {
+        manifestError = new Error(`读取更新清单失败（HTTP ${response.status}）。`);
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      manifestError = error;
+    }
+  }
+  if (!apiUrl) throw manifestError ?? new Error('无法获取最新版本信息。');
+  const { response } = await fetchWithAllowlist(apiUrl, {
+    fetchImpl,
+    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+    signal,
+    allowLoopback,
+  });
+  if (!response.ok) {
+    throw manifestError ?? new Error(`检查更新失败（HTTP ${response.status}）。`);
+  }
+  return normalizeGithubRelease(await response.json());
+}
+
+async function downloadVerifiedFile(url, destination, {
+  expectedSha256,
+  fetchImpl = fetch,
+  signal,
+  onProgress,
+  timeoutMs = DOWNLOAD_TIMEOUT_MS,
+  allowedHosts = ALLOWED_DOWNLOAD_HOSTS,
+  allowLoopback = false,
+} = {}) {
+  const expected = normalizeSha256(expectedSha256);
+  if (!expected) throw new Error('更新包缺少有效的 SHA-256 校验值，已拒绝下载。');
+  const { response } = await fetchWithAllowlist(url, {
+    fetchImpl, signal, timeoutMs, allowedHosts, allowLoopback,
+  });
+  if (!response.ok || !response.body) {
+    throw new Error(`下载更新包失败（HTTP ${response.status}）。`);
+  }
+  const totalHeader = Number.parseInt(response.headers.get('content-length') || '', 10);
+  const total = Number.isSafeInteger(totalHeader) && totalHeader > 0 ? totalHeader : null;
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const temporary = `${destination}.${process.pid}.${Date.now()}.tmp`;
+  const hash = crypto.createHash('sha256');
+  let received = 0;
+  try {
+    const source = Readable.fromWeb(response.body);
+    source.on('data', chunk => {
+      hash.update(chunk);
+      received += chunk.length;
+      onProgress?.({ received, total });
+    });
+    await pipeline(source, fs.createWriteStream(temporary, { mode: 0o600 }));
+    const actual = hash.digest('hex');
+    if (actual !== expected) {
+      throw new Error(`更新包 SHA-256 校验不匹配（预期 ${expected.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…）。`);
+    }
+    fs.renameSync(temporary, destination);
+    return { path: destination, sha256: actual, size: received };
+  } catch (error) {
+    try { fs.unlinkSync(temporary); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+function selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer = false, hasLocalGoogleOAuth = false } = {}) {
+  const needsGoogleImport = Boolean(buildInfo.googleImport && !hasLocalGoogleOAuth);
+  const needsWslHelpers = Boolean(buildInfo.wsl && buildInfo.platform === 'win32');
+  const needsBundledLinuxServer = Boolean(
+    buildInfo.ssh && buildInfo.platform !== 'linux' && !hasCachedLinuxServer,
+  );
+  let assetName = DESKTOP_ASSETS.lite;
+  if (needsGoogleImport) assetName = DESKTOP_ASSETS.googleImport;
+  else if (needsWslHelpers || needsBundledLinuxServer) assetName = DESKTOP_ASSETS.full;
+  const asset = release.assets?.[assetName];
+  if (!asset && assetName === DESKTOP_ASSETS.lite && release.assets?.[DESKTOP_ASSETS.full]) {
+    return release.assets[DESKTOP_ASSETS.full];
+  }
+  return asset ?? null;
+}
+
+function evaluateDesktopUpdate({
+  buildInfo,
+  release,
+  localSource = null,
+  hasCachedLinuxServer = false,
+  hasLocalGoogleOAuth = false,
+}) {
+  const currentLab = buildInfo?.labVersion || '0.0.0';
+  const currentAg = buildInfo?.antigravityVersion || null;
+  const labNewer = compareVersions(release.labVersion, currentLab) > 0;
+  const sourceVersion = localSource?.version || null;
+  const sourceNewer = Boolean(sourceVersion && currentAg && compareVersions(sourceVersion, currentAg) > 0);
+  if (!labNewer && !sourceNewer) {
+    return { status: 'up-to-date', currentLab, currentAg, release };
+  }
+  if (release.minUpdaterVersion && compareVersions(release.minUpdaterVersion, currentLab) > 0) {
+    return { status: 'manual-required', currentLab, currentAg, release };
+  }
+  if (!localSource || !localSource.path) {
+    return { status: 'source-missing', currentLab, currentAg, release };
+  }
+  const platformKey = `${buildInfo.platform}-${buildInfo.arch}`;
+  const supported = release.supportedAntigravity?.[platformKey];
+  if (Array.isArray(supported) && sourceVersion && !supported.includes(sourceVersion)) {
+    return {
+      status: 'source-unsupported',
+      currentLab,
+      currentAg,
+      localAntigravityVersion: sourceVersion,
+      supportedVersions: supported,
+      release,
+    };
+  }
+  const asset = selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer, hasLocalGoogleOAuth });
+  if (!asset || !asset.sha256) {
+    return { status: 'asset-missing', currentLab, currentAg, release };
+  }
+  const zhIncompatible = Boolean(
+    buildInfo.zh && Array.isArray(release.zhCompatible) && sourceVersion &&
+    !release.zhCompatible.includes(sourceVersion),
+  );
+  const sshServerMismatch = Boolean(
+    buildInfo.ssh && buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
+    release.sshServerVersion && sourceVersion && release.sshServerVersion !== sourceVersion,
+  );
+  return {
+    status: 'update-available',
+    reason: labNewer ? (sourceNewer ? 'both' : 'lab') : 'antigravity',
+    currentLab,
+    currentAg,
+    targetLab: release.labVersion,
+    targetAg: sourceVersion || currentAg,
+    asset,
+    zhIncompatible,
+    sshServerMismatch,
+    release,
+  };
+}
+
+function evaluateCliUpdate({ installInfo, release, localAgyVersion = null }) {
+  const currentLab = installInfo?.labVersion || '0.0.0';
+  const currentAgy = installInfo?.version || null;
+  const labNewer = compareVersions(release.labVersion, currentLab) > 0;
+  const agyNewer = Boolean(localAgyVersion && currentAgy && compareVersions(localAgyVersion, currentAgy) > 0);
+  if (!labNewer && !agyNewer) {
+    return { status: 'up-to-date', currentLab, currentAgy, release };
+  }
+  if (release.minUpdaterVersion && compareVersions(release.minUpdaterVersion, currentLab) > 0) {
+    return { status: 'manual-required', currentLab, currentAgy, release };
+  }
+  if (release.cliSupportedVersion && localAgyVersion && localAgyVersion !== release.cliSupportedVersion) {
+    return {
+      status: 'source-unsupported',
+      currentLab,
+      currentAgy,
+      localAgyVersion,
+      supportedVersion: release.cliSupportedVersion,
+      release,
+    };
+  }
+  const asset = release.assets?.[CLI_ASSET] ?? null;
+  if (!asset || !asset.sha256) {
+    return { status: 'asset-missing', currentLab, currentAgy, release };
+  }
+  return {
+    status: 'update-available',
+    reason: labNewer ? (agyNewer ? 'both' : 'lab') : 'agy',
+    currentLab,
+    currentAgy,
+    targetLab: release.labVersion,
+    targetAgy: localAgyVersion || release.cliSupportedVersion || currentAgy,
+    asset,
+    release,
+  };
+}
+
+const EXTRACT_ZIP_SCRIPT = `
+import shutil, sys, zipfile
+from pathlib import Path
+archive, dest = Path(sys.argv[1]), Path(sys.argv[2]).resolve()
+dest.mkdir(parents=True, exist_ok=True)
+with zipfile.ZipFile(archive) as zf:
+    for info in zf.infolist():
+        if (info.external_attr >> 16) & 0o170000 == 0o120000:
+            raise RuntimeError(f"Refusing symlink in archive: {info.filename!r}")
+        target = (dest / info.filename).resolve()
+        if not target.is_relative_to(dest):
+            raise RuntimeError(f"Unsafe archive path: {info.filename!r}")
+        if info.is_dir():
+            target.mkdir(parents=True, exist_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with zf.open(info) as src, target.open("wb") as dst:
+            shutil.copyfileobj(src, dst)
+        if info.create_system == 3:
+            mode = (info.external_attr >> 16) & 0o777
+            if mode:
+                target.chmod(mode)
+`;
+
+async function extractZipSafely(pythonCmd, zipPath, destDir, timeout = 180000) {
+  await execFileAsync(pythonCmd.command, [...pythonCmd.args, '-c', EXTRACT_ZIP_SCRIPT, zipPath, destDir], {
+    timeout,
+    windowsHide: true,
+  });
+  const entries = fs.readdirSync(destDir, { withFileTypes: true }).filter(e => !e.name.startsWith('.'));
+  return entries.length === 1 && entries[0].isDirectory() ? path.join(destDir, entries[0].name) : destDir;
+}
+
+function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+module.exports = {
+  ALLOWED_DOWNLOAD_HOSTS,
+  CLI_ASSET,
+  DESKTOP_ASSETS,
+  MANIFEST_URL,
+  RELEASES_API_URL,
+  RELEASE_PAGE_PREFIX,
+  REPO_NAME,
+  REPO_OWNER,
+  REPO_SLUG,
+  assertAllowedUrl,
+  compareVersions,
+  downloadVerifiedFile,
+  evaluateCliUpdate,
+  evaluateDesktopUpdate,
+  extractZipSafely,
+  fetchLatestRelease,
+  fetchWithAllowlist,
+  formatBytes,
+  isAllowedReleasePage,
+  normalizeGithubRelease,
+  normalizeManifest,
+  normalizeSha256,
+  parseVersion,
+  selectDesktopAsset,
+};

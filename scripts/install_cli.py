@@ -159,7 +159,18 @@ def check_existing(cli_dir, entry, source, windows):
         raise RuntimeError(f"命令已存在，已保留：{entry}")
 
 
-def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False):
+def read_lab_version():
+    package_file = PROJECT_ROOT / "package.json"
+    if not package_file.is_file():
+        return None
+    try:
+        version = json.loads(package_file.read_text(encoding="utf-8")).get("version")
+    except (OSError, UnicodeError, ValueError):
+        return None
+    return version.strip() if isinstance(version, str) and version.strip() else None
+
+
+def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False, allow_existing=False):
     target = google_login_target(source, SUPPORTED_CLI_VERSION)
     foreign = target is not None and target != sys.platform
     if foreign and not portable:
@@ -170,7 +181,7 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     marker = cli_dir / "install.json"
     command = "agy-lab.cmd" if windows else "agy-lab"
     entry = None if portable else bin_dir / command
-    if portable and cli_dir.exists() and any(cli_dir.iterdir()):
+    if portable and not allow_existing and cli_dir.exists() and any(cli_dir.iterdir()):
         raise RuntimeError(f"构建目录必须为空：{cli_dir}")
     check_existing(cli_dir, entry, source, windows)
     check_node(node)
@@ -207,8 +218,18 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
             stream.write(portable_entry_text(windows))
         staged_command.chmod(0o755)
         staged_marker = staging / "marker"
-        staged_marker.write_text(json.dumps({"product": PRODUCT, "version": SUPPORTED_CLI_VERSION,
-                                             "googleLogin": target is not None}) + "\n", encoding="utf-8")
+        metadata = {
+            "product": PRODUCT,
+            "version": SUPPORTED_CLI_VERSION,
+            "googleLogin": target is not None,
+            "portable": bool(portable),
+        }
+        lab_version = read_lab_version()
+        if lab_version:
+            metadata["labVersion"] = lab_version
+        if entry:
+            metadata["binDir"] = str(bin_dir)
+        staged_marker.write_text(json.dumps(metadata) + "\n", encoding="utf-8")
         targets = [(staged_executable, executable), *module_targets,
                    (staged_command, cli_dir / command), (staged_marker, marker)]
         if entry:
@@ -265,19 +286,39 @@ def main():
     parser.add_argument("--source", type=Path, help="官方 agy 可执行文件；默认从 PATH 查找")
     parser.add_argument("--bin-dir", type=Path, help="agy-lab 命令存放目录")
     parser.add_argument("--output", type=Path, help="构建到空目录；该目录可复制到有 Node.js 22 的同平台机器")
+    parser.add_argument("--update-dir", type=Path, help="原地更新已安装的 agy-lab CLI 目录")
     args = parser.parse_args()
     try:
         source = find_executable(args.source, "agy").resolve()
         # The command keeps the path as found: package managers replace the versioned target.
         node = find_executable(None, "node")
+        if sum(bool(flag) for flag in (args.output, args.update_dir)) > 1:
+            raise RuntimeError("--output 与 --update-dir 不能同时指定。")
         if args.output and args.bin_dir:
             raise RuntimeError("--output 与 --bin-dir 不能同时指定。")
-        directory = (args.output or default_install_dir()).expanduser().resolve()
-        entry = install(source, directory, (args.bin_dir or default_bin_dir()).expanduser().resolve(),
-                        node, portable=bool(args.output))
+        if args.update_dir:
+            directory = args.update_dir.expanduser().resolve()
+            marker = directory / "install.json"
+            if not marker.is_file():
+                raise RuntimeError(f"找不到已安装的 agy-lab 记录：{marker}")
+            existing = json.loads(marker.read_text(encoding="utf-8"))
+            if existing.get("product") != PRODUCT:
+                raise RuntimeError(f"无法更新未知目录：{directory}")
+            portable_update = bool(existing.get("portable")) and not args.bin_dir
+            saved_bin = existing.get("binDir")
+            target_bin = (
+                args.bin_dir or (Path(saved_bin) if isinstance(saved_bin, str) and saved_bin else default_bin_dir())
+            ).expanduser().resolve()
+            entry = install(source, directory, target_bin, node, portable=portable_update, allow_existing=True)
+        else:
+            directory = (args.output or default_install_dir()).expanduser().resolve()
+            entry = install(source, directory, (args.bin_dir or default_bin_dir()).expanduser().resolve(),
+                            node, portable=bool(args.output))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"安装失败：{error}\n")
-    if args.output:
+    if args.update_dir:
+        print(f"已更新：{entry}")
+    elif args.output:
         print(f"已构建：{entry}")
         print("可复制目录到同平台的其他机器；运行时需要 Node.js 22 或更新版本。")
     else:

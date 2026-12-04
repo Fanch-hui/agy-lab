@@ -10,6 +10,7 @@ const shortcuts = [
   ['Connections', '账号与模型连接…', '--agy-lab-open-connections'],
   ['CloudInventory', '显示云端请求清单', '--agy-lab-show-cloud-inventory'],
   ['ExportErrors', '导出错误信息…', '--agy-lab-export-errors'],
+  ['CheckForUpdates', '检查更新…', '--agy-lab-check-for-updates'],
 ];
 
 test('upgrades the Lab launcher with all shortcuts and preserves the original application handler', async t => {
@@ -32,7 +33,7 @@ test('upgrades the Lab launcher with all shortcuts and preserves the original ap
   const desktop = await fs.readFile(lab, 'utf8');
   assert.ok(desktop.includes(`Exec="${executable}" %u\n`));
   assert.match(desktop, /^MimeType=x-scheme-handler\/agy-lab;$/m);
-  assert.match(desktop, /^Actions=Connections;CloudInventory;ExportErrors;$/m);
+  assert.match(desktop, /^Actions=Connections;CloudInventory;ExportErrors;CheckForUpdates;$/m);
   for (const [id, label, flag] of shortcuts) {
     assert.ok(desktop.includes(`[Desktop Action ${id}]\nName=${label}\nExec="${executable}" ${flag}\n`));
   }

@@ -33,8 +33,8 @@ OFFICIAL_REQUIREMENT = (
 WSL_HELPER_FILES = ("wsl-nat.cjs", "wsl-http-peer.py", "wsl-history.py")
 # Same pattern as install_cli.REQUIRE; the CLI installer ships without this module.
 REQUIRE = re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)""")
-# Written by later build steps only when the build bundles a Linux language server.
-GENERATED_LAB_FILES = ("linux-server.json",)
+# Written by later build steps when bundling optional servers or build metadata.
+GENERATED_LAB_FILES = ("linux-server.json", "build-info.json")
 TEAM_BOUND_ENTITLEMENTS = {
     "application-identifier",
     "com.apple.application-identifier",
@@ -97,7 +97,13 @@ def bundle_chinese(project, renderer_source, scratch, app_root):
         app_root / "dist" / "lab" / "zh-runtime.js")
 
 
-def find_asar(search_path=None):
+def find_asar(search_path=None, environment=None):
+    env = environment if environment is not None else os.environ
+    override = env.get("AGY_LAB_ASAR_MJS")
+    if override and Path(override).is_file():
+        node = shutil.which("node", path=search_path)
+        if node:
+            return [node, str(Path(override))]
     local_mjs = PROJECT_ROOT / "node_modules" / "@electron" / "asar" / "bin" / "asar.mjs"
     if local_mjs.is_file():
         node = shutil.which("node", path=search_path)
@@ -472,11 +478,25 @@ def patch_menu(app_root):
 def patch_updater(app_root):
     path = app_root / "dist" / "updater.js"
     functions = {
-        "function initAutoUpdater(isHeadless, settingsService) {": "return;",
-        "function checkForUpdates(isManual = false) {": "return;",
-        "async function quitAndInstall(isSilent = false) {": "return;",
-        "function applyHostUpdate() {": "return false;",
-        "function headlessQuitAndInstall(downloadedFilePath) {": "return;",
+        "function initAutoUpdater(isHeadless, settingsService) {": (
+            "return require('./lab/updater-desktop.cjs').initAutoUpdater("
+            "isHeadless, settingsService, { broadcastState, getLastState });"
+        ),
+        "function checkForUpdates(isManual = false) {": (
+            "return require('./lab/updater-desktop.cjs').checkForUpdates(isManual);"
+        ),
+        "async function quitAndInstall(isSilent = false) {": (
+            "return require('./lab/updater-desktop.cjs').quitAndInstall(isSilent);"
+        ),
+        "function getHostUpdateStatus() {": (
+            "return require('./lab/updater-desktop.cjs').getHostUpdateStatus();"
+        ),
+        "function applyHostUpdate() {": (
+            "return require('./lab/updater-desktop.cjs').applyHostUpdate();"
+        ),
+        "function headlessQuitAndInstall(downloadedFilePath) {": (
+            "return; // This independent copy does not self-replace in headless mode."
+        ),
     }
 
     def transform(source):
@@ -484,12 +504,61 @@ def patch_updater(app_root):
             source = replace_once(
                 source,
                 signature,
-                signature + "\n    " + guard + " // This independent copy is rebuilt from a verified source.",
+                signature + "\n    " + guard,
                 "updater " + signature,
             )
         return source
 
     update_file(path, transform)
+
+
+def patch_ipc_updater(app_root):
+    path = app_root / "dist" / "ipcHandlers.js"
+    variants = (
+        (
+            "    localOnly('updater:apply', async () => {\n"
+            "        (0, updater_1.broadcastState)({ type: types_1.UpdateState.Ready });\n"
+            "    });",
+            "    localOnly('updater:apply', async () => {\n"
+            "        await require('./lab/updater-desktop.cjs').applyUpdate();\n"
+            "    });",
+        ),
+        (
+            "    electron_1.ipcMain.handle('updater:apply', async () => {\n"
+            "        (0, updater_1.broadcastState)({ type: types_1.UpdateState.Ready });\n"
+            "    });",
+            "    electron_1.ipcMain.handle('updater:apply', async () => {\n"
+            "        await require('./lab/updater-desktop.cjs').applyUpdate();\n"
+            "    });",
+        ),
+    )
+    update_file(path, lambda source: replace_variant(source, variants, "updater apply handler"))
+
+
+def read_lab_version():
+    package = json.loads((PROJECT_ROOT / "package.json").read_text(encoding="utf-8"))
+    version = package.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise RuntimeError("package.json is missing a valid Lab version")
+    return version.strip()
+
+
+def write_build_info(
+    app_root, *, antigravity_version, platform_name, arch, electron_version, zh, ssh, wsl, google_import,
+):
+    info = {
+        "labVersion": read_lab_version(),
+        "antigravityVersion": antigravity_version,
+        "platform": platform_name,
+        "arch": arch,
+        "electronVersion": electron_version,
+        "zh": bool(zh),
+        "ssh": bool(ssh),
+        "wsl": bool(wsl),
+        "googleImport": bool(google_import),
+    }
+    target = app_root / "dist" / "lab" / "build-info.json"
+    target.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
 
 
 def read_google_oauth_client():
@@ -565,6 +634,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=Fal
     patch_ssh(app_root, enabled=ssh)
     patch_menu(app_root)
     patch_updater(app_root)
+    patch_ipc_updater(app_root)
 
 
 def sign_item(original, target, entitlement_file):
