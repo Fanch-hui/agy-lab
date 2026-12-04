@@ -31,17 +31,20 @@ class ElfX64Image:
         if entry_size < 56 or program_count == 0:
             raise ValueError("truncated ELF program header table")
         self.segments = []
+        self.executable_segments = []
         self.dynamic = None
         for index in range(program_count):
             stream.seek(program_offset + index * entry_size)
             program = stream.read(56)
             if len(program) != 56:
                 raise ValueError("truncated ELF program header table")
-            program_type = struct.unpack_from("<I", program)[0]
+            program_type, flags = struct.unpack_from("<II", program)
             offset, vaddr = struct.unpack_from("<QQ", program, 8)
             filesz = struct.unpack_from("<Q", program, 32)[0]
             if program_type == 1:
                 self.segments.append((vaddr, offset, filesz))
+                if flags & 1:  # PF_X
+                    self.executable_segments.append((vaddr, offset, filesz))
             elif program_type == 2:
                 self.dynamic = (offset, filesz)
         if not self.segments:
@@ -64,8 +67,20 @@ class ElfX64Image:
         self.stream.seek(self.file_offset(rva, len(data)))
         self.stream.write(data)
 
-    def _relative_relocation(self, rva):
-        """File offset of the one R_X86_64_RELATIVE entry that fills the pointer at `rva`."""
+    def code_regions(self):
+        """(address, bytes) of each executable PT_LOAD segment."""
+        for vaddr, offset, filesz in self.executable_segments:
+            self.stream.seek(offset)
+            yield vaddr, self.stream.read(filesz)
+
+    def address_slots(self, target_rva):
+        """Addresses of the pointers the loader fills with `target_rva`."""
+        _, table = self._rela_table()
+        key = re.escape(struct.pack("<Qq", self.R_X86_64_RELATIVE, target_rva))
+        return [struct.unpack_from("<Q", table, match.start() - 8)[0]
+                for match in re.finditer(key, table) if match.start() % 24 == 8]
+
+    def _rela_table(self):
         if self.dynamic is None:
             raise ValueError("expected an ELF PT_DYNAMIC segment")
         self.stream.seek(self.dynamic[0])
@@ -79,7 +94,11 @@ class ElfX64Image:
             raise ValueError("expected an ELF RELA relocation table")
         table_offset = self.file_offset(tags[7], tags[8])
         self.stream.seek(table_offset)
-        table = self.stream.read(tags[8])
+        return table_offset, self.stream.read(tags[8])
+
+    def _relative_relocation(self, rva):
+        """File offset of the one R_X86_64_RELATIVE entry that fills the pointer at `rva`."""
+        table_offset, table = self._rela_table()
         key = re.escape(struct.pack("<Q", rva))
         found = [match.start() for match in re.finditer(key, table) if match.start() % 24 == 0]
         if len(found) != 1 or struct.unpack_from("<Q", table, found[0] + 8)[0] != self.R_X86_64_RELATIVE:

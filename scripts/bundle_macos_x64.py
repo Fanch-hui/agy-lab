@@ -1,5 +1,6 @@
 """Patch the macOS x64 language server."""
 
+import re
 import struct
 from pathlib import Path
 
@@ -15,6 +16,8 @@ from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, X64Pointer, pat
 
 
 class MachOX64Image:
+    BASE = 0x100000000
+
     def __init__(self, stream):
         self.stream = stream
         stream.seek(0)
@@ -25,6 +28,8 @@ class MachOX64Image:
         command_offset = 32
         commands_end = command_offset + commands_size
         self.filesz = None
+        self.segments = []
+        self.text_section = None
         for _ in range(command_count):
             stream.seek(command_offset)
             command_header = stream.read(8)
@@ -38,15 +43,30 @@ class MachOX64Image:
                 segment = stream.read(min(size, 72))
                 if len(segment) < 72:
                     raise ValueError("truncated Mach-O segment command")
+                vmaddr = struct.unpack_from("<Q", segment, 24)[0]
+                fileoff, filesize = struct.unpack_from("<QQ", segment, 40)
+                self.segments.append((vmaddr - self.BASE, fileoff, filesize))
                 if segment[8:24].rstrip(b"\0") == b"__TEXT":
-                    vmaddr = struct.unpack_from("<Q", segment, 24)[0]
-                    fileoff, self.filesz = struct.unpack_from("<QQ", segment, 40)
-                    if vmaddr != 0x100000000 or fileoff != 0:
+                    if vmaddr != self.BASE or fileoff != 0:
                         raise ValueError("expected Mach-O __TEXT to map file offset zero at 0x100000000")
-                    break
+                    self.filesz = filesize
+                    self.text_section = self._find_text_section(stream, command_offset, size, segment)
             command_offset += size
         if self.filesz is None:
             raise ValueError("expected a Mach-O __TEXT segment")
+
+    @staticmethod
+    def _find_text_section(stream, command_offset, size, segment):
+        section_count = struct.unpack_from("<I", segment, 64)[0]
+        if 72 + 80 * section_count > size:
+            raise ValueError("truncated Mach-O section table")
+        stream.seek(command_offset + 72)
+        for _ in range(section_count):
+            section = stream.read(80)
+            if section[:16].rstrip(b"\0") == b"__text":
+                address, length = struct.unpack_from("<QQ", section, 32)
+                return address - MachOX64Image.BASE, struct.unpack_from("<I", section, 48)[0], length
+        return None
 
     def check_range(self, rva, size):
         if rva < 0 or size < 0 or rva + size > self.filesz:
@@ -64,10 +84,27 @@ class MachOX64Image:
 
     # Pointers hold absolute addresses at the fixed __TEXT base.
     def read_address(self, rva):
-        return struct.unpack("<Q", self.read_rva(rva, 8))[0] - 0x100000000
+        return struct.unpack("<Q", self.read_rva(rva, 8))[0] - self.BASE
 
     def write_address(self, rva, target_rva):
-        self.write_rva(rva, struct.pack("<Q", 0x100000000 + target_rva))
+        self.write_rva(rva, struct.pack("<Q", self.BASE + target_rva))
+
+    def code_regions(self):
+        if self.text_section is None:
+            raise ValueError("expected a Mach-O __TEXT,__text section")
+        address, offset, length = self.text_section
+        self.stream.seek(offset)
+        yield address, self.stream.read(length)
+
+    def address_slots(self, target_rva):
+        """Addresses of the aligned pointers in any segment that hold `target_rva`."""
+        key = re.compile(re.escape(struct.pack("<Q", self.BASE + target_rva)))
+        slots = []
+        for address, offset, length in self.segments:
+            self.stream.seek(offset)
+            data = self.stream.read(length)
+            slots += [address + match.start() for match in key.finditer(data) if (address + match.start()) % 8 == 0]
+        return slots
 
 
 # The cave is zero padding between __eh_frame and the end of __TEXT.

@@ -49,6 +49,12 @@ class FlatImage:
     def write_rva(self, rva, payload):
         self.data[rva:rva + len(payload)] = payload
 
+    def code_regions(self):
+        yield 0, bytes(self.data)
+
+    def address_slots(self, target_rva):
+        return []
+
 
 def synthetic_layout():
     return X64Layout(
@@ -126,7 +132,7 @@ class ElfImageTest(unittest.TestCase):
             self.open_image(make_elf(vaddr=0x1000))
 
 
-def make_relocated_elf(duplicate=False):
+def make_relocated_elf(duplicate=False, unlisted=False):
     """Text at 0 holding the native names and the cave; two service name headers at 0x1000
     whose addresses come from R_X86_64_RELATIVE entries reached through PT_DYNAMIC."""
     data = bytearray(0x400)
@@ -145,6 +151,7 @@ def make_relocated_elf(duplicate=False):
     struct.pack_into("<QQ", data, 0x200, 0, 19)
     struct.pack_into("<QQ", data, 0x210, 0, 16)
     entries = [(0x1000, 8, 0x120), (0x1010, 8, 0x140)] + ([(0x1010, 8, 0x140)] if duplicate else [])
+    entries += [(0x1020, 8, 0x140)] if unlisted else []
     for index, entry in enumerate(entries):
         struct.pack_into("<QQq", data, 0x240 + 24 * index, *entry)
     for index, entry in enumerate(((7, 0x1040), (8, 24 * len(entries)), (9, 24), (0, 0))):
@@ -179,6 +186,14 @@ class RelocatedPointerTest(unittest.TestCase):
             patch_x64_layout(ElfX64Image(stream), layout, empty_byte=0xCC)
         self.assertEqual(stream.getvalue(), bytes(data))
 
+    def test_unlisted_relocated_service_name_is_refused_before_any_write(self):
+        import io
+        data, layout = make_relocated_elf(unlisted=True)
+        stream = io.BytesIO(bytes(data))
+        with self.assertRaisesRegex(ValueError, "byok storage name is also used at 0x1020"):
+            patch_x64_layout(ElfX64Image(stream), layout, empty_byte=0xCC)
+        self.assertEqual(stream.getvalue(), bytes(data))
+
 
 class X64LayoutPatchTest(unittest.TestCase):
     def test_trap_filled_cave_is_accepted(self):
@@ -186,6 +201,14 @@ class X64LayoutPatchTest(unittest.TestCase):
         patch_x64_layout(FlatImage(data), layout, empty_byte=0xCC)
         names = literal_block(STORAGE_LITERALS, set())[0]
         self.assertEqual(data[layout.cave_rva:layout.cave_rva + len(names)], names)
+
+    def test_unlisted_plugin_name_load_is_refused_before_any_write(self):
+        data, layout = populated_flat(0xCC)
+        data[0x90:0x97] = lea(0x40, 0x90)
+        original = bytes(data)
+        with self.assertRaisesRegex(ValueError, "plugin storage name is also used at 0x90"):
+            patch_x64_layout(FlatImage(data), layout, empty_byte=0xCC)
+        self.assertEqual(bytes(data), original)
 
     def test_zero_filled_cave_is_rejected(self):
         data, layout = populated_flat(0)

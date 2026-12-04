@@ -386,6 +386,7 @@ class PE64Image:
         if optional_size >= 152 and directory_count > 4:
             self.certificate_directory_offset = self.optional_offset + 112 + 4 * 8
         self.sections = []
+        self.executable_sections = []
         stream.seek(self.section_table_offset)
         for _ in range(section_count):
             raw = stream.read(40)
@@ -394,6 +395,8 @@ class PE64Image:
             name = raw[:8].rstrip(b"\0").decode("ascii", "replace")
             virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from("<IIII", raw, 8)
             self.sections.append((name, virtual_address, virtual_size, raw_offset, raw_size))
+            if struct.unpack_from("<I", raw, 36)[0] & 0x20000000:  # IMAGE_SCN_MEM_EXECUTE
+                self.executable_sections.append(self.sections[-1])
 
     def rva_to_offset(self, rva):
         if rva < self.size_of_headers:
@@ -421,6 +424,23 @@ class PE64Image:
 
     def write_address(self, rva, target_rva):
         self.write_rva(rva, struct.pack("<Q", self.image_base + target_rva))
+
+    def code_regions(self):
+        """(RVA, bytes) of each executable section's file-backed part."""
+        for _, virtual_address, virtual_size, raw_offset, raw_size in self.executable_sections:
+            self.stream.seek(raw_offset)
+            yield virtual_address, self.stream.read(min(virtual_size, raw_size))
+
+    def address_slots(self, target_rva):
+        """RVAs of the aligned pointers in any section that hold `target_rva`."""
+        key = re.compile(re.escape(struct.pack("<Q", self.image_base + target_rva)))
+        slots = []
+        for _, virtual_address, virtual_size, raw_offset, raw_size in self.sections:
+            self.stream.seek(raw_offset)
+            data = self.stream.read(min(virtual_size, raw_size))
+            slots += [virtual_address + match.start() for match in key.finditer(data)
+                      if (virtual_address + match.start()) % 8 == 0]
+        return slots
 
 
 def _load_address(instruction_offset, target_offset, register):
@@ -580,11 +600,39 @@ def _x64_originals(layout):
     return originals
 
 
+_X64_RIP_LEA = re.compile(rb"[\x48-\x4f]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]")
+
+
+def _x64_loads_of(image, targets):
+    """RVA -> target of each 64-bit RIP-relative LEA in the image's code that loads one of `targets`."""
+    found = {}
+    for base, code in image.code_regions():
+        for match in _X64_RIP_LEA.finditer(code, 0, max(len(code) - 4, 0)):
+            rva = base + match.start()
+            target = rva + 7 + struct.unpack_from("<i", code, match.start() + 3)[0]
+            if target in targets:
+                found[rva] = target
+    return found
+
+
+def _check_x64_references(image, layout, originals):
+    """Every load or pointer of the plugin and BYOK names must be listed, as on macOS."""
+    storage_only = {name: originals[name] for name in ("plugin", "byok") if name in originals}
+    loads = _x64_loads_of(image, set(storage_only.values()))
+    for name, rva in storage_only.items():
+        listed = {patch.rva for patch in layout.loads if patch.literal == name}
+        listed |= {pointer.rva for pointer in layout.pointers if pointer.literal == name}
+        found = {load for load, target in loads.items() if target == rva} | set(image.address_slots(rva))
+        if found - listed:
+            raise ValueError(f"{name} storage name is also used at " + ", ".join(map(hex, sorted(found - listed))))
+
+
 def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
     """Redirect an x86-64 Go binary's credential storage names to `literals` in the cave.
 
-    `image` maps RVAs to the file; for `layout.pointers` it also reads and writes the address
-    a static string header holds, which each executable format stores differently.
+    `image` maps RVAs to the file, reads and writes the address a static string header holds
+    (each executable format stores it differently), and finds code and pointers that refer to
+    an address, so that no reference to a storage-only name is left unpatched.
     """
     targets, originals = _x64_targets(layout), _x64_originals(layout)
     used = {patch.literal for patch in layout.loads} | {pointer.literal for pointer in layout.pointers}
@@ -619,6 +667,7 @@ def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
         length = struct.unpack("<Q", image.read_rva(pointer.rva + 8, 8))[0]
         if image.read_address(pointer.rva) != originals[pointer.literal] or length != len(NATIVE_NAMES[pointer.literal]):
             raise ValueError(f"unsupported credential storage name header at {pointer.rva:#x} in {pointer.function}")
+    _check_x64_references(image, layout, originals)
 
     image.write_rva(layout.cave_rva, block)
     for patch in layout.loads:
