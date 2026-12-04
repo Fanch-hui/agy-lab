@@ -5,7 +5,7 @@ let rawFs = fs;
 try { rawFs = require('original-fs'); } catch { /* plain Node runtime */ }
 const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { downloadVerifiedFile, extractZipSafely } = require('./update-core.cjs');
 
@@ -193,6 +193,76 @@ async function findLocalSource(options = {}) {
   return null;
 }
 
+function statToken(file, optional = false) {
+  try {
+    const st = rawFs.statSync(file);
+    return st.size > 0 ? `${st.size}:${Math.trunc(st.mtimeMs)}` : null;
+  } catch {
+    return optional ? 'missing' : null;
+  }
+}
+
+function fingerprintOfficialSource(sourcePath, platform = process.platform, expectedVersion = null) {
+  if (!sourcePath || typeof sourcePath !== 'string') return null;
+  const resolved = path.resolve(sourcePath);
+  if (platform === 'darwin') {
+    const plist = path.join(resolved, 'Contents', 'Info.plist');
+    const asar = path.join(resolved, 'Contents', 'Resources', 'app.asar');
+    const server = path.join(resolved, 'Contents', 'Resources', 'bin', 'language_server');
+    const plistTok = statToken(plist);
+    const asarTok = statToken(asar);
+    if (!plistTok || !asarTok) return null;
+    const asarVersion = readAsarPackageVersion(asar);
+    if (!asarVersion || (expectedVersion && asarVersion !== expectedVersion)) return null;
+    return `${asarVersion}|${plistTok}|${asarTok}|${statToken(server, true)}`;
+  }
+  const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
+  const asar = path.join(resolved, 'resources', 'app.asar');
+  const server = path.join(resolved, 'resources', 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
+  const exeTok = statToken(exe);
+  const asarTok = statToken(asar);
+  const serverTok = statToken(server);
+  if (!exeTok || !asarTok || !serverTok) return null;
+  const asarVersion = readAsarPackageVersion(asar);
+  if (!asarVersion || (expectedVersion && asarVersion !== expectedVersion)) return null;
+  return `${asarVersion}|${exeTok}|${asarTok}|${serverTok}`;
+}
+
+function cleanOfficialEnv(env = process.env) {
+  const next = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (key === 'ELECTRON_RUN_AS_NODE' || key === 'CLOUD_CODE_URL' || key.startsWith('AGY_LAB_')) continue;
+    next[key] = value;
+  }
+  return next;
+}
+
+async function launchOfficialSource(sourcePath, platform = process.platform) {
+  const inspected = await inspectOfficialSource(sourcePath, platform);
+  if (!inspected) {
+    throw new Error('无法定位有效的原版 Antigravity 应用。');
+  }
+  if (platform === 'darwin') {
+    await execFileAsync('open', [inspected.path], { timeout: 15000 });
+    return inspected;
+  }
+  const exe = path.join(inspected.path, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
+  await new Promise((resolve, reject) => {
+    const child = spawn(exe, [], {
+      cwd: inspected.path,
+      env: cleanOfficialEnv(),
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.once('error', reject);
+    child.once('spawn', () => {
+      child.unref();
+      resolve();
+    });
+  });
+  return inspected;
+}
+
 function findCachedLinuxServer(cacheDir, agVersion) {
   if (!cacheDir || !agVersion) return null;
   const candidate = path.join(cacheDir, 'linux-server', agVersion, 'language_server-linux-x64');
@@ -323,13 +393,16 @@ function writeUpdaterPrefs(userData, patch) {
 module.exports = {
   DISPLAY_NAME,
   canWriteTarget,
+  cleanOfficialEnv,
   detectTargetPath,
   ensurePython,
   extractZipSafely,
   findCachedLinuxServer,
   findLocalSource,
   findPython,
+  fingerprintOfficialSource,
   inspectOfficialSource,
+  launchOfficialSource,
   readAsarPackageVersion,
   readBuildInfo,
   readUpdaterPrefs,

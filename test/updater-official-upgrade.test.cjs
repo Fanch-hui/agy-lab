@@ -1,0 +1,520 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const { once } = require('node:events');
+const test = require('node:test');
+
+const core = require('../lab/update-core.cjs');
+const sourceMod = require('../lab/updater-source.cjs');
+const uiMod = require('../lab/updater-ui.cjs');
+const { createOfficialSourceWatcher } = require('../lab/updater-watch.cjs');
+const { UpdateState, createDesktopUpdater } = require('../lab/updater-desktop.cjs');
+
+function makeTempDir(t, prefix = 'agy-official-upgrade-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function sha256(buf) {
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+function createMinimalAsar(pkgJson) {
+  const payload = Buffer.from(JSON.stringify(pkgJson), 'utf8');
+  const header = Buffer.from(JSON.stringify({
+    files: { 'package.json': { size: payload.length, offset: '0' } },
+  }), 'utf8');
+  const pad = (4 - (header.length % 4)) % 4;
+  const paddedHeader = Buffer.concat([header, Buffer.alloc(pad)]);
+  const prefix = Buffer.alloc(16);
+  prefix.writeUInt32LE(4, 0);
+  prefix.writeUInt32LE(paddedHeader.length + 8, 4);
+  prefix.writeUInt32LE(paddedHeader.length + 4, 8);
+  prefix.writeUInt32LE(header.length, 12);
+  return Buffer.concat([prefix, paddedHeader, payload]);
+}
+
+function createZipWithPython(zipPath, files) {
+  execFileSync('python3', ['-c', `
+import json, sys, zipfile
+from pathlib import Path
+out = Path(sys.argv[1])
+entries = json.loads(sys.argv[2])
+with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    for name, content in entries:
+        zf.writestr(name, content)
+`, zipPath, JSON.stringify(Object.entries(files))]);
+}
+
+async function startServer(t, handler) {
+  const server = http.createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function waitFor(predicate, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+test('evaluateDesktopUpdate classifies official Antigravity upgrade scenarios and lab-only eligibility', () => {
+  const hash = 'c'.repeat(64);
+  const release = core.normalizeManifest({
+    labVersion: '0.10.0',
+    supportedAntigravity: {
+      'darwin-arm64': ['2.37.0', '2.38.0'],
+      'win32-x64': ['2.38.0'],
+    },
+    zhCompatible: ['2.37.0'],
+    powertoolsCompatible: ['2.37.0'],
+    sshServerVersion: '2.38.0',
+    assets: {
+      [core.DESKTOP_ASSETS.lite]: { sha256: hash, size: 3600000 },
+      [core.DESKTOP_ASSETS.full]: { sha256: hash, size: 245000000 },
+    },
+  });
+
+  // Old official (2.37.0) still supported, Lite -> can update Lab only or upgrade official
+  const liteOldOfficial = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '0.9.6', antigravityVersion: '2.37.0', platform: 'darwin', arch: 'arm64', zh: true, ssh: false, wsl: false, googleImport: false },
+    release,
+    localSource: { path: '/Applications/Antigravity.app', version: '2.37.0' },
+  });
+  assert.equal(liteOldOfficial.status, 'update-available');
+  assert.equal(liteOldOfficial.officialUpdateAvailable, true);
+  assert.equal(liteOldOfficial.sourceSupported, true);
+  assert.equal(liteOldOfficial.canUpdateLabOnly, true);
+  assert.equal(liteOldOfficial.latestSupportedAg, '2.38.0');
+  assert.equal(liteOldOfficial.targetAg, '2.37.0');
+  assert.equal(liteOldOfficial.latestAgZhIncompatible, true);
+  assert.equal(uiMod.displayTargetVersion(liteOldOfficial, { includeOfficialUpgrade: true }), 'v0.10.0 / 2.38.0');
+  assert.equal(uiMod.displayTargetVersion(liteOldOfficial), 'v0.10.0');
+
+  // Old official (2.37.0) with SSH mismatch -> must upgrade official, cannot update Lab only
+  const sshMismatch = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '0.9.6', antigravityVersion: '2.37.0', platform: 'darwin', arch: 'arm64', zh: false, ssh: true, wsl: false, googleImport: false },
+    release,
+    localSource: { path: '/Applications/Antigravity.app', version: '2.37.0' },
+    hasCachedLinuxServer: false,
+  });
+  assert.equal(sshMismatch.status, 'update-available');
+  assert.equal(sshMismatch.officialUpdateAvailable, true);
+  assert.equal(sshMismatch.sshServerMismatch, true);
+  assert.equal(sshMismatch.canUpdateLabOnly, false);
+
+  // Old official (2.37.0) dropped on win32-x64 (only 2.38.0 supported) -> guided official upgrade, lab-only disabled
+  const droppedOld = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '0.9.6', antigravityVersion: '2.37.0', platform: 'win32', arch: 'x64', zh: false, ssh: false, wsl: false, googleImport: false },
+    release,
+    localSource: { path: 'C:\\Antigravity', version: '2.37.0' },
+  });
+  assert.equal(droppedOld.status, 'update-available');
+  assert.equal(droppedOld.officialUpdateAvailable, true);
+  assert.equal(droppedOld.sourceSupported, false);
+  assert.equal(droppedOld.canUpdateLabOnly, false);
+  assert.equal(droppedOld.targetAg, '2.38.0');
+
+  // Same Lab version (0.10.0) on 2.37.0 while 2.38.0 is supported -> up-to-date silently, manual upgrade hint available
+  const sameLab = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '0.10.0', antigravityVersion: '2.37.0', platform: 'darwin', arch: 'arm64', zh: false, powertools: true, ssh: false, wsl: false, googleImport: false },
+    release,
+    localSource: { path: '/Applications/Antigravity.app', version: '2.37.0' },
+  });
+  assert.equal(sameLab.status, 'up-to-date');
+  assert.equal(sameLab.officialUpdateAvailable, true);
+  assert.equal(sameLab.canUpdateLabOnly, false);
+  assert.equal(sameLab.latestAgPowertoolsIncompatible, true);
+});
+
+test('fingerprintOfficialSource rejects half-copied version mismatches and cleanOfficialEnv strips Lab vars', t => {
+  const dir = makeTempDir(t);
+  const macApp = path.join(dir, 'Antigravity.app');
+  fs.mkdirSync(path.join(macApp, 'Contents', 'Resources'), { recursive: true });
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Info.plist'), `<?xml version="1.0"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.google.antigravity</string>
+  <key>CFBundleShortVersionString</key><string>2.38.0</string>
+</dict></plist>`);
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'app.asar'), createMinimalAsar({ version: '2.37.0' }));
+
+  // Info.plist updated to 2.38.0 while app.asar is still 2.37.0 -> mid-copy, must return null
+  assert.equal(sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0'), null);
+
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'app.asar'), createMinimalAsar({ version: '2.38.0' }));
+  const fp = sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0');
+  assert.ok(fp && fp.startsWith('2.38.0|'));
+
+  const cleaned = sourceMod.cleanOfficialEnv({
+    PATH: '/usr/bin',
+    HOME: '/Users/tester',
+    ELECTRON_RUN_AS_NODE: '1',
+    CLOUD_CODE_URL: 'http://127.0.0.1:9999',
+    AGY_LAB_UPDATE_PRERELEASE: '1',
+  });
+  assert.deepEqual(cleaned, { PATH: '/usr/bin', HOME: '/Users/tester' });
+});
+
+test('createOfficialSourceWatcher waits for settled version upgrade, tolerates mid-swap null, and handles timeout', async () => {
+  const sequence = [
+    { path: '/Applications/Antigravity.app', version: '2.37.0', fp: '2.37.0|1' },
+    null, // mid-swap disappearance
+    { path: '/Applications/Antigravity.app', version: '2.38.0', fp: '2.38.0|copying' },
+    { path: '/Applications/Antigravity.app', version: '2.38.0', fp: '2.38.0|final' },
+    { path: '/Applications/Antigravity.app', version: '2.38.0', fp: '2.38.0|final' },
+  ];
+  let idx = 0;
+  let current = sequence[0];
+  let detected = null;
+
+  const watcher = createOfficialSourceWatcher({
+    platform: 'darwin',
+    intervalMs: 10,
+    timeoutMs: 5000,
+    settleChecks: 2,
+    sourceInspector: async () => {
+      current = sequence[Math.min(idx, sequence.length - 1)];
+      idx += 1;
+      return current ? { path: current.path, version: current.version } : null;
+    },
+    sourceFinder: async () => null,
+    sourceFingerprint: () => current?.fp ?? null,
+  });
+
+  watcher.start({
+    sourcePath: '/Applications/Antigravity.app',
+    initialVersion: '2.37.0',
+    targetAg: '2.38.0',
+    evaluation: { targetLab: '0.10.0' },
+    onDetected: async (inspected, evalObj) => { detected = { inspected, evalObj }; },
+  });
+
+  await waitFor(() => detected !== null);
+  assert.equal(watcher.isActive(), false);
+  assert.equal(detected.inspected.version, '2.38.0');
+  assert.equal(idx, 5); // required 2 consecutive matching 'final' fingerprints
+
+  // Timeout stops watcher cleanly
+  let fakeNow = 1000;
+  let timedOut = false;
+  const timeoutWatcher = createOfficialSourceWatcher({
+    platform: 'darwin',
+    intervalMs: 10,
+    timeoutMs: 50,
+    settleChecks: 1,
+    now: () => fakeNow,
+    sourceInspector: async () => ({ path: '/Applications/Antigravity.app', version: '2.37.0' }),
+    sourceFinder: async () => null,
+    sourceFingerprint: () => '2.37.0|1',
+  });
+  timeoutWatcher.start({
+    sourcePath: '/Applications/Antigravity.app',
+    initialVersion: '2.37.0',
+    targetAg: '2.38.0',
+    evaluation: {},
+    onTimeout: () => { timedOut = true; },
+  });
+  fakeNow = 2000;
+  await timeoutWatcher.checkNow();
+  assert.equal(timedOut, true);
+  assert.equal(timeoutWatcher.isActive(), false);
+});
+
+test('createNativeDialogs renders guided official upgrade copy, lab-only visibility, and waiting menu label', async () => {
+  const calls = [];
+  let nextResponse = 0;
+  const dialogs = uiMod.createNativeDialogs({
+    dialog: {
+      showMessageBox: async opts => {
+        calls.push(opts);
+        return { response: nextResponse };
+      },
+    },
+    shell: { openExternal: () => {}, showItemInFolder: () => {} },
+  });
+
+  nextResponse = 1;
+  const labOnlyChoice = await dialogs.promptOfficialUpgrade({
+    currentLab: '0.9.6',
+    targetLab: '0.10.0',
+    currentAg: '2.37.0',
+    localAntigravityVersion: '2.37.0',
+    latestSupportedAg: '2.38.0',
+    canUpdateLabOnly: true,
+    sourceSupported: true,
+    latestAgZhIncompatible: true,
+    release: { notes: '适配 Antigravity 2.38.0' },
+  });
+  assert.equal(labOnlyChoice, 'lab-only');
+  assert.equal(calls.at(-1).message, '新版 Lab 已适配 Antigravity 2.38.0，你本机原版是 2.37.0');
+  assert.deepEqual(calls.at(-1).buttons, ['打开原版 Antigravity 更新', '暂不升级原版，仅更新 Lab', '稍后']);
+  assert.match(calls.at(-1).detail, /中文补丁暂未适配 Antigravity 2\.38\.0/);
+
+  nextResponse = 0;
+  const sshBlockedChoice = await dialogs.promptOfficialUpgrade({
+    currentLab: '0.9.6',
+    targetLab: '0.10.0',
+    currentAg: '2.37.0',
+    localAntigravityVersion: '2.37.0',
+    latestSupportedAg: '2.38.0',
+    canUpdateLabOnly: false,
+    sourceSupported: true,
+    sshServerMismatch: true,
+    release: { sshServerVersion: '2.38.0' },
+  });
+  assert.equal(sshBlockedChoice, 'launch-official');
+  assert.deepEqual(calls.at(-1).buttons, ['打开原版 Antigravity 更新', '稍后']);
+  assert.match(calls.at(-1).detail, /SSH\/WSL/);
+
+  nextResponse = 2;
+  const stopWaiting = await dialogs.promptWaitingOfficialUpdate({
+    initialVersion: '2.37.0',
+    observedVersion: '2.37.0',
+    targetAg: '2.38.0',
+  });
+  assert.equal(stopWaiting, 'stop');
+  assert.deepEqual(uiMod.menuLabelFor({ type: UpdateState.Downloaded }, { waitingTargetAg: '2.38.0' }), {
+    label: '等待原版升级 (2.38.0)…',
+    enabled: true,
+  });
+});
+
+async function createTestHarness(t, {
+  currentLab = '0.9.6',
+  currentAg = '2.37.0',
+  releaseLab = '0.10.0',
+  supportedAg = ['2.37.0', '2.38.0'],
+  ssh = false,
+  initialSourceVersion = '2.37.0',
+} = {}) {
+  const dir = makeTempDir(t);
+  const labDir = path.join(dir, 'lab');
+  const userData = path.join(dir, 'userData');
+  const targetApp = path.join(dir, 'apps', process.platform === 'darwin' ? 'Antigravity Lab.app' : 'Antigravity Lab');
+  fs.mkdirSync(labDir, { recursive: true });
+  fs.mkdirSync(userData, { recursive: true });
+  fs.mkdirSync(targetApp, { recursive: true });
+  fs.writeFileSync(path.join(labDir, 'build-info.json'), JSON.stringify({
+    labVersion: currentLab,
+    antigravityVersion: currentAg,
+    platform: process.platform,
+    arch: process.arch,
+    zh: false,
+    powertools: false,
+    ssh,
+    wsl: false,
+    googleImport: false,
+  }));
+
+  const zipPath = path.join(dir, 'release.zip');
+  createZipWithPython(zipPath, {
+    'Antigravity-Lab-Installer/scripts/update_build.py': '#!/usr/bin/env python3\nprint("stub")\n',
+  });
+  const zipBytes = fs.readFileSync(zipPath);
+  const zipSha = sha256(zipBytes);
+
+  let baseUrl = '';
+  baseUrl = await startServer(t, (req, res) => {
+    if (req.url === '/manifest.json') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        labVersion: releaseLab,
+        supportedAntigravity: { [`${process.platform}-${process.arch}`]: supportedAg },
+        sshServerVersion: supportedAg.at(-1),
+        assets: {
+          [core.DESKTOP_ASSETS.lite]: { name: core.DESKTOP_ASSETS.lite, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/lite.zip` },
+          [core.DESKTOP_ASSETS.full]: { name: core.DESKTOP_ASSETS.full, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/lite.zip` },
+        },
+      }));
+    }
+    if (req.url === '/lite.zip') {
+      res.writeHead(200, { 'content-length': String(zipBytes.length) });
+      return res.end(zipBytes);
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const officialPath = path.join(dir, 'OfficialAntigravity');
+  const sourceState = { version: initialSourceVersion, fp: `${initialSourceVersion}|1` };
+  const states = [];
+  const menuUpdates = [];
+  const launchedPaths = [];
+  const buildCalls = [];
+  let lastState = { type: UpdateState.Idle };
+
+  const makeUpdater = dialogs => {
+    const updater = createDesktopUpdater({
+      labDir,
+      platform: process.platform,
+      getUserData: () => userData,
+      getAppPath: () => path.join(targetApp, 'Contents', 'Resources', 'app.asar'),
+      getExecPath: () => path.join(targetApp, 'Antigravity Lab'),
+      quitApp: () => {},
+      fetchImpl: fetch,
+      syncMenu: item => menuUpdates.push(item),
+      allowLoopback: true,
+      manifestUrl: `${baseUrl}/manifest.json`,
+      apiUrl: null,
+      initialDelayMs: 60000,
+      watchIntervalMs: 15,
+      watchSettleChecks: 2,
+      sourceFinder: async () => ({ path: officialPath, version: sourceState.version }),
+      sourceInspector: async () => ({ path: officialPath, version: sourceState.version }),
+      sourceFingerprint: () => sourceState.fp,
+      officialLauncher: async srcPath => { launchedPaths.push(srcPath); },
+      targetDetector: () => ({ path: targetApp, translocated: false, relaunch: targetApp }),
+      targetWriteCheck: () => true,
+      buildRunner: async (_py, _script, args) => {
+        buildCalls.push({ args, builtWithVersion: sourceState.version });
+        const stagedArg = args[args.indexOf('--output-staged') + 1];
+        fs.mkdirSync(stagedArg, { recursive: true });
+        return { staged: stagedArg, labVersion: releaseLab, antigravityVersion: sourceState.version };
+      },
+      dialogs,
+    });
+    updater.initAutoUpdater(false, { getSetting: async () => false }, {
+      broadcastState: s => { lastState = s; states.push(s); },
+      getLastState: () => lastState,
+    });
+    t.after(() => updater.dispose());
+    return updater;
+  };
+
+  return { buildCalls, launchedPaths, makeUpdater, menuUpdates, officialPath, sourceState, states };
+}
+
+test('desktop updater launches official app, watches version upgrade, and auto-relays build to Ready', async t => {
+  const h = await createTestHarness(t);
+  let waitingCalls = 0;
+  let confirmCalls = 0;
+  const updater = h.makeUpdater({
+    promptOfficialUpgrade: async ev => {
+      assert.equal(ev.latestSupportedAg, '2.38.0');
+      assert.equal(ev.localAntigravityVersion, '2.37.0');
+      assert.equal(ev.canUpdateLabOnly, true);
+      return 'launch-official';
+    },
+    promptWaitingOfficialUpdate: async watch => {
+      waitingCalls += 1;
+      assert.equal(watch.targetAg, '2.38.0');
+      return 'relaunch';
+    },
+    promptConfirmUpdate: async () => { confirmCalls += 1; return true; },
+    showBuildError: async msg => { throw new Error(`Unexpected build error: ${msg}`); },
+    showWarning: async (_title, msg) => { throw new Error(`Unexpected warning: ${msg}`); },
+  });
+
+  await updater.checkForUpdates(false);
+  assert.equal(h.states.at(-1).type, UpdateState.Downloaded);
+  assert.equal(h.states.at(-1).update.version, 'v0.10.0 / 2.38.0');
+
+  await updater.applyUpdate();
+  assert.deepEqual(h.launchedPaths, [h.officialPath]);
+  assert.equal(h.menuUpdates.at(-1).label, '等待原版升级 (2.38.0)…');
+
+  // Clicking apply while waiting opens waiting dialog and supports relaunching official app
+  await updater.applyUpdate();
+  assert.equal(waitingCalls, 1);
+  assert.equal(h.launchedPaths.length, 2);
+
+  // Simulate user completing official Antigravity update 2.37.0 -> 2.38.0
+  h.sourceState.version = '2.38.0';
+  h.sourceState.fp = '2.38.0|settled';
+
+  await waitFor(() => h.states.some(s => s.type === UpdateState.Ready));
+  assert.equal(confirmCalls, 0); // auto-relayed without redundant confirm dialog
+  assert.equal(h.buildCalls.length, 1);
+  assert.equal(h.buildCalls[0].builtWithVersion, '2.38.0');
+  assert.equal(h.states.at(-1).update.version, 'v0.10.0 / 2.38.0');
+});
+
+test('desktop updater supports lab-only update without launching official app when old version is supported', async t => {
+  const h = await createTestHarness(t);
+  let confirmCalls = 0;
+  const updater = h.makeUpdater({
+    promptOfficialUpgrade: async () => 'lab-only',
+    promptConfirmUpdate: async () => { confirmCalls += 1; return true; },
+    showBuildError: async msg => { throw new Error(`Unexpected build error: ${msg}`); },
+    showWarning: async (_title, msg) => { throw new Error(`Unexpected warning: ${msg}`); },
+  });
+
+  await updater.checkForUpdates(false);
+  await updater.applyUpdate();
+  assert.equal(h.launchedPaths.length, 0);
+  assert.equal(confirmCalls, 0);
+  assert.equal(h.buildCalls.length, 1);
+  assert.equal(h.buildCalls[0].builtWithVersion, '2.37.0');
+  assert.equal(h.states.at(-1).type, UpdateState.Ready);
+  assert.equal(h.states.at(-1).update.version, 'v0.10.0');
+});
+
+test('desktop updater handles official app upgrading past latest supported version safely', async t => {
+  const h = await createTestHarness(t);
+  let unsupportedEval = null;
+  const updater = h.makeUpdater({
+    promptOfficialUpgrade: async () => 'launch-official',
+    showSourceUnsupported: async ev => { unsupportedEval = ev; },
+    showBuildError: async msg => { throw new Error(`Unexpected build error: ${msg}`); },
+    showWarning: async (_title, msg) => { throw new Error(`Unexpected warning: ${msg}`); },
+  });
+
+  await updater.checkForUpdates(false);
+  await updater.applyUpdate();
+
+  // Official Antigravity jumps straight to an unadapted 2.39.0
+  h.sourceState.version = '2.39.0';
+  h.sourceState.fp = '2.39.0|settled';
+
+  await waitFor(() => unsupportedEval !== null);
+  assert.equal(unsupportedEval.status, 'source-unsupported');
+  assert.equal(unsupportedEval.localAntigravityVersion, '2.39.0');
+  assert.equal(h.buildCalls.length, 0);
+  assert.equal(h.states.at(-1).type, UpdateState.Idle);
+});
+
+test('manual check on latest Lab version still guides upgrading older official Antigravity', async t => {
+  const h = await createTestHarness(t, { currentLab: '0.10.0', releaseLab: '0.10.0', currentAg: '2.37.0' });
+  let upToDateCalls = 0;
+  let officialPromptCalls = 0;
+  const updater = h.makeUpdater({
+    showUpToDate: async () => { upToDateCalls += 1; },
+    promptOfficialUpgrade: async ev => {
+      officialPromptCalls += 1;
+      assert.equal(ev.canUpdateLabOnly, false);
+      return 'launch-official';
+    },
+    showBuildError: async msg => { throw new Error(`Unexpected build error: ${msg}`); },
+    showWarning: async (_title, msg) => { throw new Error(`Unexpected warning: ${msg}`); },
+  });
+
+  // Silent background check stays Idle without nagging
+  await updater.checkForUpdates(false);
+  assert.equal(h.states.at(-1).type, UpdateState.Idle);
+  assert.equal(officialPromptCalls, 0);
+
+  // Manual check offers official upgrade and auto-relays rebuild once upgraded
+  await updater.checkForUpdates(true);
+  assert.equal(upToDateCalls, 0);
+  assert.equal(officialPromptCalls, 1);
+  assert.deepEqual(h.launchedPaths, [h.officialPath]);
+
+  h.sourceState.version = '2.38.0';
+  h.sourceState.fp = '2.38.0|settled';
+  await waitFor(() => h.states.some(s => s.type === UpdateState.Ready));
+  assert.equal(h.buildCalls.length, 1);
+  assert.equal(h.buildCalls[0].builtWithVersion, '2.38.0');
+  assert.equal(h.states.at(-1).update.version, 'v0.10.0 / 2.38.0');
+});

@@ -374,6 +374,16 @@ function selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer = false, 
   return asset ?? null;
 }
 
+function highestVersion(versions) {
+  if (!Array.isArray(versions)) return null;
+  let best = null;
+  for (const candidate of versions) {
+    if (typeof candidate !== 'string' || !parseVersion(candidate)) continue;
+    if (!best || compareVersions(candidate, best) > 0) best = candidate;
+  }
+  return best;
+}
+
 function evaluateDesktopUpdate({
   buildInfo,
   release,
@@ -386,8 +396,40 @@ function evaluateDesktopUpdate({
   const labNewer = compareVersions(release.labVersion, currentLab) > 0;
   const sourceVersion = localSource?.version || null;
   const sourceNewer = Boolean(sourceVersion && currentAg && compareVersions(sourceVersion, currentAg) > 0);
+  const platformKey = `${buildInfo.platform}-${buildInfo.arch}`;
+  const supported = release.supportedAntigravity?.[platformKey];
+  const latestSupportedAg = highestVersion(supported);
+  const officialUpdateAvailable = Boolean(
+    sourceVersion && latestSupportedAg && compareVersions(latestSupportedAg, sourceVersion) > 0,
+  );
+  const latestAgZhIncompatible = Boolean(
+    officialUpdateAvailable && buildInfo.zh && Array.isArray(release.zhCompatible) &&
+    !release.zhCompatible.includes(latestSupportedAg),
+  );
+  const latestAgPowertoolsIncompatible = Boolean(
+    officialUpdateAvailable && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) &&
+    !release.powertoolsCompatible.includes(latestSupportedAg),
+  );
   if (!labNewer && !sourceNewer) {
-    return { status: 'up-to-date', currentLab, currentAg, release };
+    const minOk = !release.minUpdaterVersion || compareVersions(release.minUpdaterVersion, currentLab) <= 0;
+    const upgradeAsset = officialUpdateAvailable && localSource?.path && minOk
+      ? selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer: false, hasLocalGoogleOAuth })
+      : null;
+    return {
+      status: 'up-to-date',
+      currentLab,
+      currentAg,
+      targetLab: release.labVersion,
+      targetAg: latestSupportedAg || currentAg,
+      localAntigravityVersion: sourceVersion,
+      latestSupportedAg,
+      officialUpdateAvailable: Boolean(officialUpdateAvailable && upgradeAsset?.sha256),
+      sourceSupported: !Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion),
+      canUpdateLabOnly: false,
+      latestAgZhIncompatible,
+      latestAgPowertoolsIncompatible,
+      release,
+    };
   }
   if (release.minUpdaterVersion && compareVersions(release.minUpdaterVersion, currentLab) > 0) {
     return { status: 'manual-required', currentLab, currentAg, release };
@@ -395,44 +437,55 @@ function evaluateDesktopUpdate({
   if (!localSource || !localSource.path) {
     return { status: 'source-missing', currentLab, currentAg, release };
   }
-  const platformKey = `${buildInfo.platform}-${buildInfo.arch}`;
-  const supported = release.supportedAntigravity?.[platformKey];
-  if (Array.isArray(supported) && sourceVersion && !supported.includes(sourceVersion)) {
+  const sourceSupported = !Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion);
+  if (!sourceSupported && !officialUpdateAvailable) {
     return {
       status: 'source-unsupported',
       currentLab,
       currentAg,
       localAntigravityVersion: sourceVersion,
       supportedVersions: supported,
+      latestSupportedAg,
       release,
     };
   }
-  const asset = selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer, hasLocalGoogleOAuth });
+  const asset = selectDesktopAsset(buildInfo, release, {
+    hasCachedLinuxServer: sourceSupported ? hasCachedLinuxServer : false,
+    hasLocalGoogleOAuth,
+  });
   if (!asset || !asset.sha256) {
     return { status: 'asset-missing', currentLab, currentAg, release };
   }
   const zhIncompatible = Boolean(
-    buildInfo.zh && Array.isArray(release.zhCompatible) && sourceVersion &&
+    sourceSupported && buildInfo.zh && Array.isArray(release.zhCompatible) && sourceVersion &&
     !release.zhCompatible.includes(sourceVersion),
   );
   const powertoolsIncompatible = Boolean(
-    buildInfo.powertools && Array.isArray(release.powertoolsCompatible) && sourceVersion &&
+    sourceSupported && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) && sourceVersion &&
     !release.powertoolsCompatible.includes(sourceVersion),
   );
   const sshServerMismatch = Boolean(
-    buildInfo.ssh && buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
+    sourceSupported && buildInfo.ssh && buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
     release.sshServerVersion && sourceVersion && release.sshServerVersion !== sourceVersion,
   );
+  const canUpdateLabOnly = Boolean(sourceSupported && !sshServerMismatch);
   return {
     status: 'update-available',
     reason: labNewer ? (sourceNewer ? 'both' : 'lab') : 'antigravity',
     currentLab,
     currentAg,
     targetLab: release.labVersion,
-    targetAg: sourceVersion || currentAg,
+    targetAg: sourceSupported ? (sourceVersion || currentAg) : latestSupportedAg,
+    localAntigravityVersion: sourceVersion,
+    latestSupportedAg,
+    officialUpdateAvailable,
+    sourceSupported,
+    canUpdateLabOnly,
     asset,
     zhIncompatible,
     powertoolsIncompatible,
+    latestAgZhIncompatible,
+    latestAgPowertoolsIncompatible,
     sshServerMismatch,
     release,
   };
@@ -535,6 +588,7 @@ module.exports = {
   fetchLatestRelease,
   fetchWithAllowlist,
   formatBytes,
+  highestVersion,
   isAllowedReleasePage,
   normalizeGithubRelease,
   normalizeManifest,

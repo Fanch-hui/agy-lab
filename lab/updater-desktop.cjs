@@ -16,11 +16,19 @@ const {
   extractZipSafely,
   findCachedLinuxServer,
   findLocalSource,
+  fingerprintOfficialSource,
   inspectOfficialSource,
+  launchOfficialSource,
   readBuildInfo,
   readUpdaterPrefs,
   writeUpdaterPrefs,
 } = require('./updater-source.cjs');
+const {
+  OFFICIAL_WATCH_INTERVAL_MS,
+  OFFICIAL_WATCH_SETTLE_CHECKS,
+  OFFICIAL_WATCH_TIMEOUT_MS,
+  createOfficialSourceWatcher,
+} = require('./updater-watch.cjs');
 const {
   cleanupStaleStaging,
   consumeSwapResult,
@@ -69,6 +77,11 @@ function createDesktopUpdater(deps) {
     zipExtractor = extractZipSafely,
     sourceFinder = findLocalSource,
     sourceInspector = inspectOfficialSource,
+    sourceFingerprint = fingerprintOfficialSource,
+    officialLauncher = launchOfficialSource,
+    watchIntervalMs = OFFICIAL_WATCH_INTERVAL_MS,
+    watchTimeoutMs = OFFICIAL_WATCH_TIMEOUT_MS,
+    watchSettleChecks = OFFICIAL_WATCH_SETTLE_CHECKS,
     targetDetector = detectTargetPath,
     targetWriteCheck = canWriteTarget,
     swapLauncher = launchSwapHelper,
@@ -87,10 +100,114 @@ function createDesktopUpdater(deps) {
   let installingUpdate = false;
 
   const cacheDirectory = () => path.join(getUserData(), 'updater-cache');
+  const officialWatcher = createOfficialSourceWatcher({
+    platform,
+    sourceInspector,
+    sourceFinder,
+    sourceFingerprint,
+    getSavedSourcePath: () => readUpdaterPrefs(getUserData()).sourcePath,
+    intervalMs: watchIntervalMs,
+    timeoutMs: watchTimeoutMs,
+    settleChecks: watchSettleChecks,
+  });
+  const syncMenuState = (state = hostGetLastState()) => {
+    const watch = officialWatcher.getState();
+    syncMenu(menuLabelFor(state, { waitingTargetAg: watch?.targetAg || null }));
+  };
   const emitState = state => {
     hostBroadcast(state);
-    syncMenu(menuLabelFor(state));
+    syncMenuState(state);
   };
+
+  function evaluateWithSource(release, localSource) {
+    const buildInfo = readBuildInfo(labDir);
+    const hasCachedLinuxServer = Boolean(localSource && findCachedLinuxServer(cacheDirectory(), localSource.version));
+    const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
+    const evaluation = evaluateDesktopUpdate({
+      buildInfo, release, localSource, hasCachedLinuxServer, hasLocalGoogleOAuth,
+    });
+    return { ...evaluation, buildInfo, localSource };
+  }
+
+  async function launchOfficialWithFeedback(sourcePath) {
+    try {
+      await officialLauncher(sourcePath, platform);
+      return true;
+    } catch (error) {
+      console.error('[agy-lab:updater] 无法打开原版 Antigravity:', error.message);
+      if (!headlessMode) {
+        await dialogs.showWarning('无法打开原版 Antigravity', '请手动打开原版 Antigravity 完成更新。', error.message);
+      }
+      return false;
+    }
+  }
+
+  async function handleWaitingPrompt() {
+    const watch = officialWatcher.getState();
+    if (!watch || headlessMode) return;
+    const action = await dialogs.promptWaitingOfficialUpdate(watch);
+    if (action === 'relaunch') {
+      await launchOfficialWithFeedback(watch.sourcePath);
+    } else if (action === 'stop') {
+      officialWatcher.stop();
+      syncMenuState();
+    }
+  }
+
+  async function resolveValidTarget(release) {
+    const target = targetDetector({ platform, appPath: getAppPath(), execPath: getExecPath() });
+    if (!target) {
+      await dialogs.showManualRequired(release, '无法识别当前 Antigravity Lab 的安装位置，请从发布页手动更新。');
+      return null;
+    }
+    if (target.translocated) {
+      await dialogs.showWarning('无法在临时位置更新', '请先将 Antigravity Lab.app 移动到「应用程序」目录后再更新。');
+      return null;
+    }
+    return target;
+  }
+
+  async function reportUnavailableEvaluation(evaluation) {
+    emitState({ type: UpdateState.Idle });
+    if (evaluation.status === 'source-unsupported') {
+      await dialogs.showSourceUnsupported(evaluation);
+    } else if (evaluation.status === 'manual-required' || evaluation.status === 'asset-missing') {
+      await dialogs.showManualRequired(evaluation.release);
+    }
+  }
+
+  async function handleOfficialUpgraded(inspected, prevEvaluation) {
+    if (headlessMode || busyPromise || readyBuild) {
+      syncMenuState();
+      return;
+    }
+    const refreshed = evaluateWithSource(prevEvaluation.release, inspected);
+    latestEvaluation = refreshed;
+    if (refreshed.status === 'update-available') {
+      emitState({
+        type: UpdateState.Downloaded,
+        update: { version: displayTargetVersion(refreshed, { includeOfficialUpgrade: true }) },
+      });
+      await applyUpdate({ skipConfirm: true });
+      return;
+    }
+    await reportUnavailableEvaluation(refreshed);
+  }
+
+  async function startOfficialUpgradeFlow(evaluation) {
+    if (!await resolveValidTarget(evaluation.release)) return false;
+    if (!await launchOfficialWithFeedback(evaluation.localSource.path)) return false;
+    officialWatcher.start({
+      sourcePath: evaluation.localSource.path,
+      initialVersion: evaluation.localSource.version,
+      targetAg: evaluation.latestSupportedAg,
+      evaluation,
+      onDetected: handleOfficialUpgraded,
+      onTimeout: () => syncMenuState(),
+    });
+    syncMenuState();
+    return true;
+  }
 
   async function performCheck({ isManual = false } = {}) {
     if (readyBuild) {
@@ -103,6 +220,12 @@ function createDesktopUpdater(deps) {
       if (isManual && !headlessMode && await dialogs.promptCancelInProgress(hostGetLastState())) {
         activeController?.abort();
       }
+      return latestEvaluation;
+    }
+    if (officialWatcher.isActive()) {
+      if (!isManual) return latestEvaluation;
+      const { detected } = await officialWatcher.checkNow();
+      if (!detected && officialWatcher.isActive()) await handleWaitingPrompt();
       return latestEvaluation;
     }
     if (checkPromise) {
@@ -121,7 +244,6 @@ function createDesktopUpdater(deps) {
 
   async function runCheck({ isManual }) {
     const userData = getUserData();
-    const buildInfo = readBuildInfo(labDir);
     const prefs = readUpdaterPrefs(userData);
     const prev = hostGetLastState();
     emitState({ type: UpdateState.CheckingForUpdates });
@@ -131,15 +253,14 @@ function createDesktopUpdater(deps) {
         fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
       });
       const localSource = await sourceFinder({ savedSourcePath: prefs.sourcePath, platform });
-      const hasCachedLinuxServer = Boolean(localSource && findCachedLinuxServer(cacheDirectory(), localSource.version));
-      const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
-      const evaluation = evaluateDesktopUpdate({
-        buildInfo, release, localSource, hasCachedLinuxServer, hasLocalGoogleOAuth,
-      });
-      latestEvaluation = { ...evaluation, buildInfo, localSource };
+      const evaluation = evaluateWithSource(release, localSource);
+      latestEvaluation = evaluation;
 
       if (evaluation.status === 'update-available') {
-        emitState({ type: UpdateState.Downloaded, update: { version: displayTargetVersion(evaluation) } });
+        emitState({
+          type: UpdateState.Downloaded,
+          update: { version: displayTargetVersion(evaluation, { includeOfficialUpgrade: true }) },
+        });
         if (isManual) await applyUpdate();
         return latestEvaluation;
       }
@@ -147,7 +268,12 @@ function createDesktopUpdater(deps) {
       emitState({ type: UpdateState.Idle });
       if (!isManual || headlessMode) return latestEvaluation;
       if (evaluation.status === 'up-to-date') {
-        await dialogs.showUpToDate(buildInfo);
+        if (evaluation.officialUpdateAvailable && localSource?.path) {
+          const choice = await dialogs.promptOfficialUpgrade(evaluation);
+          if (choice === 'launch-official') await startOfficialUpgradeFlow(evaluation);
+        } else {
+          await dialogs.showUpToDate(evaluation.buildInfo);
+        }
       } else if (evaluation.status === 'source-missing') {
         if (await dialogs.promptSourceMissing(release)) {
           const picked = await dialogs.pickOfficialSource(platform);
@@ -174,7 +300,7 @@ function createDesktopUpdater(deps) {
     }
   }
 
-  async function applyUpdate({ forceEnglish = false } = {}) {
+  async function applyUpdate({ forceEnglish = false, skipConfirm = false } = {}) {
     if (headlessMode) return;
     if (readyBuild) {
       if (await dialogs.promptReadyRestart(readyBuild.displayVersion)) await quitAndInstall();
@@ -184,20 +310,50 @@ function createDesktopUpdater(deps) {
       if (await dialogs.promptCancelInProgress(hostGetLastState())) activeController?.abort();
       return;
     }
+    if (officialWatcher.isActive()) {
+      await performCheck({ isManual: true });
+      return;
+    }
     if (!latestEvaluation || latestEvaluation.status !== 'update-available') {
       await performCheck({ isManual: true });
       return;
     }
 
+    if (!forceEnglish && !skipConfirm && latestEvaluation.officialUpdateAvailable) {
+      const prefs = readUpdaterPrefs(getUserData());
+      const freshSource = await sourceFinder({ savedSourcePath: prefs.sourcePath, platform });
+      if (freshSource && freshSource.version !== latestEvaluation.localSource?.version) {
+        latestEvaluation = evaluateWithSource(latestEvaluation.release, freshSource);
+        if (latestEvaluation.status !== 'update-available') {
+          await reportUnavailableEvaluation(latestEvaluation);
+          return;
+        }
+        emitState({
+          type: UpdateState.Downloaded,
+          update: { version: displayTargetVersion(latestEvaluation, { includeOfficialUpgrade: true }) },
+        });
+      }
+    }
+
     const evaluation = latestEvaluation;
     const { buildInfo, localSource, release } = evaluation;
-    const target = targetDetector({ platform, appPath: getAppPath(), execPath: getExecPath() });
-    if (!target) {
-      await dialogs.showManualRequired(release, '无法识别当前 Antigravity Lab 的安装位置，请从发布页手动更新。');
-      return;
+    const target = await resolveValidTarget(release);
+    if (!target) return;
+
+    let confirmed = Boolean(forceEnglish || skipConfirm);
+    if (!forceEnglish && evaluation.officialUpdateAvailable) {
+      if (!skipConfirm || !evaluation.canUpdateLabOnly) {
+        const choice = await dialogs.promptOfficialUpgrade(evaluation);
+        if (choice === 'launch-official') {
+          await startOfficialUpgradeFlow(evaluation);
+          return;
+        }
+        if (choice !== 'lab-only' || !evaluation.canUpdateLabOnly) return;
+        confirmed = true;
+      }
     }
-    if (target.translocated) {
-      await dialogs.showWarning('无法在临时位置更新', '请先将 Antigravity Lab.app 移动到「应用程序」目录后再更新。');
+
+    if (evaluation.sourceSupported === false) {
       return;
     }
     if (evaluation.sshServerMismatch) {
@@ -217,7 +373,7 @@ function createDesktopUpdater(deps) {
       } else if (evaluation.powertoolsIncompatible) {
         if (!await dialogs.promptPowertoolsIncompatible(evaluation)) return;
         usePowertools = false;
-      } else if (!await dialogs.promptConfirmUpdate(evaluation)) {
+      } else if (!confirmed && !await dialogs.promptConfirmUpdate(evaluation)) {
         return;
       }
     }
@@ -309,7 +465,10 @@ function createDesktopUpdater(deps) {
       emitState({ type: UpdateState.Ready, update: { version: versionLabel } });
     } catch (error) {
       fs.rmSync(stagingRoot, { recursive: true, force: true });
-      emitState({ type: UpdateState.Downloaded, update: { version: versionLabel } });
+      emitState({
+        type: UpdateState.Downloaded,
+        update: { version: displayTargetVersion(evaluation, { includeOfficialUpgrade: true }) },
+      });
       if (controller.signal.aborted) return;
       if (useZh && /not compatible with the Chinese UI/i.test(error.message)) {
         retryEnglish = await dialogs.promptZhIncompatible(evaluation);
@@ -373,6 +532,16 @@ function createDesktopUpdater(deps) {
     periodicTimer = null;
   }
 
+  function stopOfficialWatch() {
+    officialWatcher.stop();
+    syncMenuState();
+  }
+
+  function dispose() {
+    stopPeriodicChecks();
+    officialWatcher.stop();
+  }
+
   function reportPreviousSwapResult() {
     const userData = getUserData();
     const target = targetDetector({ platform, appPath: getAppPath(), execPath: getExecPath() });
@@ -422,6 +591,7 @@ function createDesktopUpdater(deps) {
         if (cancel) activeController?.abort();
       });
     }
+    if (officialWatcher.isActive()) return void performCheck({ isManual: true });
     if (latestEvaluation?.status === 'update-available') return void applyUpdate();
     return void performCheck({ isManual: true });
   }
@@ -443,6 +613,10 @@ function createDesktopUpdater(deps) {
   }
 
   function applyHostUpdate() {
+    if (officialWatcher.isActive()) {
+      void performCheck({ isManual: true });
+      return true;
+    }
     const state = hostGetLastState();
     if (state?.type === UpdateState.Ready) {
       void quitAndInstall();
@@ -464,10 +638,12 @@ function createDesktopUpdater(deps) {
     applyHostUpdate,
     applyUpdate,
     checkForUpdates,
+    dispose,
     getHostUpdateStatus,
     handleMenuClick,
     initAutoUpdater,
     quitAndInstall,
+    stopOfficialWatch,
     stopPeriodicChecks,
   };
 }
@@ -507,7 +683,7 @@ function getDesktopSingleton() {
     },
     dialogs: createNativeDialogs({ dialog, shell, getParentWindow }),
   });
-  app.once('will-quit', () => desktopSingleton.stopPeriodicChecks());
+  app.once('will-quit', () => desktopSingleton.dispose());
   return desktopSingleton;
 }
 
