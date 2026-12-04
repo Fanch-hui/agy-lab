@@ -60,7 +60,12 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   contextLimit: 0,
   autoAllow: false,
   overviewCodexQuota: false,
+  syncEnabled: false,
+  syncDir: '',
+  syncDeviceName: '',
   syncSshHosts: '',
+  syncPrivacyMode: false,
+  syncSharedQuotaPool: false,
   betaSidebarTitleTranslate: false,
   betaComposerPredict: false,
   betaThinkingEngine: 'free',
@@ -206,7 +211,7 @@ async function adaptBackendModules(libDir) {
       '  function pollCodexWorkerCompletion() {\n    if (labMode || !codexQuotaEnabled() || isRemoteSshEnvironment({ platform, env, wsl })) {',
       'native-host.mjs pollCodexWorkerCompletion',
     );
-    const labRpcGuard = `        if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow)\\./.test(request.method)) {
+    const labRpcGuard = `        if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow|sync)\\./.test(request.method)) {
           if (request.method === 'update.check' || request.method === 'update.autoCheck') reply = { status: 'current', version: pluginVersion, labManaged: true };
           else if (request.method === 'update.status') reply = { status: 'idle', labManaged: true };
           else if (request.method === 'update.dismiss' || request.method === 'update.localizeNotes') reply = { ok: true, notes: '', labManaged: true };
@@ -218,6 +223,7 @@ async function adaptBackendModules(libDir) {
           else if (request.method === 'accounts.autoSwitchCandidate') reply = { candidate: null, candidates: [], cooldownRemainingMs: 0, labManaged: true };
           else if (request.method.startsWith('accounts.')) throw new Error('请在 AGY Lab「账号与模型连接」中管理 Google 账号');
           else if (request.method.startsWith('autoAllow.')) reply = { ok: false, items: [], labManaged: true };
+          else if (request.method.startsWith('sync.')) reply = { ok: false, enabled: false, peers: [], labManaged: true };
           else if (request.method === 'external.workers.list' || request.method === 'external.workers.status') reply = { ok: true, enabled: false, active: [], recent: [], workers: [], labManaged: true };
           else reply = { ok: false, enabled: false, labManaged: true, error: '请直接使用 AGY Lab 原生第三方模型与编排功能' };
         }
@@ -231,12 +237,6 @@ async function adaptBackendModules(libDir) {
         }
         else if (request.method === 'state') {`;
     src = replaceOnce(src, "        if (request.method === 'state') {", labRpcGuard, 'native-host.mjs labMode RPC guard');
-    src = replaceOnce(
-      src,
-      '            forceSsh: request.forceSsh !== false,',
-      '            forceSsh: !labMode && request.forceSsh !== false,',
-      'native-host.mjs sync.run disable SSH',
-    );
     src = replaceOnce(
       src,
       `      const port = Number(readFileSync(activePortFile, 'utf8').split('\\n')[0]);
@@ -326,30 +326,6 @@ async function adaptFrontendModules(libDir) {
     );
     src = replaceOnce(
       src,
-      "        h(UP,{label:text('启用多设备用量同步','Enable multi-device usage sync'),description:text('默认关闭。通过共享目录或 SSH 汇总多台设备的用量统计，不同步聊天内容。','Disabled by default. Merge usage stats across devices via a shared folder or SSH without syncing chat text.'),",
-      "        h(UP,{label:text('启用多设备用量同步','Enable multi-device usage sync'),description:globalThis.__agyLabManaged?text('默认关闭。通过本地共享目录汇总多台设备的用量统计，不同步聊天内容。','Disabled by default. Merge usage stats across devices via a shared folder without syncing chat text.'):text('默认关闭。通过共享目录或 SSH 汇总多台设备的用量统计，不同步聊天内容。','Disabled by default. Merge usage stats across devices via a shared folder or SSH without syncing chat text.'),",
-      'native-panels.js sync description',
-    );
-    src = replaceOnce(
-      src,
-      "          h('label',{className:'pt-proxy-field'},\n            h('div',{className:'pt-proxy-field-head'},\n              h('span',{className:'pt-proxy-field-label'},text('远端 SSH 主机（可选）','Remote SSH hosts (optional)')),",
-      "          !globalThis.__agyLabManaged&&h('label',{className:'pt-proxy-field'},\n            h('div',{className:'pt-proxy-field-head'},\n              h('span',{className:'pt-proxy-field-label'},text('远端 SSH 主机（可选）','Remote SSH hosts (optional)')),",
-      'native-panels.js hide syncSshHosts input',
-    );
-    src = replaceOnce(
-      src,
-      "          discoveredSshHosts.length>0&&h('div',{className:'pt-proxy-field','data-testid':'agy-sync-ssh-suggestions'},",
-      "          !globalThis.__agyLabManaged&&discoveredSshHosts.length>0&&h('div',{className:'pt-proxy-field','data-testid':'agy-sync-ssh-suggestions'},",
-      'native-panels.js hide discoveredSshHosts',
-    );
-    src = replaceOnce(
-      src,
-      "              h(Uy,{variant:'ghost',size:'sm',type:'button','data-testid':'agy-sync-copy-prompt-btn','data-pt-tip':buildPromptText(),onClick:()=>{void copyAgentPrompt();}},copiedPrompt?text('已复制提示词','Prompt copied'):text('复制 Agent 配置提示词','Copy Agent setup prompt'))),",
-      "              !globalThis.__agyLabManaged&&h(Uy,{variant:'ghost',size:'sm',type:'button','data-testid':'agy-sync-copy-prompt-btn','data-pt-tip':buildPromptText(),onClick:()=>{void copyAgentPrompt();}},copiedPrompt?text('已复制提示词','Prompt copied'):text('复制 Agent 配置提示词','Copy Agent setup prompt'))),",
-      'native-panels.js hide sync copy prompt',
-    );
-    src = replaceOnce(
-      src,
       "                  options.betaThinkingTranslate&&h('div',{key:'betaThinkingOptions',className:'pt-bubble-panel','data-testid':'agy-setting-row-betaThinkingOptions'},\n                    h('div',{className:'pt-bubble-head pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('翻译引擎','Translation engine'))),",
       "                  options.betaThinkingTranslate&&h('div',{key:'betaThinkingOptions',className:'pt-bubble-panel','data-testid':'agy-setting-row-betaThinkingOptions'},\n                    !globalThis.__agyLabManaged&&h('div',{className:'pt-bubble-head pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('翻译引擎','Translation engine'))),",
       'native-panels.js hide betaThinkingEngine selector',
@@ -357,7 +333,7 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       '      for(const sec of sections){\n        if(!trimmedQuery&&sec.category!==activeCat)continue;',
-      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','beta-assist','beta-ai-model']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','betaSidebarTitleTranslate']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&labHiddenSections.has(sec.id))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
+      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync','beta-assist','beta-ai-model']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','betaSidebarTitleTranslate']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&labHiddenSections.has(sec.id))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
       'native-panels.js hide conflicting sections',
     );
     src = replaceOnce(
