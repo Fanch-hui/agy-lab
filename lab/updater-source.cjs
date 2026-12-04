@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+let rawFs = fs;
+try { rawFs = require('original-fs'); } catch { /* plain Node runtime */ }
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -82,28 +84,28 @@ function detectTargetPath({ platform = process.platform, appPath, execPath = pro
 function readAsarPackageVersion(asarFile) {
   let fd;
   try {
-    fd = fs.openSync(asarFile, 'r');
+    fd = rawFs.openSync(asarFile, 'r');
     const prefix = Buffer.alloc(16);
-    if (fs.readSync(fd, prefix, 0, 16, 0) !== 16) return null;
+    if (rawFs.readSync(fd, prefix, 0, 16, 0) !== 16) return null;
     const dataOffset = 8 + prefix.readUInt32LE(4);
     const headerLength = prefix.readUInt32LE(12);
     if (headerLength <= 2 || headerLength > 64 * 1024 * 1024) return null;
     const headerBuf = Buffer.alloc(headerLength);
-    if (fs.readSync(fd, headerBuf, 0, headerLength, 16) !== headerLength) return null;
+    if (rawFs.readSync(fd, headerBuf, 0, headerLength, 16) !== headerLength) return null;
     const header = JSON.parse(headerBuf.toString('utf8'));
     const entry = header?.files?.['package.json'];
     if (!entry || !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > 1024 * 1024) return null;
     const offset = Number(entry.offset);
     if (!Number.isSafeInteger(offset) || offset < 0) return null;
     const pkgBuf = Buffer.alloc(entry.size);
-    if (fs.readSync(fd, pkgBuf, 0, entry.size, dataOffset + offset) !== entry.size) return null;
+    if (rawFs.readSync(fd, pkgBuf, 0, entry.size, dataOffset + offset) !== entry.size) return null;
     const version = JSON.parse(pkgBuf.toString('utf8'))?.version;
     return typeof version === 'string' && version.trim() ? version.trim() : null;
   } catch {
     return null;
   } finally {
     if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
+      try { rawFs.closeSync(fd); } catch { /* ignore */ }
     }
   }
 }
@@ -141,7 +143,7 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
   if (platform === 'darwin') {
     const asar = path.join(resolved, 'Contents', 'Resources', 'app.asar');
     const plist = path.join(resolved, 'Contents', 'Info.plist');
-    if (!fs.existsSync(asar) || !fs.existsSync(plist)) return null;
+    if (!rawFs.existsSync(asar) || !fs.existsSync(plist)) return null;
     const info = await readMacPlistInfo(plist);
     if (!info || info.bundleId !== 'com.google.antigravity' || !info.version) return null;
     return { path: resolved, version: info.version };
@@ -149,7 +151,7 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
   const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
   const asar = path.join(resolved, 'resources', 'app.asar');
   const server = path.join(resolved, 'resources', 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
-  if (!fs.existsSync(exe) || !fs.existsSync(asar) || !fs.existsSync(server)) return null;
+  if (!fs.existsSync(exe) || !rawFs.existsSync(asar) || !fs.existsSync(server)) return null;
   const version = readAsarPackageVersion(asar);
   if (!version) return null;
   return { path: resolved, version };

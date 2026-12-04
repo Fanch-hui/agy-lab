@@ -2,7 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
+const { PassThrough } = require('node:stream');
 
 const RESULT_FILE = 'last-result.json';
 const PLAN_FILE = 'swap-plan.json';
@@ -17,14 +18,25 @@ function stageSwapHelper(userData, helperSource = path.join(__dirname, 'updater-
   const dir = updaterDir(userData);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const dest = path.join(dir, HELPER_FILE);
-  fs.copyFileSync(helperSource, dest);
-  try { fs.chmodSync(dest, 0o700); } catch { /* Windows */ }
+  fs.writeFileSync(dest, fs.readFileSync(helperSource), { mode: 0o700 });
   return dest;
+}
+
+function isMacLauncherPid(pid) {
+  try {
+    const comm = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
+      encoding: 'utf8',
+      timeout: 2000,
+    }).trim();
+    return path.basename(comm) === 'AGYLabLauncher';
+  } catch {
+    return false;
+  }
 }
 
 function collectWatchPids(platform = process.platform) {
   const pids = [process.pid];
-  if (platform === 'darwin' && Number.isInteger(process.ppid) && process.ppid > 1) {
+  if (platform === 'darwin' && Number.isInteger(process.ppid) && process.ppid > 1 && isMacLauncherPid(process.ppid)) {
     pids.push(process.ppid);
   }
   return pids;
@@ -205,6 +217,86 @@ async function resolveProxyEnv(resolveProxy, urls) {
   return {};
 }
 
+function createElectronFetch(net) {
+  return (url, { method = 'GET', headers = {}, redirect = 'manual', signal } = {}) => new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason || new Error('请求已取消。'));
+      return;
+    }
+    const request = net.request({ method, url, redirect });
+    for (const [key, value] of Object.entries(headers)) {
+      if (value !== undefined) request.setHeader(key, String(value));
+    }
+    let settled = false;
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    const finish = fn => value => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn(value);
+    };
+    const onAbort = () => {
+      try { request.abort(); } catch { /* ignore */ }
+      finish(reject)(signal.reason || new Error('请求已取消。'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const makeHeaders = raw => ({
+      get(name) {
+        const value = raw?.[name.toLowerCase()];
+        return Array.isArray(value) ? value[0] : (value ?? null);
+      },
+    });
+    request.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
+      if (redirect === 'manual') {
+        try { request.abort(); } catch { /* ignore */ }
+        finish(resolve)({
+          ok: false,
+          status: statusCode,
+          headers: makeHeaders({ ...responseHeaders, location: redirectUrl }),
+          body: null,
+          json: async () => null,
+        });
+        return;
+      }
+      request.followRedirect();
+    });
+    request.on('response', response => {
+      const status = response.statusCode;
+      const wrappedHeaders = makeHeaders(response.headers);
+      // Buffer synchronously so data/end emitted before the caller awaits body/json is never lost.
+      const body = new PassThrough();
+      const onStreamAbort = () => {
+        try { request.abort(); } catch { /* ignore */ }
+        body.destroy(signal?.reason || new Error('请求已取消。'));
+      };
+      const detachAbort = () => signal?.removeEventListener('abort', onStreamAbort);
+      signal?.addEventListener('abort', onStreamAbort, { once: true });
+      body.once('close', detachAbort);
+      body.once('end', detachAbort);
+      response.on('error', err => body.destroy(err));
+      response.pipe(body);
+      finish(resolve)({
+        ok: status >= 200 && status < 300,
+        status,
+        headers: wrappedHeaders,
+        body,
+        json: () => new Promise((resJson, rejJson) => {
+          const chunks = [];
+          body.on('data', chunk => chunks.push(chunk));
+          body.on('end', () => {
+            try { resJson(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+            catch (err) { rejJson(err); }
+          });
+          body.on('error', rejJson);
+        }),
+      });
+    });
+    request.on('error', finish(reject));
+    request.end();
+  });
+}
+
 module.exports = {
   HELPER_FILE,
   LOG_FILE,
@@ -213,6 +305,7 @@ module.exports = {
   cleanupStaleStaging,
   collectWatchPids,
   consumeSwapResult,
+  createElectronFetch,
   launchSwapHelper,
   prepareSwapPlan,
   resolveProxyEnv,

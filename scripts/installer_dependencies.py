@@ -56,8 +56,14 @@ def cached_linux_server(version, cache_dir):
     if not expected:
         return None
     candidate = Path(cache_dir) / "linux-server" / version / BUNDLED_SERVER_NAME
-    if candidate.is_file() and sha256_file(candidate) == expected:
+    if not candidate.is_file():
+        return None
+    if sha256_file(candidate) == expected:
         return candidate
+    try:
+        candidate.unlink()
+    except OSError:
+        pass
     return None
 
 

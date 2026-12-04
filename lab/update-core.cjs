@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { Readable } = require('node:stream');
+const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { promisify } = require('node:util');
 
@@ -249,8 +249,9 @@ async function downloadVerifiedFile(url, destination, {
 } = {}) {
   const expected = normalizeSha256(expectedSha256);
   if (!expected) throw new Error('更新包缺少有效的 SHA-256 校验值，已拒绝下载。');
+  const transferSignal = combineSignal(signal, timeoutMs);
   const { response } = await fetchWithAllowlist(url, {
-    fetchImpl, signal, timeoutMs, allowedHosts, allowLoopback,
+    fetchImpl, signal: transferSignal, timeoutMs, allowedHosts, allowLoopback,
   });
   if (!response.ok || !response.body) {
     throw new Error(`下载更新包失败（HTTP ${response.status}）。`);
@@ -262,13 +263,16 @@ async function downloadVerifiedFile(url, destination, {
   const hash = crypto.createHash('sha256');
   let received = 0;
   try {
-    const source = Readable.fromWeb(response.body);
-    source.on('data', chunk => {
-      hash.update(chunk);
-      received += chunk.length;
-      onProgress?.({ received, total });
+    const source = typeof response.body.getReader === 'function' ? Readable.fromWeb(response.body) : response.body;
+    const meter = new Transform({
+      transform(chunk, _encoding, callback) {
+        hash.update(chunk);
+        received += chunk.length;
+        onProgress?.({ received, total });
+        callback(null, chunk);
+      },
     });
-    await pipeline(source, fs.createWriteStream(temporary, { mode: 0o600 }));
+    await pipeline(source, meter, fs.createWriteStream(temporary, { mode: 0o600 }), { signal: transferSignal });
     const actual = hash.digest('hex');
     if (actual !== expected) {
       throw new Error(`更新包 SHA-256 校验不匹配（预期 ${expected.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…）。`);

@@ -24,6 +24,7 @@ const {
 const {
   cleanupStaleStaging,
   consumeSwapResult,
+  createElectronFetch,
   launchSwapHelper,
   prepareSwapPlan,
   resolveProxyEnv,
@@ -77,6 +78,7 @@ function createDesktopUpdater(deps) {
   let initialized = false;
   let headlessMode = false;
   let periodicTimer = null;
+  let checkPromise = null;
   let busyPromise = null;
   let activeController = null;
   let latestEvaluation = null;
@@ -102,6 +104,21 @@ function createDesktopUpdater(deps) {
       }
       return latestEvaluation;
     }
+    if (checkPromise) {
+      await checkPromise;
+      if (isManual) return performCheck({ isManual: true });
+      return latestEvaluation;
+    }
+    const run = runCheck({ isManual });
+    checkPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (checkPromise === run) checkPromise = null;
+    }
+  }
+
+  async function runCheck({ isManual }) {
     const userData = getUserData();
     const buildInfo = readBuildInfo(labDir);
     const prefs = readUpdaterPrefs(userData);
@@ -466,7 +483,7 @@ function getDesktopSingleton() {
         require('../utils').setShowQuitConfirmation?.(false);
       } catch { /* ignore */ }
     },
-    fetchImpl: (...args) => net.fetch(...args),
+    fetchImpl: createElectronFetch(net),
     resolveProxy: url => session.defaultSession.resolveProxy(url),
     syncMenu: ({ label, enabled }) => {
       try {

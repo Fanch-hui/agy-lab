@@ -86,7 +86,16 @@ def update_build(source, cache_dir, output_staged, *, zh=False, ssh=True, linux_
             command.extend(["--linux-server", str(resolved_server)])
         if not ssh:
             command.append("--no-ssh")
-        subprocess.run(command, check=True, env=build_env)
+        completed = subprocess.run(command, env=build_env, capture_output=True, text=True)
+        if completed.stdout:
+            sys.stderr.write(completed.stdout)
+        if completed.stderr:
+            sys.stderr.write(completed.stderr)
+        if completed.returncode != 0:
+            detail = (completed.stderr or completed.stdout or "").strip()
+            lines = [line.strip() for line in detail.splitlines() if line.strip()]
+            message = lines[-1] if lines else f"构建脚本退出（退出码 {completed.returncode}）。"
+            raise RuntimeError(message)
 
         emit(json_progress, "stage", "正在校验并暂存新版本…")
         publish(built, output_staged)

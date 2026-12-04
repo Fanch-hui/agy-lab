@@ -269,11 +269,12 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             staged = root / "staging" / "Antigravity Lab"
             commands = []
 
-            def fake_run(cmd, *, check, env=None):
+            def fake_run(cmd, *, env=None, capture_output=False, text=False, check=False):
                 commands.append(cmd)
                 built = Path(cmd[cmd.index("--output") + 1])
                 built.mkdir(parents=True)
                 (built / "rebuilt").write_text("ok", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
 
             def fake_publish(built, target):
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -287,6 +288,23 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual(result["antigravityVersion"], "2.38.0")
             self.assertTrue((staged / "rebuilt").is_file())
             self.assertIn("--no-ssh", commands[0])
+
+    def test_update_build_surfaces_real_stderr_from_failed_build_app(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            source.mkdir()
+
+            def failing_run(cmd, *, env=None, capture_output=False, text=False, check=False):
+                return subprocess.CompletedProcess(
+                    cmd, 1, "", "Error: Renderer is not compatible with the Chinese UI: missing_key\n",
+                )
+
+            with patch.object(update_build, "source_version", return_value="2.38.0"), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build.subprocess, "run", side_effect=failing_run):
+                with self.assertRaisesRegex(RuntimeError, "Renderer is not compatible with the Chinese UI"):
+                    update_build.update_build(source, root / "cache", root / "staged", zh=False, ssh=False)
 
 
 class CliInPlaceUpdateTest(unittest.TestCase):
