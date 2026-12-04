@@ -77,7 +77,9 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.ok(gptIcon && /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.uri));
   assert.ok(/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.darkUri));
   assert.notEqual(gptIcon.uri, gptIcon.darkUri);
-  assert.match(Buffer.from(gptIcon.uri.split(',')[1], 'base64').toString('utf8'), /<svg /);
+  const gptSvg = Buffer.from(gptIcon.uri.split(',')[1], 'base64').toString('utf8');
+  assert.match(gptSvg, /<svg[^>]+viewBox="0 0 24 24"/);
+  assert.match(gptSvg, /M22\.2819 9\.8211/);
   // o3 also matches OpenAI reasoning models; non-GPT custom models do not receive the OpenAI icon.
   assert.deepEqual(catalogue.models[ids[0]].iconDetails, gptIcon);
   const nonGpt = { ...connection, id: 'c'.repeat(36), model: 'deepseek-r1', baseUrl: 'https://api.deepseek.com/v1' };

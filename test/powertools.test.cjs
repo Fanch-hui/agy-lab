@@ -419,6 +419,137 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(cssRes.ok, true);
   assert.ok(cssRes.path.startsWith(path.join(userData, 'powertools')));
 
+  // Injected nativeSource bundle must parse cleanly as a single browser script (no colliding globals across IIFE modules).
+  assert.doesNotThrow(() => new vm.Script(injectedSource, { filename: 'nativeSource.js' }));
+
   // Clean shutdown on will-quit.
   app.emit('will-quit');
+});
+
+test('bundled Powertools recognizes AGY Lab external models across overview, quota, pricing, context, and cache', async t => {
+  if (!fs.existsSync(STAGED_POWERTOOLS)) {
+    t.skip('build/source/agy-powertools is not staged locally');
+    return;
+  }
+  const dir = makeTempDir(t);
+  const fakeRenderer = path.join(dir, 'renderer.js');
+  fs.writeFileSync(fakeRenderer, `
+    var a1 = { defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1, startDragTracking: 1,
+      "popover-trigger-element": 1, arrowNavigable: 1, tooltipPlace: 1, secondaryAction: 1,
+      "main-row-trigger": 1, CompactTooltipBaseUi: 1, lookupCustomModelInfo: 1,
+      getStepRendererConfig: 1, onRenameClick: 1, CascadeConfigSchema: 1, createFileRoute: 1, _dirtyElements: 1 };
+    var a2 = x => x.sourceTrajectoryStepInfo?.stepIndex;
+  `);
+  const bundledDir = path.join(dir, 'powertools');
+  const { bundlePowertools } = await import(pathToFileURL(path.join(PROJECT_ROOT, 'scripts', 'powertools_bundle.mjs')).href);
+  await bundlePowertools(STAGED_POWERTOOLS, fakeRenderer, bundledDir);
+
+  const importLib = name => import(pathToFileURL(path.join(bundledDir, 'lib', name)).href);
+  const { modelIdentity, resolveWeeklyQuotaWindow, summarizeRequests } = await importLib('dashboard.mjs');
+  const { createQuotaTracker } = await importLib('quota.mjs');
+  const { resolveModelQuotaGroup } = await importLib('account-helpers.mjs');
+  const { shortModelName, modelContexts } = await importLib('context.mjs');
+  const { shortSubagentModel } = await importLib('subagents.mjs');
+  const { createPricingStore, estimateCost } = await importLib('pricing.mjs');
+  const { usageDashboard } = await importLib('analytics.mjs');
+
+  // 1. Clean external model identity (no ugly hyphen-glued middot, preserves provider & Fast tier, strips effort including None).
+  assert.deepEqual(modelIdentity('gpt-6.2-sol · ChatGPT 订阅 (High)'), { id: 'gpt-6.2-sol · ChatGPT 订阅', effort: 'high' });
+  assert.deepEqual(modelIdentity('gpt-6.2-sol · ChatGPT 订阅 Fast (None)'), { id: 'gpt-6.2-sol · ChatGPT 订阅 Fast', effort: 'none' });
+  assert.deepEqual(modelIdentity('gpt-6.2-sol · api.openai.com (Low)'), { id: 'gpt-6.2-sol · api.openai.com', effort: 'low' });
+
+  // 2. External models must NOT bind to Google's Claude/GPT quota pool or vanish from default weeklyQuota Overview.
+  assert.equal(resolveModelQuotaGroup('gpt-6.2-sol · ChatGPT 订阅 (High)'), '');
+  assert.equal(resolveModelQuotaGroup('claude-opus-5-5 · openrouter.ai (High)'), '');
+  assert.equal(resolveModelQuotaGroup('Claude Opus 5.5 (High)'), 'claude');
+
+  const now = Date.now();
+  const mockAccount = {
+    groups: [
+      { displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.63, resetTimeMs: now + 3 * 86400000 }] },
+      { displayName: 'Claude and GPT', buckets: [{ bucketId: 'claude-gpt-weekly', window: 'weekly', remainingFraction: 1, description: '', resetTimeMs: null }] },
+    ],
+  };
+  const rates = createPricingStore(path.join(dir, 'pricing-store')).get().rates;
+  const reqs = [
+    { id: 'r1', model: 'Gemini 4 Neon (High)', timestampMs: now - 3600000, status: 'success', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 1000, retryErrors: [] },
+    { id: 'r2', model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', timestampMs: now - 1800000, status: 'success', inputTokens: 500000, cacheReadTokens: 1000000, outputTokens: 100000, retryErrors: [] },
+    { id: 'r3', model: 'gpt-6.2-sol · ChatGPT 订阅 Fast (High)', timestampMs: now - 900000, status: 'success', inputTokens: 250000, cacheReadTokens: 0, outputTokens: 50000, retryErrors: [] },
+  ].map(r => ({ ...r, costUsd: estimateCost(r, rates, { pricingMode: 'standard' }) }));
+
+  // Pricing resolves verified OpenAI standard rates for external models (and returns null for unpriced custom models).
+  assert.equal(reqs[1].costUsd, (500000 * 2 + 1000000 * 0.1 + 100000 * 10) / 1e6);
+  assert.equal(reqs[2].costUsd, (250000 * 2 + 50000 * 10) / 1e6);
+  assert.equal(estimateCost({ model: 'anthropic/claude-opus-5-5 · openrouter.ai (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 4);
+  assert.equal(estimateCost({ model: 'my-local-model · 127.0.0.1:8000 (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 1e6 }, rates, { pricingMode: 'standard' }), null);
+  assert.equal(estimateCost({ model: 'gpt-5.4-pro · api.openai.com (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
+  assert.equal(estimateCost({ model: 'gpt-5.4-mini · api.openai.com (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
+
+  const weekly = resolveWeeklyQuotaWindow({ now, account: mockAccount, fetchedAtMs: now });
+  const catalog = [
+    { label: 'Gemini 4 Neon (High)', modelId: 'gemini-4-neon-high' },
+    { label: 'gpt-6.2-sol · ChatGPT 订阅 (High)', modelId: 'agy-ext-593d3f904c2b-high' },
+  ];
+  const summary = summarizeRequests(reqs, weekly, catalog);
+  assert.equal(summary.requests.length, 3, 'all external GPT requests must appear in weeklyQuota overview');
+  assert.equal(summary.models.some(m => m.id.startsWith('agy-ext-')), false, 'catalog must not emit phantom agy-ext-* ids');
+  const gptRow = summary.models.find(m => m.id === 'gpt-6.2-sol · ChatGPT 订阅');
+  assert.ok(gptRow && gptRow.requests === 1 && gptRow.cost > 0);
+
+  // Even if ALL Google quota pools are unstarted (100%), external requests within 7 days still appear.
+  const allUnstarted = resolveWeeklyQuotaWindow({
+    now,
+    fetchedAtMs: now,
+    account: {
+      groups: [
+        { displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 1, description: '', resetTimeMs: null }] },
+        { displayName: 'Claude and GPT', buckets: [{ bucketId: 'claude-gpt-weekly', window: 'weekly', remainingFraction: 1, description: '', resetTimeMs: null }] },
+      ],
+    },
+  });
+  assert.equal(allUnstarted.match(reqs[0]), false, 'untouched official Gemini stays excluded when unstarted');
+  assert.equal(allUnstarted.match(reqs[1]), true, 'external model still matches within rolling 7-day window');
+
+  // 3. Google quota tracker must not count external GPT tokens toward Google Claude/GPT bucket estimates.
+  const tracker = createQuotaTracker(path.join(dir, 'quota-dir'));
+  const observed = tracker.observe(
+    [{ displayName: 'Claude and GPT', buckets: [{ bucketId: 'claude-gpt-weekly', window: 'weekly', remainingFraction: 0.9, resetTimeMs: now + 5 * 86400000 }] }],
+    [reqs[1]],
+    rates,
+    now,
+    'user@example.com',
+  );
+  assert.equal(observed.estimates[0].observedRequests, 0, 'external GPT requests must not pollute Google Claude/GPT quota estimate');
+
+  // 4. Short names & multi-provider Orchestrator context disambiguation.
+  assert.equal(shortModelName('gpt-6.2-sol · ChatGPT 订阅 (High)'), 'gpt-6.2-sol');
+  assert.equal(shortModelName('gpt-6.2-sol · ChatGPT 订阅 Fast (High)'), 'gpt-6.2-sol Fast');
+  assert.equal(shortSubagentModel('gpt-6.2-sol · ChatGPT 订阅 (High)'), 'GPT-6.2-SOL');
+  const ctxSingle = modelContexts([
+    { modelName: 'Gemini 4 Neon (High)', role: 'planner', providerInputTokens: 100000, context: { maxTokens: 512000 }, stepIndices: [1] },
+    { modelName: 'gpt-6.2-sol · ChatGPT 订阅 (High)', role: 'execution', providerInputTokens: 80000, context: { maxTokens: 512000 }, stepIndices: [2] },
+  ]);
+  assert.equal(ctxSingle.models[1].shortName, 'gpt-6.2-sol');
+  const ctxMultiProvider = modelContexts([
+    { modelName: 'gpt-6.2-sol · ChatGPT 订阅 (High)', role: 'execution', providerInputTokens: 80000, context: { maxTokens: 512000 }, stepIndices: [1] },
+    { modelName: 'gpt-6.2-sol · api.openai.com (Low)', role: 'execution', providerInputTokens: 60000, context: { maxTokens: 512000 }, stepIndices: [2] },
+  ]);
+  assert.equal(ctxMultiProvider.models.length, 2);
+  assert.equal(ctxMultiProvider.models[0].shortName, 'gpt-6.2-sol · ChatGPT 订阅');
+  assert.equal(ctxMultiProvider.models[1].shortName, 'gpt-6.2-sol · api.openai.com');
+
+  // 5. analytics.mjs cache writes into Lab userData/powertools (outside plugin_data/).
+  const userData = path.join(dir, 'lab-ud');
+  const appDataDir = path.join(userData, 'gemini', 'agy-lab');
+  const ptDataDir = path.join(userData, 'powertools');
+  fs.mkdirSync(path.join(appDataDir, 'conversations'), { recursive: true });
+  fs.mkdirSync(ptDataDir, { recursive: true });
+  const prevPaths = globalThis.__agyLabPowertoolsPaths;
+  globalThis.__agyLabPowertoolsPaths = { userDataDir: userData, appDataDir, dataDir: ptDataDir };
+  t.after(() => {
+    if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
+    else globalThis.__agyLabPowertoolsPaths = prevPaths;
+  });
+  usageDashboard(appDataDir, { force: true, includeCli: false });
+  assert.equal(fs.existsSync(path.join(appDataDir, 'plugin_data', 'agy-powertools')), false, 'analytics must not write into pruned plugin_data/');
 });

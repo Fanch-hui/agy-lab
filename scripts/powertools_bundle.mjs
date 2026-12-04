@@ -5,6 +5,7 @@ import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REMOVED_LIB_FILES, STUBBED_LIB_MODULES } from './powertools_stubs.mjs';
+import { adaptExternalModelBackend, adaptExternalModelFrontend } from './powertools_models.mjs';
 
 const REQUIRED_SOURCE_FILES = [
   'package.json',
@@ -546,7 +547,9 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   await copyRuntimeTree(projectDir, outputDir);
   const libDir = path.join(outputDir, 'lib');
   await adaptBackendModules(libDir);
+  await adaptExternalModelBackend(libDir, { patchFile, replaceOnce });
   await adaptFrontendModules(libDir);
+  await adaptExternalModelFrontend(libDir, { patchFile, replaceOnce });
 
   const pkg = JSON.parse(await readFile(path.join(outputDir, 'package.json'), 'utf8'));
   const sourceHash = createHash('sha256').update(rendererSource).digest('hex');
