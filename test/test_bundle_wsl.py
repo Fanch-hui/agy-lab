@@ -7,8 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from bundle_login import STORAGE_LITERALS, X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout  # noqa: E402
-from bundle_base import patch_language_server  # noqa: E402
+from bundle_login import (  # noqa: E402
+    STORAGE_LITERALS, X64Layout, X64LeaPatch, X64LengthPatch, X64Pointer, literal_block, patch_x64_layout,
+)
+from bundle_base import keep_wsl_nat_proxy, patch_language_server  # noqa: E402
 from bundle_linux_server import (  # noqa: E402
     LINUX_X64_CAP_PATCHES,
     LINUX_X64_LAYOUTS,
@@ -124,11 +126,66 @@ class ElfImageTest(unittest.TestCase):
             self.open_image(make_elf(vaddr=0x1000))
 
 
+def make_relocated_elf(duplicate=False):
+    """Text at 0 holding the native names and the cave; two service name headers at 0x1000
+    whose addresses come from R_X86_64_RELATIVE entries reached through PT_DYNAMIC."""
+    data = bytearray(0x400)
+    data[:4] = b"\x7fELF"
+    data[4], data[5] = 2, 1
+    struct.pack_into("<H", data, 18, 62)
+    struct.pack_into("<Q", data, 32, 0x40)
+    struct.pack_into("<HH", data, 54, 56, 3)
+    for index, (kind, offset, vaddr, size) in enumerate(((1, 0, 0, 0x200), (1, 0x200, 0x1000, 0x100), (2, 0x300, 0x1100, 0x40))):
+        struct.pack_into("<IIQQQQ", data, 0x40 + 56 * index, kind, 4, offset, vaddr, vaddr, size)
+    natives = {"account": (0x100, b"antigravity"), "fallback": (0x110, b".gemini"),
+               "plugin": (0x120, b"antigravity.plugins"), "byok": (0x140, b"antigravity.byok")}
+    for offset, name in natives.values():
+        data[offset:offset + len(name)] = name
+    data[0x17F:0x1D0] = b"\xcc" * 0x51
+    struct.pack_into("<QQ", data, 0x200, 0, 19)
+    struct.pack_into("<QQ", data, 0x210, 0, 16)
+    entries = [(0x1000, 8, 0x120), (0x1010, 8, 0x140)] + ([(0x1010, 8, 0x140)] if duplicate else [])
+    for index, entry in enumerate(entries):
+        struct.pack_into("<QQq", data, 0x240 + 24 * index, *entry)
+    for index, entry in enumerate(((7, 0x1040), (8, 24 * len(entries)), (9, 24), (0, 0))):
+        struct.pack_into("<qQ", data, 0x300 + 16 * index, *entry)
+    layout = X64Layout(
+        cave_rva=0x180, account_rva=0x180, fallback_rva=0x18C, plugin_rva=0x195, byok_rva=0x1A9,
+        original_account_rva=0x100, original_fallback_rva=0x110, original_plugin_rva=0x120,
+        original_byok_rva=0x140, loads=(), length_loads=(),
+        pointers=(X64Pointer(0x1000, "plugin", "synthetic.plugins"), X64Pointer(0x1010, "byok", "synthetic.byok")),
+    )
+    return data, layout
+
+
+class RelocatedPointerTest(unittest.TestCase):
+    def test_service_name_headers_follow_relative_relocations(self):
+        import io
+        data, layout = make_relocated_elf()
+        stream = io.BytesIO(bytes(data))
+        patch_x64_layout(ElfX64Image(stream), layout, empty_byte=0xCC)
+        image = ElfX64Image(stream)
+        for pointer, name in zip(layout.pointers, (b"agy-lab-001.plugins", b"agy-lab-001.byok")):
+            address = image.read_address(pointer.rva)
+            self.assertEqual(image.read_rva(address, len(name) + 1), name + b"\0")
+        # The loader ignores the in-place word; only the relocation addend changes.
+        self.assertEqual(image.read_rva(0x1000, 16), struct.pack("<QQ", 0, 19))
+
+    def test_ambiguous_relocation_is_refused_before_any_write(self):
+        import io
+        data, layout = make_relocated_elf(duplicate=True)
+        stream = io.BytesIO(bytes(data))
+        with self.assertRaisesRegex(ValueError, "relative relocation"):
+            patch_x64_layout(ElfX64Image(stream), layout, empty_byte=0xCC)
+        self.assertEqual(stream.getvalue(), bytes(data))
+
+
 class X64LayoutPatchTest(unittest.TestCase):
     def test_trap_filled_cave_is_accepted(self):
         data, layout = populated_flat(0xCC)
         patch_x64_layout(FlatImage(data), layout, empty_byte=0xCC)
-        self.assertEqual(data[layout.cave_rva:layout.cave_rva + len(STORAGE_LITERALS)], STORAGE_LITERALS)
+        names = literal_block(STORAGE_LITERALS, set())[0]
+        self.assertEqual(data[layout.cave_rva:layout.cave_rva + len(names)], names)
 
     def test_zero_filled_cave_is_rejected(self):
         data, layout = populated_flat(0)
@@ -271,6 +328,54 @@ exports.forwardEnv = (env, relay) => {
             patch_language_server(root, wsl_nat=True)
             result = subprocess.run(["node", str(runtime / "languageServer.js")], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nat_proxy_outlives_the_exported_distro_environment(self):
+        # 2.38.0 evals the distro's login-shell and Windows proxy exports right before exec.
+        source = 'const script = `eval "$${wsl_1.WSL_ENV_EXPORTS_VAR}"; unset ${wsl_1.WSL_ENV_EXPORTS_VAR}; printf %s "$HTTP_PROXY"`;'
+        render = (
+            "const wsl_1 = { WSL_ENV_EXPORTS_VAR: 'AGY_WSL_ENV_EXPORTS' };"
+            "const labWsl = process.argv[1] ? { proxyEnv: process.argv[1] } : null;"
+            + keep_wsl_nat_proxy(source) + "process.stdout.write(script);"
+        )
+        env = {"PATH": "/usr/bin:/bin", "HTTP_PROXY": "http://lab:token@127.0.0.1:9",
+               "AGY_WSL_ENV_EXPORTS": "export HTTP_PROXY='http://corp.example:3128'\nexport NO_PROXY=localhost"}
+        for proxy, expected in (("on", "http://lab:token@127.0.0.1:9"), ("", "http://corp.example:3128")):
+            script = subprocess.run(["node", "-e", render, proxy], capture_output=True, text=True, check=True).stdout
+            result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout, expected)
+
+    def test_standard_launch_patch_accepts_parallel_environment_reads(self):
+        native = """async function startLanguageServer() {
+    const [loginShellEnv, wslEnvExports] = await Promise.all([
+        shellEnvReads.take(),
+        wsl
+            ? resolveWslServerEnvironment()
+            : Promise.resolve(''),
+    ]);
+    return new Promise((resolve, reject) => {
+        const args = [
+            '--enable_sidecars',
+        ];
+        const env = { ...process.env, ...loginShellEnv };
+        if (wsl) {
+            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
+        }
+    });
+}
+async function shouldRestart(code, signal) {
+        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;
+        return isSelfRestart;
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory)
+            script = app / "dist" / "languageServer.js"
+            script.parent.mkdir()
+            script.write_text(native, encoding="utf-8")
+            patch_language_server(app)
+            result = script.read_text(encoding="utf-8")
+            self.assertIn("    ]);\n    const labCloudEndpoint = await", result)
+            self.assertIn("prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT)", result)
 
     def test_standard_launch_patches_do_not_require_nat_anchors(self):
         native = """async function startLanguageServer() {

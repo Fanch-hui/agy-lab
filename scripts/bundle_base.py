@@ -19,6 +19,7 @@ INSTALLER_OAUTH_CONFIG = Path("build/source/google-oauth-client.json")
 DEFAULT_CHECKSUMS = PROJECT_ROOT / "build" / "source" / "electron-44.9.1-SHASUMS256.txt"
 ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571"
 ANTIGRAVITY_2370_ASAR_SHA256 = "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f"
+ANTIGRAVITY_2380_ASAR_SHA256 = "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
 DISPLAY_NAME = "Antigravity Lab"
@@ -115,6 +116,14 @@ def replace_once(text, expected, replacement, description):
     if count != 1:
         raise RuntimeError(f"Unsupported runtime: expected one {description}, found {count}")
     return text.replace(expected, replacement, 1)
+
+
+def replace_variant(text, variants, description):
+    """Apply the one (expected, replacement) pair whose anchor this runtime version has."""
+    present = [variant for variant in variants if variant[0] in text]
+    if len(present) != 1:
+        raise RuntimeError(f"Unsupported runtime: expected one {description}, found {len(present)} variants")
+    return replace_once(text, *present[0], description)
 
 
 def update_file(path, transform):
@@ -254,12 +263,17 @@ def patch_language_server(app_root, *, wsl_nat=False):
             '--enable_sidecars',""",
             "language-server argument list",
         )
-        source = replace_once(
-            source,
-            "    const loginShellEnv = await shellEnvReads.take();",
-            f"""    const loginShellEnv = await shellEnvReads.take();
+        lab_startup = f"""
     const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
-    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;""",
+    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;"""
+        startup_anchors = (
+            "    const loginShellEnv = await shellEnvReads.take();",
+            # 2.38.0 reads the login shell and the WSL server environment together.
+            "            : Promise.resolve(''),\n    ]);",
+        )
+        source = replace_variant(
+            source,
+            [(anchor, anchor + lab_startup) for anchor in startup_anchors],
             "language-server startup",
         )
         source = replace_once(
@@ -288,6 +302,8 @@ def patch_language_server(app_root, *, wsl_nat=False):
         )
         if wsl_nat:
             source = patch_wsl_language_server_lifetime(source)
+            if "WSL_ENV_EXPORTS_VAR" in source:
+                source = keep_wsl_nat_proxy(source)
         return replace_once(
             source,
             "        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;",
@@ -296,6 +312,22 @@ def patch_language_server(app_root, *, wsl_nat=False):
         )
 
     update_file(path, transform)
+
+
+def keep_wsl_nat_proxy(source):
+    """Reassert Lab's Cloud Code proxy after 2.38.0 evaluates the distro's exported environment.
+
+    Those exports carry the login shell's or Windows' proxy settings, which would otherwise
+    replace the HTTP_PROXY that routes the language server to Lab's WSL helper.
+    """
+    return replace_once(
+        source,
+        'eval "$${wsl_1.WSL_ENV_EXPORTS_VAR}"; unset ${wsl_1.WSL_ENV_EXPORTS_VAR}; ',
+        "${labWsl?.proxyEnv ? 'agy_lab_proxy=$HTTP_PROXY; ' : ''}"
+        'eval "$${wsl_1.WSL_ENV_EXPORTS_VAR}"; unset ${wsl_1.WSL_ENV_EXPORTS_VAR}; '
+        "${labWsl?.proxyEnv ? 'HTTP_PROXY=$agy_lab_proxy; export HTTP_PROXY; unset agy_lab_proxy; ' : ''}",
+        "WSL environment exports",
+    )
 
 
 def patch_wsl_language_server_lifetime(source):

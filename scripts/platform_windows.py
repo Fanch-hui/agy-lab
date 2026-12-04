@@ -11,7 +11,8 @@ import tempfile
 from pathlib import Path
 
 from bundle_base import (
-    ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
+    ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, extract_zip_safely,
     find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive,
 )
@@ -46,12 +47,17 @@ WINDOWS_INPUT_SHA256 = {
         "app.asar": ANTIGRAVITY_2370_ASAR_SHA256,
         "bin/language_server.exe": "777e6d1cce5c93a9802d6dd47d708e330bbe1526cbc0b6a57db2b3cc0bf3023c",
     },
+    "2.38.0": {
+        "app.asar": ANTIGRAVITY_2380_ASAR_SHA256,
+        "bin/language_server.exe": "4faa9277c25164c81036012c6aa1c8ebfa49e1aa482f51a0ba64cd5ef0bf9fd4",
+    },
 }
 WINDOWS_UNPACKED_TREE_SHA256 = {
     "2.35.1": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.35.2": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.36.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
     "2.37.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    "2.38.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
 }
 
 

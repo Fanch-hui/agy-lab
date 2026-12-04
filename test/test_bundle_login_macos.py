@@ -7,7 +7,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from bundle_context import MACOS_CAP_OFFSETS  # noqa: E402
-from bundle_login import IMAGE_BASE, MACOS_LAYOUTS, patch_macos_layout  # noqa: E402
+from bundle_login import (  # noqa: E402
+    IMAGE_BASE, MACOS_LAYOUTS, NATIVE_NAMES, _macos_native_offsets, patch_macos_layout,
+)
 from bundle_cli import CLI_STORAGE_LITERALS, MACOS_CLI_CAP_OFFSETS, MACOS_CLI_LAYOUTS  # noqa: E402
 import tempfile  # noqa: E402
 
@@ -23,14 +25,16 @@ def adrp_add_target(pc, adrp, add):
 def write_fixture(stream, layout):
     """Write a sparse stand-in holding only the bytes the patch checks."""
     stream.write(bytes.fromhex("cffaedfe0c000001"))
-    for offset, value in ((layout.native_account_offset, b"antigravity"),
-                          (layout.native_fallback_offset, b".gemini"),
-                          (layout.native_plugin_offset, b"antigravity.plugins")):
+    natives = _macos_native_offsets(layout)
+    for name, offset in natives.items():
         stream.seek(offset)
-        stream.write(value)
+        stream.write(NATIVE_NAMES[name])
     for load in layout.loads:
         stream.seek(load.offset)
         stream.write(bytes.fromhex(load.expected_hex))
+    for pointer in layout.pointers:
+        stream.seek(pointer.offset)
+        stream.write(struct.pack("<QQ", IMAGE_BASE + natives[pointer.literal], len(NATIVE_NAMES[pointer.literal])))
     stream.seek(layout.cave_offset + 64)
     stream.write(b"\0")
 
@@ -39,11 +43,7 @@ class MacLayoutTest(unittest.TestCase):
     def test_instruction_templates_target_native_literals(self):
         layouts = set(MACOS_LAYOUTS.values()) | set(MACOS_CLI_LAYOUTS.values())
         for layout in layouts:
-            native_offsets = {
-                "account": layout.native_account_offset,
-                "fallback": layout.native_fallback_offset,
-                "plugin": layout.native_plugin_offset,
-            }
+            native_offsets = _macos_native_offsets(layout)
             for load in layout.loads:
                 with self.subTest(offset=hex(load.offset), literal=load.literal):
                     word0, word1, word2 = struct.unpack("<III", bytes.fromhex(load.expected_hex))
@@ -65,7 +65,30 @@ class MacLayoutTest(unittest.TestCase):
 
     def test_every_version_redirects_all_plugin_name_loads(self):
         for layout in set(MACOS_LAYOUTS.values()) | set(MACOS_CLI_LAYOUTS.values()):
+            if layout.pointers:
+                continue
             self.assertEqual(sum(load.literal == "plugin" for load in layout.loads), 7)
+
+    def test_static_service_names_point_to_lab_names(self):
+        layout = MACOS_LAYOUTS["2.38.0"]
+        self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
+        with tempfile.TemporaryFile() as stream:
+            write_fixture(stream, layout)
+            patch_macos_layout(stream, layout)
+            names = {"plugin": b"agy-lab-001.plugins", "byok": b"agy-lab-001.byok"}
+            for pointer in layout.pointers:
+                stream.seek(pointer.offset)
+                address, length = struct.unpack("<QQ", stream.read(16))
+                stream.seek(address - IMAGE_BASE)
+                self.assertEqual(stream.read(length + 1), names[pointer.literal] + b"\0")
+
+    def test_refuses_a_binary_with_an_unlisted_service_name_header(self):
+        layout = MACOS_LAYOUTS["2.38.0"]
+        incomplete = replace(layout, pointers=layout.pointers[:-1])
+        with tempfile.TemporaryFile() as stream:
+            write_fixture(stream, layout)
+            with self.assertRaisesRegex(ValueError, hex(layout.pointers[-1].offset)):
+                patch_macos_layout(stream, incomplete)
 
     def test_refuses_a_binary_with_an_unlisted_plugin_name_load(self):
         layout = MACOS_LAYOUTS["2.36.0"]

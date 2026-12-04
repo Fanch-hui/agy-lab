@@ -142,7 +142,7 @@ The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Pr
 
 The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. All three desktop installers ask whether to enable the Chinese UI. Press Enter to keep English; non-interactive installs also default to English. Use `--zh` to point at your own translation checkout or `--no-zh` to turn it off. See [Local Build](#local-build) for supported versions and SSH setup.
 
-To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.37.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
+To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.38.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
@@ -161,7 +161,7 @@ Requires Python 3.9+, Node.js 22.12+, and `@electron/asar`. Building on macOS al
 
 ### macOS
 
-Requires Antigravity with a valid Google signature: Apple Silicon supports **2.35.1, 2.35.2, 2.36.0, and 2.37.0**; Intel supports **2.36.0 and 2.37.0**. Apple Silicon defaults to `/Applications/Antigravity.app`:
+Requires Antigravity with a valid Google signature: Apple Silicon supports **2.35.1, 2.35.2, 2.36.0, 2.37.0, and 2.38.0**; Intel supports **2.36.0, 2.37.0, and 2.38.0**. Apple Silicon defaults to `/Applications/Antigravity.app`:
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app
@@ -175,7 +175,7 @@ The Intel version has been built and signature-verified on Apple Silicon, with t
 
 ### Windows x64
 
-Requires the installation directory of original Windows x64 Antigravity **2.35.1, 2.35.2, 2.36.0, or 2.37.0**. Outputs a portable directory `dist\Antigravity Lab\`. 2.36.0 has been built and launch-checked while signed out on Windows; post-login usage (including Google account switching) has not yet been verified on Windows:
+Requires the installation directory of original Windows x64 Antigravity **2.35.1, 2.35.2, 2.36.0, 2.37.0, or 2.38.0**. Outputs a portable directory `dist\Antigravity Lab\`. 2.36.0 has been built and launch-checked while signed out on Windows; post-login usage (including Google account switching) has not yet been verified on Windows:
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity"
@@ -195,9 +195,9 @@ The Windows build uses only Python and `asar`, so you can also run the same comm
 
 #### WSL Workspaces (Experimental)
 
-Supports 2.36.0 and 2.37.0. The 2.36.0 build was verified on Windows + Ubuntu to install and launch the bundled Linux language server inside the distro; sign-in and third-party model handoff have not yet been verified.
+Supports 2.36.0, 2.37.0, and 2.38.0. The 2.36.0 build was verified on Windows + Ubuntu to install and launch the bundled Linux language server inside the distro; sign-in and third-party model handoff have not yet been verified.
 
-WSL workspaces require bundling the matching version of the official Linux x64 language server at build time ([2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)). The build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
+WSL workspaces require bundling the matching version of the official Linux x64 language server at build time ([2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)). The build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
@@ -209,7 +209,7 @@ Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories and links glo
 
 ### Linux x64
 
-**Experimental**: builds and launches while signed out, though post-login functionality has not yet been verified on a real Linux desktop (see the end of this section). Supports official Linux x64 Antigravity **2.36.0 and 2.37.0** (ARM64 is not supported), and does not require installing or running the original app. Download the desktop archive ([2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz)), the official `electron-v44.9.1-linux-x64.zip`, and its checksum manifest into `build/source/`, renaming the manifest as described above. After extracting, run from the repository root:
+**Experimental**: builds and launches while signed out, though post-login functionality has not yet been verified on a real Linux desktop (see the end of this section). Supports official Linux x64 Antigravity **2.36.0, 2.37.0, and 2.38.0** (ARM64 is not supported), and does not require installing or running the original app. Download the desktop archive ([2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/linux-x64/Antigravity.tar.gz), [2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz)), the official `electron-v44.9.1-linux-x64.zip`, and its checksum manifest into `build/source/`, renaming the manifest as described above. After extracting, run from the repository root:
 
 ```sh
 tar -xzf build/source/Antigravity.tar.gz -C build/source
@@ -241,7 +241,7 @@ Version 2.36.0 was verified in a Linux x64 Xvfb session with an isolated user di
 
 #### Building
 
-macOS and Windows builds need the official Linux x64 language server (shared with WSL; [2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
+macOS and Windows builds need the official Linux x64 language server (shared with WSL; [2.38.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
@@ -252,7 +252,7 @@ The `Antigravity-Lab-Installer.zip` and `Google-Import.zip` one-click packages e
 #### Host Requirements
 
 - Linux x64 with a POSIX `sh` and `gzip`; arm64 and Windows hosts are not supported.
-- Antigravity 2.36.0 and 2.37.0.
+- Antigravity 2.36.0, 2.37.0, and 2.38.0.
 - For third-party models, the host's sshd must allow TCP forwarding (`AllowTcpForwarding`), and the host needs `curl` or `wget`.
 
 #### Known Limitations

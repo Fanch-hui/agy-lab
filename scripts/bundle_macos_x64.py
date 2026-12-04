@@ -11,7 +11,7 @@ from bundle_context import (
     X64ContextCapPatch,
     patch_x64_cap,
 )
-from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, patch_x64_layout
+from bundle_login import X64Layout, X64LeaPatch, X64LengthPatch, X64Pointer, patch_x64_layout
 
 
 class MachOX64Image:
@@ -62,6 +62,13 @@ class MachOX64Image:
         self.stream.seek(rva)
         self.stream.write(data)
 
+    # Pointers hold absolute addresses at the fixed __TEXT base.
+    def read_address(self, rva):
+        return struct.unpack("<Q", self.read_rva(rva, 8))[0] - 0x100000000
+
+    def write_address(self, rva, target_rva):
+        self.write_rva(rva, struct.pack("<Q", 0x100000000 + target_rva))
+
 
 # The cave is zero padding between __eh_frame and the end of __TEXT.
 MACOS_X64_LAYOUTS = {
@@ -109,11 +116,35 @@ MACOS_X64_LAYOUTS = {
             X64LengthPatch(0x2B36B7D, "48c744245007000000", 5, "codeassistclient.NewFileTokenStorage"),
         ),
     ),
+    "2.38.0": X64Layout(
+        cave_rva=0xA27EE00, account_rva=0xA27EE00, fallback_rva=0xA27EE0C, plugin_rva=0xA27EE15, byok_rva=0xA27EE29,
+        original_account_rva=0x3E89EFC, original_fallback_rva=0x3E2A100, original_plugin_rva=0x3F338CA,
+        original_byok_rva=0x3EFC598,
+        loads=(
+            X64LeaPatch(0x307CB8B, "488d0d6ad3e000", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x0FBB9C6, "488d152fe5ec02", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x0FBD111, "488d15e4cdec02", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x0FBBEC6, "488d152fe0ec02", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x2BF8FC0, "488d1539112301", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x2C38866, "488d1593181f01", "fallback", "codeassistclient.NewFileTokenStorage"),
+            X64LeaPatch(0x0FBB619, "488d1daa82f702", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(0x2BF8FB7, "48c744247007000000", 5, "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LengthPatch(0x2C3885D, "48c744245007000000", 5, "codeassistclient.NewFileTokenStorage"),
+        ),
+        # Static service name headers in __TEXT,__rodata.
+        pointers=(
+            X64Pointer(0x48B7620, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            X64Pointer(0x48B7630, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
 }
 
 MACOS_X64_CAP_PATCHES = {
     "2.36.0": X64ContextCapPatch(sequence_rva=0x179C87E, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179C88D, original_hex=WINDOWS_CAP_ORIGINAL),
     "2.37.0": X64ContextCapPatch(sequence_rva=0x179DEFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x179DF0D, original_hex=WINDOWS_CAP_ORIGINAL),
+    "2.38.0": X64ContextCapPatch(sequence_rva=0x17DDFFE, sequence_hex=WINDOWS_CAP_SEQUENCE, cap_rva=0x17DE00D, original_hex=WINDOWS_CAP_ORIGINAL),
 }
 
 

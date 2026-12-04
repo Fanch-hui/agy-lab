@@ -34,7 +34,7 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 
 自定义位置的原版可通过 `--source` 指定。升级时安装器会保留已有的 Lab；要并排安装新版，可按提示选择另一个父目录，或传入 `--install-dir`。三个桌面包都会询问是否启用中文界面，回车保留英文；非交互安装默认使用英文。可用 `--zh` 指定自己的汉化项目，或用 `--no-zh` 关闭中文。支持的原版版本和 SSH 配置见[本地构建](#本地构建)。
 
-制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个桌面包默认都内嵌中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）。标准版和 Google 导入版还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.37.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
+制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个桌面包默认都内嵌中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）。标准版和 Google 导入版还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.38.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
@@ -166,7 +166,7 @@ Lab 启动时把全局规则 `~/.gemini/GEMINI.md` 和全局 Skills 目录链接
 
 ### macOS
 
-需要带有效 Google 签名的 Antigravity：Apple Silicon 支持 **2.35.1、2.35.2、2.36.0 和 2.37.0**，Intel 支持 **2.36.0 和 2.37.0**。Apple Silicon 默认使用 `/Applications/Antigravity.app`：
+需要带有效 Google 签名的 Antigravity：Apple Silicon 支持 **2.35.1、2.35.2、2.36.0、2.37.0 和 2.38.0**，Intel 支持 **2.36.0、2.37.0 和 2.38.0**。Apple Silicon 默认使用 `/Applications/Antigravity.app`：
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app
@@ -180,7 +180,7 @@ Intel 版已在 Apple Silicon 上完成构建、签名校验，并确认补丁�
 
 ### Windows x64
 
-需要 Windows x64 原版 Antigravity **2.35.1、2.35.2、2.36.0 或 2.37.0** 的安装目录。输出为免安装目录 `dist\Antigravity Lab\`。2.36.0 已在 Windows 上完成构建和未登录状态下的启动检查；登录后的使用（包括 Google 账号切换）尚未在 Windows 上验收：
+需要 Windows x64 原版 Antigravity **2.35.1、2.35.2、2.36.0、2.37.0 或 2.38.0** 的安装目录。输出为免安装目录 `dist\Antigravity Lab\`。2.36.0 已在 Windows 上完成构建和未登录状态下的启动检查；登录后的使用（包括 Google 账号切换）尚未在 Windows 上验收：
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity"
@@ -200,9 +200,9 @@ Windows 构建只用到 Python 和 `asar`，也可以在 macOS 上对一份原�
 
 #### WSL 工作区（实验性）
 
-Windows x64 上的 WSL 2 工作区支持原版 2.36.0 和 2.37.0。请选择带匹配版本 Linux 语言服务的**桌面标准版**或 **Google 导入版**；只用本机工作区可选 Lite。
+Windows x64 上的 WSL 2 工作区支持原版 2.36.0、2.37.0 和 2.38.0。请选择带匹配版本 Linux 语言服务的**桌面标准版**或 **Google 导入版**；只用本机工作区可选 Lite。
 
-WSL 工作区需要在构建时加入与原版一致的官方 Linux x64 语言服务（[2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64)、[2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会按登记的 SHA-256 核验并补丁后随 Lab 携带：
+WSL 工作区需要在构建时加入与原版一致的官方 Linux x64 语言服务（[2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64)、[2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64)、[2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会按登记的 SHA-256 核验并补丁后随 Lab 携带：
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
@@ -214,7 +214,7 @@ Lab 在发行版内使用独立的 `~/.agy-lab-server` 和 `~/.agy-lab`；全局
 
 ### Linux x64
 
-**实验性**：可以构建并在未登录状态下启动，登录后的功能尚未在真实 Linux 桌面上验收（详见本节末尾）。支持官方 Linux x64 Antigravity **2.36.0 和 2.37.0**，不支持 ARM64，无需安装或启动原版。下载官方桌面包（[2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz)、[2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz)） 和官方 `electron-v44.9.1-linux-x64.zip` 及校验清单到 `build/source/`，按前文重命名清单。解压后从仓库根目录运行：
+**实验性**：可以构建并在未登录状态下启动，登录后的功能尚未在真实 Linux 桌面上验收（详见本节末尾）。支持官方 Linux x64 Antigravity **2.36.0、2.37.0 和 2.38.0**，不支持 ARM64，无需安装或启动原版。下载官方桌面包（[2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/linux-x64/Antigravity.tar.gz)、[2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz)、[2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz)） 和官方 `electron-v44.9.1-linux-x64.zip` 及校验清单到 `build/source/`，按前文重命名清单。解压后从仓库根目录运行：
 
 ```sh
 tar -xzf build/source/Antigravity.tar.gz -C build/source
@@ -246,7 +246,7 @@ Lab 与语言服务的数据默认位于 `~/.config/AGY Lab/`（配置了 `XDG_C
 
 #### 构建
 
-macOS 和 Windows 构建需要加入官方 Linux x64 语言服务（与 WSL 共用，[2.37.0 下载](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64)、[2.36.0 下载](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会核验哈希并打补丁后随 Lab 携带。Linux 桌面版直接使用自带的语言服务，不需要这个参数：
+macOS 和 Windows 构建需要加入官方 Linux x64 语言服务（与 WSL 共用，[2.38.0 下载](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64)、[2.37.0 下载](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64)、[2.36.0 下载](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)），构建会核验哈希并打补丁后随 Lab 携带。Linux 桌面版直接使用自带的语言服务，不需要这个参数：
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
@@ -257,7 +257,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-serv
 #### 主机要求
 
 - Linux x64，有 POSIX `sh` 和 `gzip`；不支持 arm64 和 Windows 主机。
-- 支持 Antigravity 2.36.0 和 2.37.0。
+- 支持 Antigravity 2.36.0、2.37.0 和 2.38.0。
 - 使用第三方模型时，主机的 sshd 要允许 TCP 转发（`AllowTcpForwarding`），并且有 `curl` 或 `wget`。
 
 #### 已知限制
