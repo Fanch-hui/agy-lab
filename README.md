@@ -297,7 +297,7 @@ git clone https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertoo
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity` 或原版钥匙串；与 Lab 冲突的多账号切换、免 TUN 代理重启、macOS/Windows 启动器、Powertools 独立自更新和外部子代理 MCP 入口已自动停用并由 AGY Lab 统一管理。内置更新器升级时会自动保留 Powertools 变体。
+AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。为避免触发风控或与 Lab 功能冲突，构建期会自动停用并剔除出网协议改写（阶段汇报 Prompt 注入、并行检索提示、上下文目标覆写、子代理分支绕过）、后台高频额度轮询与强制刷新、多账号切换/钥匙串、免 TUN 代理重启、启动器、Powertools 独立自更新、自动允许审批、明文自定义供应商、远端 SSH 同步及外部子代理 MCP，仅保留纯本地界面美化与统计增强；内置更新器升级时会自动保留 Powertools 变体。
 
 ### 可选：上下文与用量面板
 

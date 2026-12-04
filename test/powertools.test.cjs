@@ -197,7 +197,30 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const panelsSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-panels.js'), 'utf8');
   assert.match(panelsSrc, /__agyLabManaged/);
   assert.match(panelsSrc, /accounts-switch/);
+  assert.match(panelsSrc, /system-context/);
+  assert.match(panelsSrc, /stageUpdates/);
   assert.match(panelsSrc, /MIT 许可/);
+
+  // Verify zero-protocol-tampering & zero-background-polling guards in renderer scripts.
+  const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
+  assert.match(clientSrc, /function configureRequest\(base\) \{\n\s*if\(globalThis\.__agyLabManaged\)return base;/);
+  assert.match(clientSrc, /if \(globalThis\.__agyLabManaged\) allowSideQuestionFallback = false;/);
+  const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
+  assert.match(uiSrc, /function needsBackgroundQuotaSync\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return false;/);
+  assert.match(uiSrc, /!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}/);
+
+  // Verify high-risk dead modules were removed or replaced with tiny zero-risk stubs.
+  for (const removed of ['mac-switch-worker.mjs', 'sidecar-ui.mjs', 'package.mjs', 'runtime-control.mjs', 'external-compaction.mjs', 'worker-process.mjs', 'model-context.mjs']) {
+    assert.equal(fs.existsSync(path.join(bundledDir, 'lib', removed)), false, `${removed} must be stripped`);
+  }
+  for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs', 'codex-bridge.mjs', 'ai-providers-store.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs']) {
+    const content = fs.readFileSync(path.join(bundledDir, 'lib', stubbed), 'utf8');
+    assert.ok(content.length < 1500, `${stubbed} must be a minimal stub, got ${content.length} bytes`);
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'credential-vault.mjs'), 'utf8'), /keychain|security /i);
+  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'relaunch-worker.mjs'), 'utf8'), /taskkill|spawn/i);
+  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'codex-bridge.mjs'), 'utf8'), /\.codex/);
+  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'native-auto-allow.mjs'), 'utf8'), /querySelector/);
 
   // Create isolated AGY Lab userData and ensure global state is cleaned up afterwards.
   const userData = path.join(dir, 'AGY Lab');
@@ -263,7 +286,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     return replies.get(id);
   };
 
-  // Conflicting settings must stay forced false even if explicitly set true.
+  // Conflicting & server-visible risky settings must stay forced off even if explicitly enabled.
   const saved = await callRpc('settings.set', {
     settings: {
       language: 'en',
@@ -278,17 +301,33 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       autoInstallUpdates: true,
       bundledRules: true,
       externalSubagents: true,
+      stageUpdates: true,
+      efficientIO: true,
+      contextLimit: 1000000,
+      autoAllow: true,
+      overviewCodexQuota: true,
+      syncSshHosts: 'my-server',
+      betaSidebarTitleTranslate: true,
+      betaComposerPredict: true,
+      betaThinkingEngine: 'ai',
+      betaAiModel: 'p1::gpt-5',
     },
   });
   assert.equal(saved.language, 'en');
   assert.equal(saved.compact, false);
   for (const key of [
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled',
-    'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates', 'bundledRules', 'externalSubagents',
+    'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates', 'bundledRules',
+    'externalSubagents', 'stageUpdates', 'efficientIO', 'autoAllow',
+    'overviewCodexQuota', 'betaSidebarTitleTranslate', 'betaComposerPredict',
   ]) {
     assert.equal(saved[key], false, `${key} must remain disabled in AGY Lab`);
   }
+  assert.equal(saved.contextLimit, 0);
   assert.equal(saved.proxyUrl, '');
+  assert.equal(saved.syncSshHosts, '');
+  assert.equal(saved.betaThinkingEngine, 'free');
+  assert.equal(saved.betaAiModel, '');
 
   // Settings must be persisted strictly inside AGY Lab's userData directory.
   const labSettingsFile = path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools', 'settings.json');
@@ -315,6 +354,26 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const workers = await callRpc('external.workers.list');
   assert.equal(workers.enabled, false);
   assert.equal(workers.labManaged, true);
+
+  const autoAllowRes = await callRpc('autoAllow.history');
+  assert.equal(autoAllowRes.ok, false);
+  assert.equal(autoAllowRes.labManaged, true);
+
+  const codexQuotaRes = await callRpc('codexQuota.read', { force: true });
+  assert.equal(codexQuotaRes.codexQuota, null);
+  assert.equal(codexQuotaRes.labManaged, true);
+
+  const providersRes = await callRpc('beta.providersList');
+  assert.deepEqual(providersRes.providers, []);
+  assert.equal(providersRes.labManaged, true);
+
+  const saveProviderRes = await callRpc('beta.providerSave', { name: 'x', protocol: 'openai', apiKey: 'sk-test' });
+  assert.equal(saveProviderRes.ok, false);
+  assert.equal(saveProviderRes.labManaged, true);
+
+  const predictRes = await callRpc('beta.predictIntent', { turns: [] });
+  assert.equal(predictRes.ok, false);
+  assert.equal(predictRes.labManaged, true);
 
   // Custom CSS persists strictly inside Lab's dataDir.
   const cssRes = await callRpc('customCss.set', { css: 'body { color: inherit; }' });
