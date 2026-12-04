@@ -21,6 +21,34 @@ const OUTPUT_TOKENS = 32768;
 const HOST_OUTPUT_RESERVE = 40000;
 // OpenAI lists 128K output for GPT-5 and later (GPT-6.2 Sol/Astra checked 2026-11-26).
 const GPT_OUTPUT_TOKENS = 128000;
+const GPT_MODEL_PATTERN = /(?:^|\/)(?:gpt(?:[-.\s_]|$)|o[1-9](?:[-.\s_]|$)|chatgpt)/i;
+const OPENAI_HOSTS = new Set(['api.openai.com', 'chatgpt.com']);
+const OPENAI_BLOSSOM_PATH = 'M10.79 9.90L15.22 9.90A3.47 3.47 0 1 0 12.00 5.13';
+
+function buildOpenAiIconUri(stroke) {
+  const petals = [30, 90, 150, 210, 270, 330]
+    .map(deg => `<path d="${OPENAI_BLOSSOM_PATH}" transform="rotate(${deg} 12 12)"/>`)
+    .join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${stroke}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${petals}</svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
+const OPENAI_ICON_DETAILS = Object.freeze({
+  uri: buildOpenAiIconUri('#18181B'),
+  darkUri: buildOpenAiIconUri('#F4F4F5'),
+});
+
+function iconDetailsFor(connection) {
+  if (!connection) return undefined;
+  if (connection.authType === 'siwc') return OPENAI_ICON_DETAILS;
+  if (GPT_MODEL_PATTERN.test(String(connection.model || '').trim())) return OPENAI_ICON_DETAILS;
+  if (connection.baseUrl) {
+    try {
+      if (OPENAI_HOSTS.has(new URL(connection.baseUrl).hostname.toLowerCase())) return OPENAI_ICON_DETAILS;
+    } catch { /* ignore invalid baseUrl */ }
+  }
+  return undefined;
+}
 
 function outputTokensFor(connection, contextTokens) {
   const limit = /^gpt-([5-9]|\d{2,})/i.test(connection.model) ? GPT_OUTPUT_TOKENS : OUTPUT_TOKENS;
@@ -42,7 +70,13 @@ function groupsFor(connection) {
   const label = connection.label ?? `${connection.model} · ${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}`;
   const efforts = effortsFor(connection);
   const contextTokens = connection.contextTokens || DEFAULT_CONTEXT_TOKENS;
-  const base = { connectionId: connection.id, contextTokens, outputTokens: outputTokensFor(connection, contextTokens) };
+  const iconDetails = iconDetailsFor(connection);
+  const base = {
+    connectionId: connection.id,
+    contextTokens,
+    outputTokens: outputTokensFor(connection, contextTokens),
+    ...(iconDetails ? { iconDetails } : {}),
+  };
 
   // Keep the effort suffix last so the host can match its variant to the family.
   function family(group, label, serviceTier) {
@@ -132,6 +166,7 @@ function catalogueEntry(variant, slot) {
     maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
     maxOutputTokens: variant.outputTokens,
     quotaInfo: { remainingFraction: 1 },
+    ...(variant.iconDetails ? { iconDetails: variant.iconDetails } : {}),
   };
 }
 
@@ -200,5 +235,5 @@ function contextTokensOf(value) {
 }
 
 module.exports = {
-  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, SlotTable, contextTokensOf, groupsFor, injectCatalogue, resolveVariant, variantsFor,
+  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS, SlotTable, contextTokensOf, groupsFor, iconDetailsFor, injectCatalogue, resolveVariant, variantsFor,
 };

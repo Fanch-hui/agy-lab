@@ -72,6 +72,21 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   const gptCatalogue = injectCatalogue(officialCatalogue(), [gpt], new SlotTable(file)).catalogue;
   assert.equal(gptCatalogue.models[gptIds[0]].maxOutputTokens, 128000);
   assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
+  // GPT / OpenAI models carry light + dark inline SVG iconDetails for the 2.38+ model picker.
+  const gptIcon = gptCatalogue.models[gptIds[0]].iconDetails;
+  assert.ok(gptIcon && /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.uri));
+  assert.ok(/^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.darkUri));
+  assert.notEqual(gptIcon.uri, gptIcon.darkUri);
+  assert.match(Buffer.from(gptIcon.uri.split(',')[1], 'base64').toString('utf8'), /<svg /);
+  // o3 also matches OpenAI reasoning models; non-GPT custom models do not receive the OpenAI icon.
+  assert.deepEqual(catalogue.models[ids[0]].iconDetails, gptIcon);
+  const nonGpt = { ...connection, id: 'c'.repeat(36), model: 'deepseek-r1', baseUrl: 'https://api.deepseek.com/v1' };
+  const nonGptCatalogue = injectCatalogue(officialCatalogue(), [nonGpt], new SlotTable(file)).catalogue;
+  assert.equal(nonGptCatalogue.models[variantsFor(nonGpt)[0].id].iconDetails, undefined);
+  // ChatGPT subscription connections always carry the OpenAI icon regardless of custom model name.
+  const siwcConn = { id: 'd'.repeat(36), model: 'codex-custom', authType: 'siwc' };
+  const siwcCatalogue = injectCatalogue(officialCatalogue(), [siwcConn], new SlotTable(file)).catalogue;
+  assert.deepEqual(siwcCatalogue.models[variantsFor(siwcConn)[0].id].iconDetails, gptIcon);
 });
 
 test('keeps Orchestrator-only models out of the group the conversation picker shows', context => {
