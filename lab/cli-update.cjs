@@ -195,11 +195,12 @@ async function runCliUpdate(args, {
 
   let officialAgy = null;
   let localAgyVersion = null;
+  let sourceError = null;
   try {
     officialAgy = findOfficialAgy({ requested: options.source, installDir: directory, env, platform });
     localAgyVersion = await probeAgyVersion(officialAgy, env);
   } catch (error) {
-    if (!options.checkOnly) throw error;
+    sourceError = error;
   }
 
   const release = await fetchLatestRelease({ fetchImpl, manifestUrl, apiUrl, allowLoopback });
@@ -233,6 +234,7 @@ async function runCliUpdate(args, {
     return 0;
   }
 
+  if (sourceError) throw sourceError;
   if (!officialAgy) {
     officialAgy = findOfficialAgy({ requested: options.source, installDir: directory, env, platform });
   }
