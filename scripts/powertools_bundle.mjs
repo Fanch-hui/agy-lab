@@ -170,6 +170,12 @@ async function adaptBackendModules(libDir) {
     const enforce = `const labSafe = v => globalThis.__agyLabPowertoolsPaths ? { ...v, ...${LAB_DISABLED_SETTINGS_JS} } : v;`;
     src = replaceOnce(
       src,
+      'export function detectSystemLanguage({ locale, env = process.env } = {}) {\n  const candidates = [\n    locale,\n    env?.LC_ALL,',
+      'export function detectSystemLanguage({ locale, env = process.env } = {}) {\n  const candidates = [\n    locale,\n    globalThis.__agyLabPowertoolsPaths?.systemLocale,\n    env?.LC_ALL,',
+      'settings.mjs detectSystemLanguage systemLocale',
+    );
+    src = replaceOnce(
+      src,
       "    get() {\n      try { return normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}); }\n      catch { return normalizeSettings({}); }\n    },",
       `    get() {\n      ${enforce}\n      try { return labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {})); }\n      catch { return labSafe(normalizeSettings({})); }\n    },`,
       'settings.mjs get',

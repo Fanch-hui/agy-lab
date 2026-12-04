@@ -81,8 +81,25 @@ function createDisabledAccountStubs() {
 
 function buildIsolatedPaths(userDataDir) {
   const appDataDir = path.join(userDataDir, 'gemini', 'agy-lab');
-  const dataDir = path.join(appDataDir, 'plugin_data', 'agy-powertools');
+  // Keep Powertools state outside gemini/agy-lab/plugin_data/: language_server
+  // deletes directories under plugin_data/ for plugins not registered in config/plugins/.
+  const dataDir = path.join(userDataDir, 'powertools');
   return { userDataDir, appDataDir, dataDir };
+}
+
+function createHostLogger(dataDir) {
+  const logFile = path.join(dataDir, 'host.log');
+  let lines = 0;
+  try {
+    fs.writeFileSync(logFile, '', { mode: 0o600 });
+  } catch { /* best-effort */ }
+  return message => {
+    if (lines >= 200) return;
+    lines += 1;
+    try {
+      fs.appendFileSync(logFile, `${new Date().toISOString()} ${String(message || '').trim()}\n`, { mode: 0o600 });
+    } catch { /* best-effort */ }
+  };
 }
 
 function enablePowertools(app, session, ipcMain, options = {}) {
@@ -113,8 +130,11 @@ function enablePowertools(app, session, ipcMain, options = {}) {
   async function startHost() {
     if (quitRequested) return;
     const paths = buildIsolatedPaths(app.getPath('userData'));
+    const systemLocale = app.getPreferredSystemLanguages?.()?.[0] || app.getLocale?.() || '';
     fs.mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
-    globalThis.__agyLabPowertoolsPaths = paths;
+    const logStatus = createHostLogger(paths.dataDir);
+    logStatus(`starting powertools (locale=${systemLocale || 'default'})`);
+    globalThis.__agyLabPowertoolsPaths = { ...paths, systemLocale };
 
     const [{ startNativeIntegration }, { parseSessionData }, { createNativeDeclarationCache }] = await Promise.all([
       import(pathToFileURL(hostEntry).href),
@@ -158,7 +178,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
       scheduleRelaunch: () => ({ scheduled: false, reason: 'lab-managed' }),
       verifyRelaunch: async () => ({ scheduled: false, reason: 'lab-managed' }),
       installUpdate: async () => { throw new Error('请通过 AGY Lab 内置更新功能检查和安装更新'); },
-      onStatus: () => {},
+      onStatus: message => logStatus(message),
     });
     stopHost = stop;
     triggerCheck = () => { void stop.check?.().catch(() => {}); };

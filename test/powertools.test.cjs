@@ -254,6 +254,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const defaultSession = { name: 'default' };
   const app = new EventEmitter();
   app.getPath = name => (name === 'userData' ? userData : dir);
+  app.getPreferredSystemLanguages = () => ['zh-Hans-CN', 'en-CN'];
+  app.getLocale = () => 'zh-CN';
   app.isReady = () => true;
   const ipcMain = new EventEmitter();
 
@@ -284,6 +286,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     powertoolsDir: bundledDir,
     zhFile: path.join(dir, 'no-zh.js'),
   });
+  t.after(() => app.emit('will-quit'));
   assert.ok(handle && handle.bridge);
   app.emit('web-contents-created', {}, hub);
 
@@ -293,6 +296,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     await new Promise(resolve => setTimeout(resolve, 25));
   }
   assert.ok(injectedSource.includes('globalThis.__agyLabManaged=true'), 'injected script must set __agyLabManaged=true');
+  assert.match(injectedSource, /"language":"zh-CN"/, 'system locale zh-Hans-CN must default Powertools UI to zh-CN');
 
   let seq = 0;
   const callRpc = async (method, payload = {}) => {
@@ -354,9 +358,10 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(saved.betaThinkingEngine, 'free');
   assert.equal(saved.betaAiModel, '');
 
-  // Settings must be persisted strictly inside AGY Lab's userData directory.
-  const labSettingsFile = path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools', 'settings.json');
-  assert.ok(fs.existsSync(labSettingsFile), 'settings.json must be written inside Lab userData');
+  // Settings must be persisted inside AGY Lab's userData/powertools (outside plugin_data/, which language_server prunes).
+  const labSettingsFile = path.join(userData, 'powertools', 'settings.json');
+  assert.ok(fs.existsSync(labSettingsFile), 'settings.json must be written inside Lab userData/powertools');
+  assert.equal(fs.existsSync(path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools')), false);
 
   // Conflicting RPC families must be safely blocked or Lab-managed.
   const upd = await callRpc('update.autoCheck');
@@ -412,7 +417,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   // Custom CSS persists strictly inside Lab's dataDir.
   const cssRes = await callRpc('customCss.set', { css: 'body { color: inherit; }' });
   assert.equal(cssRes.ok, true);
-  assert.ok(cssRes.path.startsWith(path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools')));
+  assert.ok(cssRes.path.startsWith(path.join(userData, 'powertools')));
 
   // Clean shutdown on will-quit.
   app.emit('will-quit');

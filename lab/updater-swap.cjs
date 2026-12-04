@@ -265,23 +265,57 @@ function createElectronFetch(net) {
       const status = response.statusCode;
       const wrappedHeaders = makeHeaders(response.headers);
       // Buffer synchronously so data/end emitted before the caller awaits body/json is never lost.
+      // Avoid response.pipe(body): Node's pipe attaches its own error listener that rethrows on destroy(err).
       const body = new PassThrough();
+      let streamDone = false;
+      let streamError = null;
+      const detachAbort = () => {
+        if (streamDone) return;
+        streamDone = true;
+        signal?.removeEventListener('abort', onStreamAbort);
+      };
+      const failBody = err => {
+        detachAbort();
+        if (body.destroyed) return;
+        if (err && body.listenerCount('error') > 0) {
+          body.destroy(err);
+        } else {
+          streamError = err || null;
+          body.destroy();
+        }
+      };
       const onStreamAbort = () => {
         try { request.abort(); } catch { /* ignore */ }
-        body.destroy(signal?.reason || new Error('请求已取消。'));
+        failBody(signal?.reason || new Error('请求已取消。'));
       };
-      const detachAbort = () => signal?.removeEventListener('abort', onStreamAbort);
+      body.cancel = () => {
+        detachAbort();
+        try { request.abort(); } catch { /* ignore */ }
+        if (!body.destroyed) body.destroy();
+      };
       signal?.addEventListener('abort', onStreamAbort, { once: true });
+      response.on('data', chunk => {
+        if (!body.destroyed && !body.write(chunk)) response.pause?.();
+      });
+      body.on('drain', () => response.resume?.());
+      response.once('end', () => {
+        detachAbort();
+        if (!body.destroyed) body.end();
+      });
+      response.once('close', detachAbort);
       body.once('close', detachAbort);
       body.once('end', detachAbort);
-      response.on('error', err => body.destroy(err));
-      response.pipe(body);
+      response.on('error', err => failBody(err));
       finish(resolve)({
         ok: status >= 200 && status < 300,
         status,
         headers: wrappedHeaders,
         body,
         json: () => new Promise((resJson, rejJson) => {
+          if (streamError) {
+            rejJson(streamError);
+            return;
+          }
           const chunks = [];
           body.on('data', chunk => chunks.push(chunk));
           body.on('end', () => {
@@ -289,6 +323,9 @@ function createElectronFetch(net) {
             catch (err) { rejJson(err); }
           });
           body.on('error', rejJson);
+          body.once('close', () => {
+            if (streamError) rejJson(streamError);
+          });
         }),
       });
     });

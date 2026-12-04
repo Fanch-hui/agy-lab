@@ -547,3 +547,34 @@ test('readBuildInfo and evaluateDesktopUpdate preserve powertools variant and fl
   assert.equal(incompatible.status, 'update-available');
   assert.equal(incompatible.powertoolsIncompatible, true);
 });
+
+test('createElectronFetch does not emit unhandled TimeoutError on unconsumed 404 responses', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const fakeNet = {
+    request() {
+      const req = new EventEmitter();
+      req.setHeader = () => {};
+      req.abort = () => {};
+      req.end = () => {
+        setImmediate(() => {
+          const res = new PassThrough();
+          res.statusCode = 404;
+          res.headers = { 'content-type': 'text/plain' };
+          req.emit('response', res);
+          res.write('not found');
+          // Deliberately leave response open until AbortSignal.timeout fires without consumer reading body.
+        });
+      };
+      return req;
+    },
+  };
+  const electronFetch = swapMod.createElectronFetch(fakeNet);
+  const res = await electronFetch('https://github.com/Fanch-hui/agy-lab/releases/latest/download/update-manifest.json', {
+    signal: AbortSignal.timeout(30),
+  });
+  assert.equal(res.status, 404);
+  // Wait past the 30ms timeout without reading res.body — must NOT throw uncaught TimeoutError!
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(res.body.destroyed, true);
+});

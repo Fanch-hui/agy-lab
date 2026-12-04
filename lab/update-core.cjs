@@ -241,7 +241,10 @@ async function fetchLatestPrerelease({
     signal,
     allowLoopback,
   });
-  if (!response.ok) throw new Error(`检查预发布版本失败（HTTP ${response.status}）。`);
+  if (!response.ok) {
+    try { await response.body?.cancel?.(); } catch { /* ignore */ }
+    throw new Error(`检查预发布版本失败（HTTP ${response.status}）。`);
+  }
   const list = await response.json();
   if (!Array.isArray(list)) throw new Error('GitHub Releases 列表响应无效。');
   let best = null;
@@ -261,6 +264,7 @@ async function fetchLatestPrerelease({
       if (mRes.ok) {
         return { ...normalizeManifest(await mRes.json(), new URL(url).origin), prerelease: Boolean(best.prerelease) };
       }
+      try { await mRes.body?.cancel?.(); } catch { /* ignore */ }
     } catch (error) {
       if (signal?.aborted) throw error;
     }
@@ -290,6 +294,7 @@ async function fetchLatestRelease({
         const parsed = await response.json();
         return normalizeManifest(parsed, new URL(url).origin);
       }
+      try { await response.body?.cancel?.(); } catch { /* ignore */ }
       if (response.status !== 404) {
         manifestError = new Error(`读取更新清单失败（HTTP ${response.status}）。`);
       }
@@ -306,6 +311,7 @@ async function fetchLatestRelease({
     allowLoopback,
   });
   if (!response.ok) {
+    try { await response.body?.cancel?.(); } catch { /* ignore */ }
     throw manifestError ?? new Error(`检查更新失败（HTTP ${response.status}）。`);
   }
   return normalizeGithubRelease(await response.json());

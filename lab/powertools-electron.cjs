@@ -91,9 +91,11 @@ function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
     const onDestroyed = () => {
       tracked.delete(id);
       contents.removeListener?.('dom-ready', onDomReady);
+      contents.removeListener?.('did-finish-load', onDomReady);
       activeClients.get(id)?.close();
     };
     contents.on('dom-ready', onDomReady);
+    contents.on('did-finish-load', onDomReady);
     contents.once('destroyed', onDestroyed);
     if (isEligibleContents(contents, defaultSession)) notifyActivity();
   }
