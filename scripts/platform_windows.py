@@ -13,8 +13,10 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_UNPACKED_TREE_SHA256,
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, bundle_chinese, extract_zip_safely,
-    find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive, write_build_info,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES,
+    assert_ui_exclusive, bundle_chinese, bundle_powertools, extract_zip_safely,
+    find_asar, install_lab, patch_preload_powertools, run, sha256_file, tree_sha256,
+    verified_electron_archive, write_build_info,
 )
 from bundle_context import patch_context_cap
 from bundle_linux_server import bundle_linux_server
@@ -174,7 +176,8 @@ def read_app_version(app_root):
     return package.get("version")
 
 
-def build(source, archive, checksums, output, installer=None, zh_project=None, linux_server=None, ssh=True):
+def build(source, archive, checksums, output, installer=None, zh_project=None, linux_server=None, ssh=True, powertools_project=None):
+    assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
@@ -183,6 +186,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, l
         installer = installer.resolve(strict=True)
     if zh_project is not None:
         zh_project = zh_project.resolve(strict=True)
+    if powertools_project is not None:
+        powertools_project = powertools_project.resolve(strict=True)
     if linux_server is not None:
         linux_server = linux_server.resolve(strict=True)
     dist = (PROJECT_ROOT / "dist").resolve()
@@ -247,6 +252,9 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, l
         renderer_source = patch_renderer(server)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
+        if powertools_project is not None:
+            bundle_powertools(powertools_project, renderer_source, scratch, app_root)
+            patch_preload_powertools(app_root)
         strip_pe_signature(server)
         write_build_info(
             app_root,
@@ -255,6 +263,7 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, l
             arch="x64",
             electron_version=EXPECTED_ELECTRON_VERSION,
             zh=zh_project is not None,
+            powertools=powertools_project is not None,
             ssh=ssh,
             wsl=linux_server is not None and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES),
             google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
@@ -276,6 +285,7 @@ def main():
         help="optional official Antigravity Windows installer whose Google LLC signature is also verified",
     )
     parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
+    parser.add_argument("--powertools", type=Path, help="agy-powertools checkout built into the copy (mutually exclusive with --zh)")
     parser.add_argument(
         "--linux-server", "--wsl-server", dest="linux_server", type=Path,
         help="official Linux x64 language server of the same version; enables WSL workspaces and SSH hosts",
@@ -291,6 +301,7 @@ def main():
         arguments.zh,
         arguments.linux_server,
         arguments.ssh,
+        arguments.powertools,
     )
 
 

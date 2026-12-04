@@ -10,8 +10,9 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_UNPACKED_TREE_SHA256,
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, bundle_chinese, extract_zip_safely,
-    find_asar, install_lab, run, sha256_file, tree_sha256, verified_electron_archive, write_build_info,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, bundle_chinese,
+    bundle_powertools, extract_zip_safely, find_asar, install_lab, patch_preload_powertools,
+    run, sha256_file, tree_sha256, verified_electron_archive, write_build_info,
 )
 from bundle_linux_server import (
     LINUX_SERVER_NAME, LINUX_X64_SERVER_SHA256, patch_linux_server, write_linux_server_metadata,
@@ -61,13 +62,16 @@ def identify_verified_source(source):
     return version
 
 
-def build(source, archive, checksums, output, zh_project=None, ssh=True):
+def build(source, archive, checksums, output, zh_project=None, ssh=True, powertools_project=None):
+    assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
     if zh_project is not None:
         zh_project = zh_project.resolve(strict=True)
+    if powertools_project is not None:
+        powertools_project = powertools_project.resolve(strict=True)
     if not output.is_relative_to((PROJECT_ROOT / "dist").resolve()):
         raise RuntimeError("The preview directory must be built inside the project's dist directory")
     if output.is_relative_to(source):
@@ -111,6 +115,9 @@ def build(source, archive, checksums, output, zh_project=None, ssh=True):
         write_linux_server_metadata(server, app_root)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
+        if powertools_project is not None:
+            bundle_powertools(powertools_project, renderer_source, scratch, app_root)
+            patch_preload_powertools(app_root)
         write_build_info(
             app_root,
             antigravity_version=version,
@@ -118,6 +125,7 @@ def build(source, archive, checksums, output, zh_project=None, ssh=True):
             arch="x64",
             electron_version=EXPECTED_ELECTRON_VERSION,
             zh=zh_project is not None,
+            powertools=powertools_project is not None,
             ssh=ssh,
             wsl=False,
             google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
@@ -134,9 +142,13 @@ def main():
     parser.add_argument("--electron-checksums", type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
+    parser.add_argument("--powertools", type=Path, help="agy-powertools checkout built into the copy (mutually exclusive with --zh)")
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
     arguments = parser.parse_args()
-    build(arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output, arguments.zh, arguments.ssh)
+    build(
+        arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output,
+        arguments.zh, arguments.ssh, arguments.powertools,
+    )
 
 
 if __name__ == "__main__":

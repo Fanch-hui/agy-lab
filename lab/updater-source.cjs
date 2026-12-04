@@ -39,12 +39,14 @@ function readBuildInfo(labDir = __dirname) {
       arch: typeof parsed.arch === 'string' ? parsed.arch : process.arch,
       electronVersion: typeof parsed.electronVersion === 'string' ? parsed.electronVersion : null,
       zh: Boolean(parsed.zh),
+      powertools: Boolean(parsed.powertools) && !parsed.zh,
       ssh: parsed.ssh !== false,
       wsl: Boolean(parsed.wsl),
       googleImport: Boolean(parsed.googleImport),
     };
   }
   const hasZh = fs.existsSync(path.join(labDir, 'zh-runtime.js'));
+  const hasPowertools = !hasZh && fs.existsSync(path.join(labDir, 'powertools', 'lib', 'native-host.mjs'));
   const hasGoogle = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
   const hasLinuxServer = fs.existsSync(path.join(labDir, 'linux-server.json'));
   const hasWsl = fs.existsSync(path.join(labDir, 'wsl-nat.cjs'));
@@ -55,6 +57,7 @@ function readBuildInfo(labDir = __dirname) {
     arch: process.arch,
     electronVersion: null,
     zh: hasZh,
+    powertools: hasPowertools,
     ssh: process.platform === 'linux' ? true : hasLinuxServer,
     wsl: hasWsl,
     googleImport: hasGoogle,

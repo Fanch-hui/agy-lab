@@ -9,11 +9,13 @@ from pathlib import Path
 
 from bundle_base import INSTALLER_OAUTH_CONFIG, PROJECT_ROOT, WSL_HELPER_FILES, read_google_oauth_client
 from bundled_resources import (
-    MANIFEST, SSH_SERVER, ZH_SUBDIRS, find_zh_project, resolve_ssh_server, ssh_server_version, zh_files,
+    MANIFEST, SSH_SERVER, ZH_SUBDIRS, find_powertools_project, find_zh_project,
+    has_powertools_files, powertools_files, powertools_version, resolve_ssh_server,
+    ssh_server_version, zh_files,
 )
 
 
-def package_installer(output, google_import=False, ssh_server=None, zh_project=None, ssh=True):
+def package_installer(output, google_import=False, ssh_server=None, zh_project=None, ssh=True, powertools_project=None):
     client = None
     if google_import:
         client = read_google_oauth_client()
@@ -43,6 +45,12 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
             if zh_project is not None:
                 for source, relative in zh_files(zh_project):
                     archive.write(source, prefix + relative.as_posix())
+            if powertools_project is not None:
+                for source, relative in powertools_files(powertools_project):
+                    archive.write(source, prefix + relative.as_posix())
+                pt_ver = powertools_version(powertools_project)
+                if pt_ver:
+                    manifest["powertools_version"] = pt_ver
             archive.writestr(prefix + MANIFEST.as_posix(), json.dumps(manifest))
         staged.replace(output)
 
@@ -57,6 +65,17 @@ def resolve_bundles(ssh_server=None, zh_project=None, ssh=True):
     return ssh_server, zh_project
 
 
+def resolve_powertools_project(powertools_project=None):
+    """Resolve the Agy Powertools checkout to embed in the installer package."""
+    if powertools_project is None:
+        powertools_project = find_powertools_project()
+        if powertools_project is None:
+            raise RuntimeError("找不到 agy-powertools 检出目录，无法内嵌 Agy Powertools。请用 --powertools-project 指定或加 --no-powertools。")
+    if not has_powertools_files(powertools_project):
+        raise RuntimeError(f"Agy Powertools 目录缺少必要文件：{powertools_project}")
+    return powertools_project
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "dist/Antigravity-Lab-Installer.zip")
@@ -64,13 +83,18 @@ if __name__ == "__main__":
     parser.add_argument("--linux-server", type=Path, help="Linux x64 language server to embed for SSH")
     parser.add_argument("--no-ssh", action="store_true", help="build a slim package without SSH support or its language server")
     parser.add_argument("--zh-project", type=Path, help="antigravity-zh checkout to embed for the Chinese UI")
+    parser.add_argument("--powertools-project", type=Path, help="agy-powertools checkout to embed for Agy Powertools")
+    parser.add_argument("--no-powertools", action="store_true", help="omit Agy Powertools from the installer package")
     args = parser.parse_args()
     try:
         ssh_server, zh_project = resolve_bundles(args.linux_server, args.zh_project, ssh=not args.no_ssh)
         if zh_project is not None and not all((zh_project / name).is_dir() for name in ZH_SUBDIRS):
             raise RuntimeError(f"汉化项目缺少目录：{', '.join(name for name in ZH_SUBDIRS if not (zh_project / name).is_dir())}")
-        package_installer(args.output, google_import=args.google_import,
-                          ssh_server=ssh_server, zh_project=zh_project, ssh=not args.no_ssh)
+        powertools_project = None if args.no_powertools else resolve_powertools_project(args.powertools_project)
+        package_installer(
+            args.output, google_import=args.google_import, ssh_server=ssh_server,
+            zh_project=zh_project, ssh=not args.no_ssh, powertools_project=powertools_project,
+        )
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print(f"已生成安装包：{args.output}")

@@ -54,6 +54,7 @@ def build_manifest(
     tag_name=None,
     notes="",
     zh_compatible=None,
+    powertools_compatible=None,
     min_updater_version=None,
     repo_slug=REPO_SLUG,
 ):
@@ -89,6 +90,8 @@ def build_manifest(
     }
     if zh_compatible is not None:
         manifest["zhCompatible"] = sorted_versions(zh_compatible)
+    if powertools_compatible is not None:
+        manifest["powertoolsCompatible"] = sorted_versions(powertools_compatible)
     if min_updater_version:
         manifest["minUpdaterVersion"] = min_updater_version.lstrip("v")
     return manifest
@@ -102,6 +105,7 @@ def main():
     parser.add_argument("--tag", help="Override release tag (defaults to v<version>)")
     parser.add_argument("--notes-file", type=Path, help="Optional release notes markdown file")
     parser.add_argument("--zh-compatible", nargs="*", help="Antigravity versions verified compatible with bundled zh")
+    parser.add_argument("--powertools-compatible", nargs="*", help="Antigravity versions verified compatible with bundled Agy Powertools")
     parser.add_argument("--min-updater-version", help="Optional minimum in-app updater version required")
     args = parser.parse_args()
     notes = args.notes_file.read_text(encoding="utf-8") if args.notes_file else ""
@@ -111,6 +115,7 @@ def main():
         tag_name=args.tag,
         notes=notes,
         zh_compatible=args.zh_compatible,
+        powertools_compatible=args.powertools_compatible,
         min_updater_version=args.min_updater_version,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -32,9 +32,9 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 
 安装器识别原版、下载并校验缺少的构建材料，在本机生成独立应用；构建完成后即可打开安装位置中的 **Antigravity Lab**，不必保留安装器。macOS 首次可能弹出 Apple 命令行工具安装窗口，装好后回到安装器按回车。Windows 和 Linux 缺少合适的 Python 时会在解压目录内准备，缺少 Node.js 时各平台也会在此准备。首次下载需要联网。
 
-自定义位置的原版可通过 `--source` 指定。升级时安装器会保留已有的 Lab；要并排安装新版，可按提示选择另一个父目录，或传入 `--install-dir`。三个桌面包都会询问是否启用中文界面，回车保留英文；非交互安装默认使用英文。可用 `--zh` 指定自己的汉化项目，或用 `--no-zh` 关闭中文。支持的原版版本和 SSH 配置见[本地构建](#本地构建)。
+自定义位置的原版可通过 `--source` 指定。升级时安装器会保留已有的 Lab；要并排安装新版，可按提示选择另一个父目录，或传入 `--install-dir`。三个桌面包在交互安装时会提供界面模式选择（原版英文 / 中文界面 `antigravity-zh` / `Agy Powertools` 增强界面，中文界面与 Powertools 互斥只能二选一），回车默认英文；非交互安装默认英文。可用 `--zh` 或 `--powertools` 指定对应检出目录，或用 `--no-zh` / `--no-powertools` 关闭内置项。支持的原版版本和 SSH 配置见[本地构建](#本地构建)。
 
-制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个桌面包默认都内嵌中文资源，需要仓库旁有 `agy汉化补丁`（或用 `AGY_LAB_ZH_PROJECT` / `--zh-project` 指定）。标准版和 Google 导入版还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.38.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
+制作安装器 ZIP：在仓库根目录运行 `python3 scripts/package_installer.py`。三个桌面包默认内嵌中文资源和 `Agy Powertools` 资源，需要仓库旁有 `agy汉化补丁`（或 `AGY_LAB_ZH_PROJECT` / `--zh-project`）以及 `build/source/agy-powertools`（或仓库旁 `agy-powertools`、`AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`，可加 `--no-powertools` 省略）。标准版和 Google 导入版还内嵌 SSH 语言服务，需要 `build/source/linux-server-2.38.0/language_server-linux-x64`（或用 `AGY_LAB_LINUX_SERVER` / `--linux-server` 指定），脚本会按登记的哈希核验；生成精简版加 `--no-ssh`。RT 导入独立于上述资源，加 `--google-import` 并把客户端配置放在 `build/source/google-oauth-client.json` 或 `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`。例：
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
@@ -286,7 +286,18 @@ git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-z
 python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
 ```
 
-一键安装器已把汉化项目的 `src/`、`runtime/`、`locales/` 内嵌进 ZIP，安装时交互询问是否启用，无需自己检出；传入 `--zh /path/to/antigravity-zh` 则改用指定的检出目录，`--no-zh` 明确关闭。构建先运行汉化项目的界面兼容性检查，不通过即停止；Antigravity 出新版本后，需要等 antigravity-zh 适配该版本才能带中文界面构建。翻译脚本只在应用主界面文档准备就绪后运行，不开启调试端口，也不作用于内置浏览器标签页。
+一键安装器已把汉化项目的 `src/`、`runtime/`、`locales/` 内嵌进 ZIP，安装时交互选择界面模式（与 Agy Powertools 互斥，只能二选一），无需自己检出；传入 `--zh /path/to/antigravity-zh` 则改用指定的检出目录，`--no-zh` 明确关闭。构建先运行汉化项目的界面兼容性检查，不通过即停止；Antigravity 出新版本后，需要等 antigravity-zh 适配该版本才能带中文界面构建。翻译脚本只在应用主界面文档准备就绪后运行，不开启调试端口，也不作用于内置浏览器标签页。
+
+### 可选：Agy Powertools 增强界面（与中文界面互斥）
+
+支持在安装或构建时集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供内置 13 语言界面翻译、紧凑排版、流光动效、上下文圆环、用量统计面板、会话分支、消息原位编辑等功能。由于其自带界面翻译，与 `--zh` 中文补丁冲突，构建与安装时只能二选一：
+
+```sh
+git clone https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
+```
+
+AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity` 或原版钥匙串；与 Lab 冲突的多账号切换、免 TUN 代理重启、macOS/Windows 启动器、Powertools 独立自更新和外部子代理 MCP 入口已自动停用并由 AGY Lab 统一管理。内置更新器升级时会自动保留 Powertools 变体。
 
 ### 可选：上下文与用量面板
 

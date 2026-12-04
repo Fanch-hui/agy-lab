@@ -140,9 +140,9 @@ Start with a supported official Antigravity version. Extract the entire desktop 
 
 The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Programs` on Windows, and `~/.local/opt` on Linux. When upgrading, the installer keeps your existing Lab app. To install the new version alongside it, choose another parent directory when prompted or pass `--install-dir`. Use `--source` to locate a custom Antigravity installation.
 
-The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. All three desktop installers ask whether to enable the Chinese UI. Press Enter to keep English; non-interactive installs also default to English. Use `--zh` to point at your own translation checkout or `--no-zh` to turn it off. See [Local Build](#local-build) for supported versions and SSH setup.
+The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. During interactive installation, all three desktop installers let you pick one UI mode (Default English / Chinese UI `antigravity-zh` / `Agy Powertools` enhanced UI; Chinese UI and Powertools are mutually exclusive). Press Enter to keep English; non-interactive installs also default to English. Pass `--zh` or `--powertools` to select/override a checkout, or `--no-zh` / `--no-powertools` to skip bundled resources. See [Local Build](#local-build) for supported versions and SSH setup.
 
-To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed the Chinese resources, so they need `agy汉化补丁` next to the repository (or `AGY_LAB_ZH_PROJECT` / `--zh-project`). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.38.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
+To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed both the Chinese UI resources (`agy汉化补丁` next to the repository, or `AGY_LAB_ZH_PROJECT` / `--zh-project`) and `Agy Powertools` (`build/source/agy-powertools` or `agy-powertools` next to the repo, or `AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`; pass `--no-powertools` to omit). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.38.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
@@ -281,7 +281,18 @@ git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-z
 python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
 ```
 
-The one-click installer embeds the localization project's `src/`, `runtime/`, and `locales/` in the ZIP and asks whether to enable Chinese at install time; no checkout is needed. Pass `--zh /path/to/antigravity-zh` to use your own checkout instead, or `--no-zh` to turn Chinese off. The build runs the localization project's UI compatibility check first and stops if it fails; after a new version of Antigravity is released, wait until `antigravity-zh` supports that version before building with the Chinese UI. The translation script runs only after the main UI document is ready, opens no debugging ports, and does not affect built-in browser tabs.
+The one-click installer embeds the localization project's `src/`, `runtime/`, and `locales/` in the ZIP and offers a mutually-exclusive UI choice at install time (Chinese UI vs. Agy Powertools); no checkout is needed. Pass `--zh /path/to/antigravity-zh` to use your own checkout instead, or `--no-zh` to turn Chinese off. The build runs the localization project's UI compatibility check first and stops if it fails; after a new version of Antigravity is released, wait until `antigravity-zh` supports that version before building with the Chinese UI. The translation script runs only after the main UI document is ready, opens no debugging ports, and does not affect built-in browser tabs.
+
+### Optional: Agy Powertools Enhanced UI (Mutually Exclusive with Chinese UI)
+
+You can opt into integrating the open-source [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) project (MIT license) at install or build time for its built-in 13-language UI localization, compact layout, border beams, context ring, usage dashboard, session branching, and in-place message editing. Because it bundles its own localization engine, it is mutually exclusive with `--zh`:
+
+```sh
+git clone https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
+```
+
+At build time, AGY Lab adapts Powertools to run over an in-process Electron IPC bridge without opening any CDP debugging port, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside AGY Lab's own profile directory so original `~/.gemini/antigravity` data and keychains are never touched. Conflicting modules (multi-account keychain switching, no-TUN proxy relaunch, macOS/Windows direct launchers, standalone self-updater, and external subagent MCP wiring) are disabled in favor of AGY Lab's own native managers, and the built-in updater preserves the Powertools variant across upgrades.
 
 ### Optional: Context & Usage Panel
 

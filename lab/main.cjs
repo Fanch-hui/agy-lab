@@ -8,6 +8,7 @@ const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
 const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
 require('./zh.cjs').enableChinese(app, session);
+require('./powertools.cjs').enablePowertools(app, session, ipcMain);
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));

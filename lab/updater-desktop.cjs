@@ -208,18 +208,22 @@ function createDesktopUpdater(deps) {
       return;
     }
 
-    let useZh = forceEnglish ? false : buildInfo.zh;
+    let useZh = forceEnglish ? false : Boolean(buildInfo.zh);
+    let usePowertools = forceEnglish ? false : (!useZh && Boolean(buildInfo.powertools));
     if (!forceEnglish) {
       if (evaluation.zhIncompatible) {
         if (!await dialogs.promptZhIncompatible(evaluation)) return;
         useZh = false;
+      } else if (evaluation.powertoolsIncompatible) {
+        if (!await dialogs.promptPowertoolsIncompatible(evaluation)) return;
+        usePowertools = false;
       } else if (!await dialogs.promptConfirmUpdate(evaluation)) {
         return;
       }
     }
 
     let result;
-    busyPromise = runDownloadAndBuild({ evaluation, target, localSource, buildInfo, useZh });
+    busyPromise = runDownloadAndBuild({ evaluation, target, localSource, buildInfo, useZh, usePowertools });
     try {
       result = await busyPromise;
     } finally {
@@ -230,7 +234,7 @@ function createDesktopUpdater(deps) {
     }
   }
 
-  async function runDownloadAndBuild({ evaluation, target, localSource, buildInfo, useZh }) {
+  async function runDownloadAndBuild({ evaluation, target, localSource, buildInfo, useZh, usePowertools }) {
     const userData = getUserData();
     const workBase = path.join(updaterDir(userData), 'work');
     const cacheDir = cacheDirectory();
@@ -280,6 +284,7 @@ function createDesktopUpdater(deps) {
         '--cache-dir', cacheDir,
         '--output-staged', stagedPath,
         useZh ? '--zh' : '--no-zh',
+        usePowertools ? '--powertools' : '--no-powertools',
         buildInfo.ssh ? '--ssh' : '--no-ssh',
         '--json-progress',
       ];
@@ -308,6 +313,8 @@ function createDesktopUpdater(deps) {
       if (controller.signal.aborted) return;
       if (useZh && /not compatible with the Chinese UI/i.test(error.message)) {
         retryEnglish = await dialogs.promptZhIncompatible(evaluation);
+      } else if (usePowertools && /not compatible with Agy Powertools/i.test(error.message)) {
+        retryEnglish = await dialogs.promptPowertoolsIncompatible(evaluation);
       } else {
         console.error('[agy-lab:updater] 更新失败:', error.message);
         if (!headlessMode) await dialogs.showBuildError(error.message, logPath);

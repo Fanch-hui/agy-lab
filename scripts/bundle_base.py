@@ -90,11 +90,56 @@ def verified_electron_archive(archive, checksums):
         raise RuntimeError("Electron archive checksum does not match the official manifest")
 
 
+def assert_ui_exclusive(zh, powertools):
+    if zh and powertools:
+        raise RuntimeError("不能同时启用中文界面（--zh）和 Agy Powertools（--powertools），请二选一。")
+
+
 def bundle_chinese(project, renderer_source, scratch, app_root):
     renderer = scratch / "renderer-main.js"
     renderer.write_text(renderer_source, encoding="utf-8")
     run("node", PROJECT_ROOT / "scripts" / "zh_bundle.mjs", project, renderer,
         app_root / "dist" / "lab" / "zh-runtime.js")
+
+
+def bundle_powertools(project, renderer_source, scratch, app_root):
+    renderer = scratch / "renderer-main.js"
+    renderer.write_text(renderer_source, encoding="utf-8")
+    run("node", PROJECT_ROOT / "scripts" / "powertools_bundle.mjs", project, renderer,
+        app_root / "dist" / "lab" / "powertools")
+
+
+POWERTOOLS_PRELOAD_MARKER = "// AGY Lab Powertools IPC bridge (no CDP port)."
+POWERTOOLS_PRELOAD_SNIPPET = f"""
+{POWERTOOLS_PRELOAD_MARKER}
+(() => {{
+    const {{ contextBridge, ipcRenderer }} = require('electron');
+    if (typeof window === 'undefined' || window !== window.top) return;
+    const isLoopbackHttps = () => location.protocol === 'https:'
+        && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+    contextBridge.exposeInMainWorld('__agyPowertoolsHost', (payload) => {{
+        if (typeof payload === 'string' && isLoopbackHttps()) {{
+            ipcRenderer.send('agy-lab:powertools-host', payload);
+        }}
+    }});
+    contextBridge.exposeInMainWorld('__agyPowertoolsPasteHost', (payload) => {{
+        if (typeof payload === 'string' && isLoopbackHttps()) {{
+            ipcRenderer.send('agy-lab:powertools-paste-host', payload);
+        }}
+    }});
+}})();
+"""
+
+
+def patch_preload_powertools(app_root):
+    path = app_root / "dist" / "preload.js"
+
+    def transform(source):
+        if POWERTOOLS_PRELOAD_MARKER in source:
+            return source
+        return source.rstrip() + "\n" + POWERTOOLS_PRELOAD_SNIPPET
+
+    update_file(path, transform)
 
 
 def find_asar(search_path=None, environment=None):
@@ -545,7 +590,9 @@ def read_lab_version():
 
 def write_build_info(
     app_root, *, antigravity_version, platform_name, arch, electron_version, zh, ssh, wsl, google_import,
+    powertools=False,
 ):
+    assert_ui_exclusive(zh, powertools)
     info = {
         "labVersion": read_lab_version(),
         "antigravityVersion": antigravity_version,
@@ -553,6 +600,7 @@ def write_build_info(
         "arch": arch,
         "electronVersion": electron_version,
         "zh": bool(zh),
+        "powertools": bool(powertools),
         "ssh": bool(ssh),
         "wsl": bool(wsl),
         "googleImport": bool(google_import),

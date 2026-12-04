@@ -194,6 +194,8 @@ function normalizeManifest(raw, origin = 'https://github.com') {
     supportedAntigravity: raw.supportedAntigravity && typeof raw.supportedAntigravity === 'object'
       ? raw.supportedAntigravity : null,
     zhCompatible: Array.isArray(raw.zhCompatible) ? raw.zhCompatible.filter(v => typeof v === 'string') : null,
+    powertoolsCompatible: Array.isArray(raw.powertoolsCompatible)
+      ? raw.powertoolsCompatible.filter(v => typeof v === 'string') : null,
     sshServerVersion: typeof raw.sshServerVersion === 'string' ? raw.sshServerVersion.trim() : null,
     cliSupportedVersion: typeof raw.cliSupportedVersion === 'string' ? raw.cliSupportedVersion.trim() : null,
     oauthConfigUpdatedAt: typeof raw.oauthConfigUpdatedAt === 'string' ? raw.oauthConfigUpdatedAt : null,
@@ -219,6 +221,7 @@ function normalizeGithubRelease(raw) {
     electronVersion: null,
     supportedAntigravity: null,
     zhCompatible: null,
+    powertoolsCompatible: null,
     sshServerVersion: null,
     cliSupportedVersion: null,
     oauthConfigUpdatedAt: null,
@@ -412,6 +415,10 @@ function evaluateDesktopUpdate({
     buildInfo.zh && Array.isArray(release.zhCompatible) && sourceVersion &&
     !release.zhCompatible.includes(sourceVersion),
   );
+  const powertoolsIncompatible = Boolean(
+    buildInfo.powertools && Array.isArray(release.powertoolsCompatible) && sourceVersion &&
+    !release.powertoolsCompatible.includes(sourceVersion),
+  );
   const sshServerMismatch = Boolean(
     buildInfo.ssh && buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
     release.sshServerVersion && sourceVersion && release.sshServerVersion !== sourceVersion,
@@ -425,6 +432,7 @@ function evaluateDesktopUpdate({
     targetAg: sourceVersion || currentAg,
     asset,
     zhIncompatible,
+    powertoolsIncompatible,
     sshServerMismatch,
     release,
   };

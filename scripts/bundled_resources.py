@@ -1,4 +1,4 @@
-"""Locate the SSH server and Chinese UI resources bundled inside the installer ZIP."""
+"""Locate the SSH server, Chinese UI, and Agy Powertools resources bundled inside the installer ZIP."""
 
 import json
 import os
@@ -10,10 +10,22 @@ from bundle_linux_server import BUNDLED_SERVER_NAME, LINUX_X64_SERVER_SHA256
 BUNDLED_ROOT = Path("bundled")
 SSH_SERVER = BUNDLED_ROOT / "linux-server" / BUNDLED_SERVER_NAME
 ZH_ROOT = BUNDLED_ROOT / "zh"
+POWERTOOLS_ROOT = BUNDLED_ROOT / "powertools"
 MANIFEST = BUNDLED_ROOT / "manifest.json"
 ZH_SUBDIRS = ("src", "runtime", "locales")
+POWERTOOLS_REQUIRED = (
+    "package.json",
+    "LICENSE",
+    "lib/native-host.mjs",
+    "lib/native-ui.js",
+    "lib/native-panels.js",
+    "lib/native-i18n.js",
+    "lib/native-bindings.js",
+    "lib/native-client.js",
+)
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"
 ZH_PROJECT_ENV = "AGY_LAB_ZH_PROJECT"
+POWERTOOLS_PROJECT_ENV = "AGY_LAB_POWERTOOLS_PROJECT"
 
 
 def resolve_ssh_server(path=None):
@@ -61,6 +73,47 @@ def zh_files(project):
         for path in sorted(directory.rglob("*")):
             if path.is_file():
                 yield path, ZH_ROOT / name / path.relative_to(directory)
+
+
+def has_powertools_files(project):
+    return all((project / relative).is_file() for relative in POWERTOOLS_REQUIRED)
+
+
+def find_powertools_project():
+    override = os.environ.get(POWERTOOLS_PROJECT_ENV)
+    candidates = [Path(override)] if override else [
+        PROJECT_ROOT.parent / "agy-powertools",
+        PROJECT_ROOT / "build" / "source" / "agy-powertools",
+    ]
+    for candidate in candidates:
+        if has_powertools_files(candidate):
+            return candidate
+    return None
+
+
+def powertools_version(project):
+    try:
+        data = json.loads((project / "package.json").read_text(encoding="utf-8"))
+        version = data.get("version")
+        return version.strip() if isinstance(version, str) and version.strip() else None
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
+def powertools_files(project):
+    """Yield (source, archive path) for the Agy Powertools runtime files."""
+    lib_dir = project / "lib"
+    for path in sorted(lib_dir.rglob("*")):
+        if path.is_file() and path.name != ".DS_Store":
+            yield path, POWERTOOLS_ROOT / "lib" / path.relative_to(lib_dir)
+    for name in ("package.json", "project.json", "LICENSE"):
+        path = project / name
+        if path.is_file():
+            yield path, POWERTOOLS_ROOT / name
+    for doc_name in ("CUSTOM_CSS.md", "SYNC_AGENT.md"):
+        path = project / "docs" / doc_name
+        if path.is_file():
+            yield path, POWERTOOLS_ROOT / "docs" / doc_name
 
 
 def read_manifest():

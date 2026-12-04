@@ -1,0 +1,197 @@
+'use strict';
+
+// Optional Agy Powertools integration (MIT, WhiteBr1ck/agy-powertools). Mutually exclusive with
+// the built-in Chinese UI (zh-runtime.js). Runs entirely inside AGY Lab's isolated userData
+// profile using the in-process Electron bridge (no CDP port, no original keychain/config access).
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { createElectronBridge } = require('./powertools-electron.cjs');
+
+const POWERTOOLS_DIR = path.join(__dirname, 'powertools');
+const ZH_RUNTIME_FILE = path.join(__dirname, 'zh-runtime.js');
+
+function readPrecomputedNames(filePath) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    if (parsed?.format === 1 && Array.isArray(parsed.names) && parsed.names.length > 0) {
+      return parsed.names;
+    }
+  } catch { /* fall back to isolated runtime discovery */ }
+  return null;
+}
+
+function createDisabledAccountStubs() {
+  const unsupported = () => {
+    throw new Error('请在 AGY Lab「账号与模型连接」中管理 Google 账号');
+  };
+  return {
+    accountsStore: {
+      canRecordQuota: (_email, { multiAccountEnabled = false } = {}) => !multiAccountEnabled,
+      count: () => 0,
+      list: () => ({ accounts: [], activeId: '', vaultSupported: false, labManaged: true }),
+      listAsync: async () => ({ accounts: [], activeId: '', vaultSupported: false, labManaged: true }),
+      syncActive: () => ({ accounts: [], activeId: '', vaultSupported: false, canRecordQuota: true, labManaged: true }),
+      syncActiveAsync: async () => ({ accounts: [], activeId: '', vaultSupported: false, canRecordQuota: true, labManaged: true }),
+      prepareAdd: unsupported,
+      completeAdd: unsupported,
+      switchAccount: unsupported,
+      renameAccount: unsupported,
+      setDisabled: unsupported,
+      reorderAccounts: unsupported,
+      refreshCredentials: unsupported,
+      refreshCredentialsAsync: unsupported,
+      refreshLocalQuotas: unsupported,
+      removeAccount: unsupported,
+      pickAutoSwitch: () => ({ candidate: null, candidates: [], cooldownRemainingMs: 0 }),
+    },
+    sshHostAccountsStore: {
+      canRecordQuota: () => false,
+      list: async () => ({ accounts: [], activeId: '', vaultSupported: false, labManaged: true }),
+      syncActive: async () => ({ accounts: [], activeId: '', vaultSupported: false, labManaged: true }),
+      prepareAdd: unsupported,
+      completeAdd: unsupported,
+      switchAccount: unsupported,
+      renameAccount: unsupported,
+      setDisabled: unsupported,
+      reorderAccounts: unsupported,
+      refreshCredentials: unsupported,
+      refreshLocalQuotas: unsupported,
+      removeAccount: unsupported,
+      pickAutoSwitch: async () => ({ candidate: null, candidates: [], cooldownRemainingMs: 0 }),
+    },
+    externalAgent: {
+      listWorkers: async () => ({ ok: true, enabled: false, active: [], recent: [], workers: [], labManaged: true }),
+      getWorkerStatus: () => ({ ok: true, enabled: false, active: [], recent: [], labManaged: true }),
+      getSessionDetail: () => ({ ok: false, error: '已由 AGY Lab 原生功能替代', labManaged: true }),
+      continueWorker: async () => ({ ok: false, error: '已由 AGY Lab 原生功能替代', labManaged: true }),
+      abortWorker: () => ({ ok: false, labManaged: true }),
+      clearRecentWorkers: () => ({ ok: true, cleared: 0 }),
+      deleteSession: () => ({ ok: false, labManaged: true }),
+    },
+    launcherDisabled: {
+      inspect: () => ({ supported: false, installed: false, labManaged: true }),
+      create: () => ({ ok: false, supported: false, labManaged: true }),
+      remove: () => ({ ok: false, supported: false, labManaged: true }),
+      reveal: () => ({ ok: false, supported: false, labManaged: true }),
+    },
+  };
+}
+
+function buildIsolatedPaths(userDataDir) {
+  const appDataDir = path.join(userDataDir, 'gemini', 'agy-lab');
+  const dataDir = path.join(appDataDir, 'plugin_data', 'agy-powertools');
+  return { userDataDir, appDataDir, dataDir };
+}
+
+function enablePowertools(app, session, ipcMain, options = {}) {
+  const powertoolsDir = options.powertoolsDir || POWERTOOLS_DIR;
+  const hostEntry = path.join(powertoolsDir, 'lib', 'native-host.mjs');
+  const parserEntry = path.join(powertoolsDir, 'lib', 'session-parser.mjs');
+  const cacheEntry = path.join(powertoolsDir, 'lib', 'native-cache.mjs');
+  const declaredFile = path.join(powertoolsDir, 'declared-names.json');
+  const zhFile = options.zhFile ?? ZH_RUNTIME_FILE;
+
+  if (!fs.existsSync(hostEntry)) return false;
+  if (fs.existsSync(zhFile)) {
+    console.error('[agy-lab] Powertools disabled: cannot coexist with Chinese UI (zh-runtime.js).');
+    return false;
+  }
+
+  let stopHost = null;
+  let quitRequested = false;
+  let triggerCheck = () => {};
+
+  const bridge = createElectronBridge({
+    app,
+    session,
+    ipcMain,
+    onTargetActivity: () => triggerCheck(),
+  });
+
+  async function startHost() {
+    if (quitRequested) return;
+    const paths = buildIsolatedPaths(app.getPath('userData'));
+    fs.mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
+    globalThis.__agyLabPowertoolsPaths = paths;
+
+    const [{ startNativeIntegration }, { parseSessionData }, { createNativeDeclarationCache }] = await Promise.all([
+      import(pathToFileURL(hostEntry).href),
+      import(pathToFileURL(parserEntry).href),
+      import(pathToFileURL(cacheEntry).href),
+    ]);
+    if (quitRequested) return;
+
+    const precomputed = readPrecomputedNames(declaredFile);
+    const fallbackDiscover = createNativeDeclarationCache({
+      directory: path.join(paths.dataDir, 'native-components'),
+    });
+    const discover = async (origin, discoverOpts = {}) => {
+      if (precomputed && !discoverOpts.force && discoverOpts.cacheScope !== 'ssh') {
+        return [...precomputed];
+      }
+      return fallbackDiscover(origin, discoverOpts);
+    };
+
+    const stubs = createDisabledAccountStubs();
+    const isolatedEnv = {
+      ...process.env,
+      ANTIGRAVITY_USER_DATA_DIR: paths.userDataDir,
+      ANTIGRAVITY_APP_DATA_DIR: paths.appDataDir,
+    };
+
+    const stop = startNativeIntegration({
+      parseSessionData,
+      dataDir: paths.dataDir,
+      pluginDir: powertoolsDir,
+      env: isolatedEnv,
+      labMode: true,
+      listTargets: () => bridge.listTargets(),
+      connect: url => bridge.connect(url),
+      discover,
+      accountsStore: stubs.accountsStore,
+      sshHostAccountsStore: stubs.sshHostAccountsStore,
+      externalAgent: stubs.externalAgent,
+      macLauncher: stubs.launcherDisabled,
+      windowsLauncher: stubs.launcherDisabled,
+      scheduleRelaunch: () => ({ scheduled: false, reason: 'lab-managed' }),
+      verifyRelaunch: async () => ({ scheduled: false, reason: 'lab-managed' }),
+      installUpdate: async () => { throw new Error('请通过 AGY Lab 内置更新功能检查和安装更新'); },
+      onStatus: () => {},
+    });
+    stopHost = stop;
+    triggerCheck = () => { void stop.check?.().catch(() => {}); };
+    if (quitRequested) {
+      await stop().catch(() => {});
+    } else {
+      triggerCheck();
+    }
+  }
+
+  const startWhenReady = () => {
+    void startHost().catch(error => {
+      console.error('[agy-lab] Powertools failed to start:', error?.message || error);
+    });
+  };
+  if (app.isReady?.()) startWhenReady();
+  else app.once('ready', startWhenReady);
+
+  app.once('will-quit', () => {
+    quitRequested = true;
+    const stop = stopHost;
+    stopHost = null;
+    if (stop) void stop().catch(() => {});
+    bridge.dispose();
+  });
+
+  return { bridge, ready: () => stopHost };
+}
+
+module.exports = {
+  POWERTOOLS_DIR,
+  buildIsolatedPaths,
+  createDisabledAccountStubs,
+  enablePowertools,
+  readPrecomputedNames,
+};

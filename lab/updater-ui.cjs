@@ -185,6 +185,19 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       if (response === 2) openRelease(evaluation.release.releaseUrl);
       return response === 1;
     },
+    async promptPowertoolsIncompatible(evaluation) {
+      const { response } = await show({
+        type: 'warning',
+        title: 'Agy Powertools 暂未适配',
+        message: `AGY Lab v${evaluation.release.labVersion} 内置的 Agy Powertools 暂未适配 Antigravity ${evaluation.targetAg}`,
+        detail: '可以暂缓更新等待适配，或先以原版英文界面更新。',
+        buttons: ['暂缓更新', '以英文界面更新', '查看发布说明'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (response === 2) openRelease(evaluation.release.releaseUrl);
+      return response === 1;
+    },
     async showManualStaged(displayVersion, targetPath, stagedPath) {
       const { response } = await show({
         type: 'info',

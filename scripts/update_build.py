@@ -11,9 +11,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_base import DISPLAY_NAME, PROJECT_ROOT, read_lab_version  # noqa: E402
+from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, read_lab_version  # noqa: E402
 from bundled_resources import bundled_server  # noqa: E402
-from install import bundled_zh, publish, source_version  # noqa: E402
+from install import bundled_powertools, bundled_zh, publish, source_version  # noqa: E402
 from installer_dependencies import cache_linux_server, cached_linux_server, prepare_dependencies  # noqa: E402
 
 
@@ -33,7 +33,10 @@ def resolve_linux_server(version, requested, cache_dir):
     return cached_linux_server(version, cache_dir)
 
 
-def update_build(source, cache_dir, output_staged, *, zh=False, ssh=True, linux_server=None, json_progress=False):
+def update_build(
+    source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, linux_server=None, json_progress=False,
+):
+    assert_ui_exclusive(zh, powertools)
     source = Path(source).expanduser().resolve()
     cache_dir = Path(cache_dir).expanduser().resolve()
     output_staged = Path(output_staged).expanduser().resolve()
@@ -53,6 +56,12 @@ def update_build(source, cache_dir, output_staged, *, zh=False, ssh=True, linux_
         zh_dir = bundled_zh()
         if zh_dir is None:
             raise RuntimeError("当前更新包未内置中文界面资源。")
+
+    powertools_dir = None
+    if powertools:
+        powertools_dir = bundled_powertools()
+        if powertools_dir is None:
+            raise RuntimeError("当前更新包未内置 Agy Powertools 资源。")
 
     resolved_server = None
     if ssh and sys.platform != "linux":
@@ -82,6 +91,8 @@ def update_build(source, cache_dir, output_staged, *, zh=False, ssh=True, linux_
         ]
         if zh_dir is not None:
             command.extend(["--zh", str(zh_dir)])
+        if powertools_dir is not None:
+            command.extend(["--powertools", str(powertools_dir)])
         if resolved_server is not None:
             command.extend(["--linux-server", str(resolved_server)])
         if not ssh:
@@ -105,6 +116,7 @@ def update_build(source, cache_dir, output_staged, *, zh=False, ssh=True, linux_
         "labVersion": read_lab_version(),
         "antigravityVersion": version,
         "zh": zh_dir is not None,
+        "powertools": powertools_dir is not None,
         "ssh": ssh,
     }
     emit(json_progress, "done", "新版本已就绪。", **result)
@@ -119,6 +131,9 @@ def main():
     parser.add_argument("--zh", dest="zh", action="store_true", help="Enable bundled Chinese UI")
     parser.add_argument("--no-zh", dest="zh", action="store_false", help="Disable Chinese UI")
     parser.set_defaults(zh=False)
+    parser.add_argument("--powertools", dest="powertools", action="store_true", help="Enable bundled Agy Powertools UI")
+    parser.add_argument("--no-powertools", dest="powertools", action="store_false", help="Disable Agy Powertools UI")
+    parser.set_defaults(powertools=False)
     parser.add_argument("--ssh", dest="ssh", action="store_true", help="Enable SSH / WSL support")
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="Disable SSH / WSL support")
     parser.set_defaults(ssh=True)
@@ -131,6 +146,7 @@ def main():
             args.cache_dir,
             args.output_staged,
             zh=args.zh,
+            powertools=args.powertools,
             ssh=args.ssh,
             linux_server=args.linux_server,
             json_progress=args.json_progress,

@@ -513,3 +513,37 @@ test('CLI updater checks, downloads verified zip, and updates an installed porta
   assert.equal(JSON.parse(fs.readFileSync(path.join(cliDir, 'install.json'), 'utf8')).labVersion, '0.10.0');
   assert.equal(cliUpdate.cachedUpdateNotice(dataDir, { labVersion: '0.10.0' }), null);
 });
+
+test('readBuildInfo and evaluateDesktopUpdate preserve powertools variant and flag incompatibility', t => {
+  const dir = makeTempDir(t);
+  fs.writeFileSync(path.join(dir, 'build-info.json'), JSON.stringify({
+    labVersion: '0.9.6',
+    antigravityVersion: '2.38.0',
+    platform: 'darwin',
+    arch: 'arm64',
+    zh: false,
+    powertools: true,
+    ssh: false,
+    wsl: false,
+    googleImport: false,
+  }));
+  const info = sourceMod.readBuildInfo(dir);
+  assert.equal(info.zh, false);
+  assert.equal(info.powertools, true);
+
+  const release = core.normalizeManifest({
+    labVersion: '0.10.0',
+    supportedAntigravity: { 'darwin-arm64': ['2.38.0', '2.39.0'] },
+    powertoolsCompatible: ['2.38.0'],
+    assets: {
+      [core.DESKTOP_ASSETS.lite]: { size: 100, sha256: 'a'.repeat(64) },
+    },
+  });
+  const incompatible = core.evaluateDesktopUpdate({
+    buildInfo: info,
+    release,
+    localSource: { path: '/Applications/Antigravity.app', version: '2.39.0' },
+  });
+  assert.equal(incompatible.status, 'update-available');
+  assert.equal(incompatible.powertoolsIncompatible, true);
+});
