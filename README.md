@@ -295,7 +295,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git
 cd agy-context-speed
-git switch --detach 58ea9dd
+git switch --detach d4344b1
 git apply -p1 /path/to/agy-lab/plugins/agy-context-speed.lab.patch
 ```
 
