@@ -326,6 +326,12 @@ async function adaptFrontendModules(libDir) {
     );
     src = replaceOnce(
       src,
+      "        h(UP,{label:text('启用多设备用量同步','Enable multi-device usage sync'),description:text('默认关闭。通过共享目录或 SSH 汇总多台设备的用量统计，不同步聊天内容。','Disabled by default. Merge usage stats across devices via a shared folder or SSH without syncing chat text.'),",
+      "        h(UP,{label:text('启用多设备用量同步','Enable multi-device usage sync'),description:globalThis.__agyLabManaged?text('默认关闭。通过本地共享目录汇总多台设备的用量统计，不同步聊天内容。','Disabled by default. Merge usage stats across devices via a shared folder without syncing chat text.'):text('默认关闭。通过共享目录或 SSH 汇总多台设备的用量统计，不同步聊天内容。','Disabled by default. Merge usage stats across devices via a shared folder or SSH without syncing chat text.'),",
+      'native-panels.js sync description',
+    );
+    src = replaceOnce(
+      src,
       "          h('label',{className:'pt-proxy-field'},\n            h('div',{className:'pt-proxy-field-head'},\n              h('span',{className:'pt-proxy-field-label'},text('远端 SSH 主机（可选）','Remote SSH hosts (optional)')),",
       "          !globalThis.__agyLabManaged&&h('label',{className:'pt-proxy-field'},\n            h('div',{className:'pt-proxy-field-head'},\n              h('span',{className:'pt-proxy-field-label'},text('远端 SSH 主机（可选）','Remote SSH hosts (optional)')),",
       'native-panels.js hide syncSshHosts input',
@@ -359,6 +365,18 @@ async function adaptFrontendModules(libDir) {
       '        const matched=trimmedQuery?sec.items.filter(it=>matchesSearch(it.search)):sec.items;',
       '        const visibleItems=globalThis.__agyLabManaged?sec.items.filter(it=>!labHiddenItems.has(it.id)):sec.items;\n        const matched=trimmedQuery?visibleItems.filter(it=>matchesSearch(it.search)):visibleItems;',
       'native-panels.js hide conflicting items',
+    );
+    src = replaceOnce(
+      src,
+      "                    h('div',{className:'pt-bubble-head pt-beam-subrow pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('显示方式','Display mode'))),",
+      "                    h('div',{className:globalThis.__agyLabManaged?'pt-bubble-head pt-sub-toggle-row':'pt-bubble-head pt-beam-subrow pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('显示方式','Display mode'))),",
+      'native-panels.js betaThinkingDisplay top row styling',
+    );
+    src = replaceOnce(
+      src,
+      '      const aboutSearchTerms=[',
+      "      const aboutSearchTerms=globalThis.__agyLabManaged?[text('关于','About'),'About','Agy Powertools','MIT']:[",
+      'native-panels.js aboutSearchTerms',
     );
     return replaceOnce(
       src,
