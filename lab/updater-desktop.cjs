@@ -52,7 +52,7 @@ function createDesktopUpdater(deps) {
     getExecPath = () => process.execPath,
     getAppVersion = () => '0.0.0',
     quitApp,
-    killLanguageServer = async () => {},
+    prepareQuit = () => {},
     fetchImpl,
     resolveProxy,
     syncMenu = () => {},
@@ -316,7 +316,7 @@ function createDesktopUpdater(deps) {
         toVersion: planInput.toVersion,
         platform,
       });
-      try { await killLanguageServer(); } catch { /* ignore */ }
+      try { prepareQuit(); } catch { /* ignore */ }
       swapLauncher({
         pythonCmd: planInput.pythonCmd,
         helperPath,
@@ -461,9 +461,10 @@ function getDesktopSingleton() {
     getAppPath: () => app.getAppPath(),
     getAppVersion: () => app.getVersion(),
     quitApp: () => app.quit(),
-    killLanguageServer: async () => {
-      const { killLanguageServer } = require('../languageServer');
-      if (typeof killLanguageServer === 'function') await killLanguageServer();
+    prepareQuit: () => {
+      try {
+        require('../utils').setShowQuitConfirmation?.(false);
+      } catch { /* ignore */ }
     },
     fetchImpl: (...args) => net.fetch(...args),
     resolveProxy: url => session.defaultSession.resolveProxy(url),

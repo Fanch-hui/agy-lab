@@ -289,7 +289,7 @@ test('desktop updater state machine drives native states from check through down
   const states = [];
   const menuUpdates = [];
   let lastState = { type: UpdateState.Idle };
-  let killedLs = false;
+  let preparedQuit = false;
   let quitCalled = false;
   let launchedSwap = null;
 
@@ -300,7 +300,7 @@ test('desktop updater state machine drives native states from check through down
     getAppPath: () => path.join(targetApp, 'Contents', 'Resources', 'app.asar'),
     getExecPath: () => path.join(targetApp, 'Antigravity Lab'),
     quitApp: () => { quitCalled = true; },
-    killLanguageServer: async () => { killedLs = true; },
+    prepareQuit: () => { preparedQuit = true; },
     fetchImpl: fetch,
     syncMenu: item => menuUpdates.push(item),
     allowLoopback: true,
@@ -345,7 +345,7 @@ test('desktop updater state machine drives native states from check through down
   assert.match(menuUpdates.at(-1).label, /重启以更新/);
 
   await updater.quitAndInstall();
-  assert.equal(killedLs, true);
+  assert.equal(preparedQuit, true);
   assert.equal(quitCalled, true);
   assert.ok(launchedSwap && fs.existsSync(launchedSwap.planPath) && fs.existsSync(launchedSwap.helperPath));
   const plan = JSON.parse(fs.readFileSync(launchedSwap.planPath, 'utf8'));

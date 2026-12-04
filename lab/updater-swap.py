@@ -80,7 +80,8 @@ def relaunch_app(relaunch_target, platform_name):
     if not relaunch_target:
         return
     if platform_name == "darwin":
-        subprocess.Popen(["open", str(relaunch_target)], start_new_session=True,
+        time.sleep(0.3)
+        subprocess.Popen(["open", "-n", str(relaunch_target)], start_new_session=True,
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return
     if platform_name == "win32":
