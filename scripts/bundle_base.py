@@ -304,6 +304,7 @@ def patch_language_server(app_root, *, wsl_nat=False):
             require('./lab/wsl.cjs').forwardEnv(env{proxy_env});""",
             "WSL environment forwarding",
         )
+        source = patch_wsl_auth_app(source)
         if wsl_nat:
             source = patch_wsl_language_server_lifetime(source)
             if "WSL_ENV_EXPORTS_VAR" in source:
@@ -316,6 +317,16 @@ def patch_language_server(app_root, *, wsl_nat=False):
         )
 
     update_file(path, transform)
+
+
+def patch_wsl_auth_app(source):
+    # Set the callback scheme after any distro exports, without relying on WSLENV.
+    wsl_exec = 'ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"'
+    expected = 2 if "WSL_ENV_EXPORTS_VAR" in source else 1
+    count = source.count(wsl_exec)
+    if count != expected:
+        raise RuntimeError(f"Unsupported runtime: expected {expected} WSL language-server exec hooks, found {count}")
+    return source.replace(wsl_exec, "ANTIGRAVITY_AUTH_SUCCESS_APP=agy-lab " + wsl_exec)
 
 
 def keep_wsl_nat_proxy(source):

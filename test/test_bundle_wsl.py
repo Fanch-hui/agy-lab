@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from bundle_login import (  # noqa: E402
     STORAGE_LITERALS, X64Layout, X64LeaPatch, X64LengthPatch, X64Pointer, literal_block, patch_x64_layout,
 )
-from bundle_base import keep_wsl_nat_proxy, patch_language_server  # noqa: E402
+from bundle_base import keep_wsl_nat_proxy, patch_language_server, patch_wsl_auth_app  # noqa: E402
 from bundle_linux_server import (  # noqa: E402
     LINUX_X64_CAP_PATCHES,
     LINUX_X64_LAYOUTS,
@@ -216,12 +216,21 @@ class X64LayoutPatchTest(unittest.TestCase):
             patch_x64_layout(FlatImage(data), layout, empty_byte=0xCC)
 
 
+WSL_EXEC = 'ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"'
+WSL_BOOTSTRAP = '''const wslBootstrap = wslEnvExports
+    ? `eval "$${wsl_1.WSL_ENV_EXPORTS_VAR}"; unset ${wsl_1.WSL_ENV_EXPORTS_VAR}; ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`
+    : `ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`;
+'''
+LAB_WSL_EXEC = "ANTIGRAVITY_AUTH_SUCCESS_APP=agy-lab " + WSL_EXEC
+
+
 class WslDesktopLaunchTest(unittest.TestCase):
     def test_patched_launch_keeps_native_auth_and_closes_each_relay(self):
         native = r"""
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const shellEnvReads = { take: async () => ({}) };
+const wsl_1 = { wslShellArgs: (_distro, script) => [script] };
 const lsDefaults_1 = { LS_CLOUD_CODE_ENDPOINT: 'https://google.example', baseLsArgs: () => ['--cloud_code_endpoint', 'https://google.example'] };
 const authBootstrap_1 = { appendWslAuthEnvForwarding: env => { env.WSLENV = 'native/u'; } };
 const LS_RESTART_EXIT_CODE = 42;
@@ -245,13 +254,15 @@ async function startLanguageServer(port, csrf, options = {}) {
             args.push(`--host_bridge_url=${hostBridgeUrl}`, '--read_host_bridge_token_from_stdin');
         }
         const env = { ...process.env, ...loginShellEnv };
+        let spawnArgs = args;
         if (wsl) {
+            spawnArgs = (0, wsl_1.wslShellArgs)(wsl.distro, `ANTIGRAVITY_VSCODE_HOST=1 exec "${wsl.binaryPath}" "$@"`, args);
             (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
         }
         _lsProcess = new EventEmitter();
         const stdin = [];
         _lsProcess.stdin = { write: value => stdin.push(value), end: () => stdin.push('closed') };
-        lastSpawn = { args, env, stdin };
+        lastSpawn = { args, env, stdin, spawnArgs };
         if (wsl && hasHostBridgeToken) _lsProcess.stdin.write(hostBridgeToken + '\n');
         let resolved = false;
         const rl = { close() {} };
@@ -287,7 +298,7 @@ async function shouldRestart(code, signal) {
 }
 
 (async () => {
-    const options = { wsl: { distro: 'Ubuntu' }, hostBridgeUrl: 'http://127.0.0.1:8005', hostBridgeToken: 'test-auth' };
+    const options = { wsl: { distro: 'Ubuntu', binaryPath: '/test/language_server' }, hostBridgeUrl: 'http://127.0.0.1:8005', hostBridgeToken: 'test-auth' };
     const relay = require('./lab/wsl.cjs');
     const handle = await startLanguageServer(0, 'test-csrf', options);
     assert.deepEqual(relay.sessions[0].requested, ['Ubuntu', 'http://127.0.0.1:8000', 'https://google.example',
@@ -296,6 +307,7 @@ async function shouldRestart(code, signal) {
     assert.ok(lastSpawn.args.includes('--read_host_bridge_token_from_stdin'));
     assert.deepEqual(lastSpawn.stdin, ['test-auth\n']);
     assert.equal(lastSpawn.env.WSLENV, 'native/u:HTTP_PROXY/u');
+    assert.deepEqual(lastSpawn.spawnArgs, ['ANTIGRAVITY_AUTH_SUCCESS_APP=agy-lab ANTIGRAVITY_VSCODE_HOST=1 exec "/test/language_server" "$@"']);
     assert.equal(lastSpawn.env.HTTP_PROXY, 'http://127.0.0.1:8007');
     assert.equal(relay.sessions[0].closed, false);
     relay.sessions[0].disconnect();
@@ -367,6 +379,33 @@ exports.forwardEnv = (env, relay) => {
             result = subprocess.run(["sh", "-c", script], env=env, capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout, expected)
 
+    @unittest.skipIf(sys.platform == "win32", "requires a POSIX shell")
+    def test_wsl_callback_scheme_survives_distro_exports(self):
+        bootstrap = patch_wsl_auth_app(keep_wsl_nat_proxy(WSL_BOOTSTRAP))
+        render = (
+            "const wsl_1 = { WSL_ENV_EXPORTS_VAR: 'AGY_WSL_ENV_EXPORTS' };"
+            "const wsl = { binaryPath: '/bin/sh' };"
+            "const wslEnvExports = process.argv[1];"
+            "const labWsl = { proxyEnv: true };"
+            + bootstrap + "process.stdout.write(wslBootstrap);"
+        )
+        proxy = "http://127.0.0.1:9"
+        for exports in ("", "export ANTIGRAVITY_AUTH_SUCCESS_APP='antigravity'\nexport HTTP_PROXY='http://corp.example:3128'"):
+            with self.subTest(distro_exports=bool(exports)):
+                script = subprocess.run(["node", "-e", render, exports], capture_output=True, text=True, check=True).stdout
+                result = subprocess.run(
+                    ["sh", "-c", script, "sh", "-c", 'printf "%s|%s|%s" "$ANTIGRAVITY_AUTH_SUCCESS_APP" "$ANTIGRAVITY_VSCODE_HOST" "$HTTP_PROXY"'],
+                    env={"PATH": "/usr/bin:/bin", "HTTP_PROXY": proxy, "AGY_WSL_ENV_EXPORTS": exports},
+                    capture_output=True, text=True, check=True,
+                )
+                self.assertEqual(result.stdout, f"agy-lab|1|{proxy}")
+
+    def test_callback_patch_rejects_unexpected_hook_counts(self):
+        for source, expected, found in (("", 1, 0), ("WSL_ENV_EXPORTS_VAR " + WSL_EXEC, 2, 1)):
+            with self.subTest(expected=expected):
+                with self.assertRaisesRegex(RuntimeError, f"expected {expected} WSL language-server exec hooks, found {found}"):
+                    patch_wsl_auth_app(source)
+
     def test_standard_launch_patch_accepts_parallel_environment_reads(self):
         native = """async function startLanguageServer() {
     const [loginShellEnv, wslEnvExports] = await Promise.all([
@@ -394,9 +433,10 @@ async function shouldRestart(code, signal) {
             app = Path(directory)
             script = app / "dist" / "languageServer.js"
             script.parent.mkdir()
-            script.write_text(native, encoding="utf-8")
+            script.write_text(native.replace("        if (wsl) {\n", "        if (wsl) {\n" + WSL_BOOTSTRAP), encoding="utf-8")
             patch_language_server(app)
             result = script.read_text(encoding="utf-8")
+            self.assertEqual(result.count(LAB_WSL_EXEC), 2)
             self.assertIn("    ]);\n    const labCloudEndpoint = await", result)
             self.assertIn("prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT)", result)
 
@@ -422,9 +462,11 @@ async function shouldRestart(code, signal) {
             app = Path(directory)
             script = app / "dist" / "languageServer.js"
             script.parent.mkdir()
-            script.write_text(native, encoding="utf-8")
+            spawn = f'            spawnArgs = (0, wsl_1.wslShellArgs)(wsl.distro, `{WSL_EXEC}`, args);\n'
+            script.write_text(native.replace("        if (wsl) {\n", "        if (wsl) {\n" + spawn), encoding="utf-8")
             patch_language_server(app)
             result = script.read_text(encoding="utf-8")
+            self.assertEqual(result.count(LAB_WSL_EXEC), 1)
             self.assertIn("prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT)", result)
             self.assertIn("forwardEnv(env);", result)
             self.assertNotIn("onDisconnect", result)
