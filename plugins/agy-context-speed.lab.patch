@@ -1,6 +1,7 @@
-diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sidecars/monitor/aggregate.mjs
---- agy-context-speed/sidecars/monitor/aggregate.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/aggregate.mjs	2026-11-28 03:33:40
+diff --git agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sidecars/monitor/aggregate.mjs
+index 81e63a4..236355e 100644
+--- agy-context-speed/sidecars/monitor/aggregate.mjs
++++ agy-context-speed/sidecars/monitor/aggregate.mjs
 @@ -3,11 +3,10 @@
   * 每个额度池周期均支持「首次调用才开始计时、不用不开始」的滚动机制及额外发放重置。
   */
@@ -15,7 +16,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
  import { DEFAULT_WINDOWS, sanitizeWindows } from './settings.mjs';
  
  const DAY_MS = 86_400_000;
-@@ -54,6 +53,15 @@
+@@ -54,6 +53,15 @@ export function resolveMonthWindow(cfg = DEFAULT_WINDOWS, nowMs = Date.now()) {
    return { startMs: monthStart, endMs: nowMs, nextMs: monthNext };
  }
  
@@ -31,7 +32,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
  /**
   * 计算单个额度池的活动窗口：
   * - 周期到期或点击「重置」后，不会按固定钟表自动切入下一轮，而是等待该池首次实际调用才开始计时；
-@@ -134,18 +142,19 @@
+@@ -134,18 +142,19 @@ function getSessionPricedTurns(session) {
    const steps = readJsonlTail(session.file);
    const calls = readRecentCalls(session.rootDir, session.uuid);
    const { turns } = extractTurns(steps, calls);
@@ -54,7 +55,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
  }
  
  function buildPoolWindow(poolConfigs, turnsByPool, timesByPool, defaultCycleHours, now) {
-@@ -172,7 +181,7 @@
+@@ -172,7 +181,7 @@ function buildPoolWindow(poolConfigs, turnsByPool, timesByPool, defaultCycleHour
  }
  
  /** 汇总所有本地会话（含子代理）在 5 小时、本周（7 天）与本月的用量及等价 API 费用。 */
@@ -63,7 +64,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
    const cfg = sanitizeWindows(windows, DEFAULT_WINDOWS);
    const monthBounds = resolveMonthWindow(cfg, now);
    const anchorTimes = [
-@@ -190,12 +199,14 @@
+@@ -190,12 +199,14 @@ export function summarizeAllWindows({ home = homedir(), windows = DEFAULT_WINDOW
      }
    }
  
@@ -82,7 +83,7 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
    }
    const timesByPool = new Map(QUOTA_POOLS.map(def => [
      def.id,
-@@ -204,14 +215,19 @@
+@@ -204,14 +215,19 @@ export function summarizeAllWindows({ home = homedir(), windows = DEFAULT_WINDOW
  
    const fiveHour = buildPoolWindow(cfg.fiveHour, turnsByPool, timesByPool, 5, now);
    const week = buildPoolWindow(cfg.week, turnsByPool, timesByPool, 168, now);
@@ -105,14 +106,14 @@ diff -ruN agy-context-speed/sidecars/monitor/aggregate.mjs agy-context-speed/sid
 +    unpooledCount,
    };
  }
-diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/monitor/app.js
---- agy-context-speed/sidecars/monitor/app.js	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/app.js	2026-11-28 03:17:40
-@@ -1,9 +1,10 @@
+diff --git agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/monitor/app.js
+index f0dc83a..db2c272 100644
+--- agy-context-speed/sidecars/monitor/app.js
++++ agy-context-speed/sidecars/monitor/app.js
+@@ -1,8 +1,9 @@
  (() => {
  const $ = (id) => document.getElementById(id);
 +const { createTooltip, createModelSwitcher, setTip, syncRows } = window.__agyPanelControls;
- const RING_CIRC = 2 * Math.PI * 31; // 194.7787
  
  let sessionId = '', loading = false, listSignature = '', breakdownSignature = '';
 -let selectedModelId = '', activeSessionId = '', lastSnapshot = null, modelBarSignature = '';
@@ -120,7 +121,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
  // 宿主通过 URL 把当前打开的会话 ID 交给 preload，自动模式据此跟随。
  const conversationId = window.sidecar?.conversationId || '';
  
-@@ -60,21 +61,14 @@
+@@ -59,14 +60,13 @@ const usd = (n) => {
  const setHealth = (state, label) => {
    const el = $('health');
    el.className = `status ${state}`;
@@ -134,16 +135,9 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
  const CEILING_TAGS = { configured: '预设', observed: '按用量升档' };
 -const ROLE_LABELS = { planner: '规划', executor: '执行' };
  const NO_WORKSPACE = '未关联工作区';
--const shortModelName = (name) => String(name || '')
--  .replace(/^Gemini\s+4\s+(?=[A-Za-z])/i, '')
--  .replace(/^Gemini\s+/i, '')
--  .replace(/^Claude\s+/i, '')
--  .replace(/^GPT-OSS\s+120B$/i, 'GPT-OSS')
--  .trim() || String(name || '');
- const sessionName = (s) => s.title || s.uuidShort;
- const optionLabel = (s) => [sessionName(s), OTHER_SOURCES[s.source], shortWhen(s.modified)].filter(Boolean).join(' · ');
- 
-@@ -103,7 +97,7 @@
+ const shortModelName = (name) => String(name || '')
+   .replace(/^Gemini\s+4\s+(?=[A-Za-z])/i, '')
+@@ -102,7 +102,7 @@ function updateSessions(items, auto, activeSnap) {
    if (!items.some(s => s.id === sessionId)) sessionId = '';
    el.replaceChildren(new Option(autoLabel, ''), ...buildGroups(items));
    el.value = sessionId;
@@ -152,7 +146,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
  }
  
  function filterPlotHistory(hist) {
-@@ -121,7 +115,7 @@
+@@ -120,7 +120,7 @@ function filterPlotHistory(hist) {
  function renderSpeedGauge(p) {
    const tps = p.tps;
    set('tpsVal', tps == null ? '—' : (tps >= 100 ? String(Math.round(tps)) : tps.toFixed(1)));
@@ -161,7 +155,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
  
    const hist = filterPlotHistory(p.history || []);
    const maxScale = Math.max(160, (tps || 0) * 1.15, ...hist.map(h => h.tps * 1.15));
-@@ -139,7 +133,7 @@
+@@ -138,7 +138,7 @@ function renderSpeedGauge(p) {
    if (p.lastOutputTokens != null) {
      tips.push(`本次输出：${fmt(p.lastOutputTokens)} tok${p.durationSeconds != null ? ` · ${secs(p.durationSeconds)}` : ''}`);
    }
@@ -170,7 +164,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
  
    const note = p.mode === 'effective'
      ? '未读到调用记录，按日志时间戳估算（含首字等待与思考，精度为秒）。'
-@@ -169,11 +163,13 @@
+@@ -153,18 +153,20 @@ function renderContextRingAndDetails(c) {
    set('contextPct', ringPct(c.percent));
    const avail = c.used == null ? null : Math.max(0, ceiling - c.used);
    const lockCap = c.ceilingSource === 'session';
@@ -188,8 +182,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
  
    set('contextUsed', fmt(c.used));
    set('contextCap', fmt(ceiling));
-@@ -187,7 +183,7 @@
-   set('detailAvail', fmt(avail));
+   set('contextSource', CEILING_TAGS[c.ceilingSource] || '');
  }
  
 -function renderOutput(p, t) {
@@ -197,7 +190,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
    const el = $('detailOutput');
    const totalOut = t.output || 0;
    const lastOut = p.lastOutputTokens;
-@@ -211,8 +207,8 @@
+@@ -188,8 +190,8 @@ function renderOutput(p, t) {
    if (totalOut > 0) {
      const subOut = t.subagents?.output || 0;
      tips.push(subOut > 0
@@ -208,7 +201,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
    }
    if (lastOut != null) {
      const extra = [];
-@@ -220,10 +216,10 @@
+@@ -197,10 +199,10 @@ function renderOutput(p, t) {
      if (p.lastResponseTokens != null) extra.push(`正文 ${fmt(p.lastResponseTokens)}`);
      tips.push(`最近一次：${fmt(lastOut)} tok${extra.length ? `（${extra.join(' · ')}）` : ''}`);
    }
@@ -221,7 +214,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
    const el = $('detailCacheHit');
    const sessionHit = t.cacheHitRate;
    const lastHit = c.cacheHitRate;
-@@ -248,15 +244,22 @@
+@@ -225,15 +227,22 @@ function renderCacheHit(c, t) {
  
    const totalIn = (t.input || 0) + (t.cached || 0);
    const tips = [];
@@ -230,14 +223,14 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
    if (lastHit != null) tips.push(`最近一次：${pct(lastHit)}（缓读 ${fmt(c.cache)} / 上下文 ${fmt(c.used)}）`);
 -  $('rowCacheHit').title = tips.join('\n');
 +  setTip($('rowCacheHit'), tips);
- }
- 
++}
++
 +function clearChartHover() {
 +  $('chartCrosshair').setAttribute('visibility', 'hidden');
 +  $('chartDot').setAttribute('visibility', 'hidden');
 +  set('chartHover', '');
-+}
-+
+ }
+ 
  function renderSpeedChart(p) {
    const hist = filterPlotHistory(p.history || []);
    const avgLine = $('chartAvgLine');
@@ -246,7 +239,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
      $('chartArea').setAttribute('d', '');
      $('chartLine').setAttribute('d', '');
      avgLine.setAttribute('visibility', 'hidden');
-@@ -323,276 +326,153 @@
+@@ -300,277 +309,154 @@ function setupChartHover() {
      const p = nearest.pt;
      const parts = [`${p.tps.toFixed(1)} t/s`, `${fmt(p.outputTokens)} tok`];
      if (p.ttftSeconds != null) parts.push(`首字 ${p.ttftSeconds.toFixed(1)}s`);
@@ -343,17 +336,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    ctx?.used != null ? `上下文 ${fmt(ctx.used)} / ${fmt(ctx.ceiling)}` : '',
 -    `入 ${fmt(m.inputTokens)} · 缓 ${fmt(m.cachedTokens)} · 出 ${fmt(m.outputTokens)}${rateLine}`,
 -  ].filter(Boolean).join('\n');
-+function subagentRows(sub) {
-+  if (!sub || (sub.count <= 0 && sub.modelCalls <= 0)) return [];
-+  const rows = [{ key: 'subagents', name: `子代理 (${sub.count} 个)`, total: sub.cost, calls: sub.modelCalls, tip: [
-+    `子代理 ${sub.count} 个 · 共 ${sub.modelCalls} 次调用`,
-+    `入 ${fmt(sub.input)} · 缓 ${fmt(sub.cached)} · 出 ${fmt(sub.output)}`,
-+  ] }];
-+  rows.push(...sub.models.map(m => modelBreakdown(m, 'subagent')));
-+  if (sub.unpricedCalls > 0) rows.push({ key: 'subagent-unpriced', name: '未计价调用', calls: sub.unpricedCalls, sub: true });
-+  return rows;
-+}
- 
+-
 -  const lblNodes = [document.createTextNode(m.name)];
 -  if (roleLabel) {
 -    const tag = document.createElement('span');
@@ -378,48 +361,21 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    });
 -  }
 -  return row;
-+function breakdownRows(k, sub) {
-+  if (!k?.totalCalls) return [];
-+  const totals = k.tokens;
-+  const totalTip = [
-+    `输入 ${fmt(totals.input)} (${usd(k.input)})`,
-+    `缓存 ${fmt(totals.cached)} (${usd(k.cached)})`,
-+    `输出 ${fmt(totals.output)} (${usd(k.output)})`,
-+    k.last != null && `本次原生调用：${usd(k.last)}`,
-+    k.cacheSaved > 0 && `缓存节省：${usd(k.cacheSaved)}`,
-+  ];
-+  const primary = k.primaryModels || k.models;
-+  const unpriced = Math.max(0, k.primaryCalls - primary.reduce((sum, m) => sum + m.calls, 0));
-+  const subRows = subagentRows(sub);
-+  const short = !subRows.length && primary.length <= 1 && unpriced === 0;
-+  const rows = [{ key: 'total', name: short ? primary[0]?.name || '原生会话' : '原生会话', total: k.total, calls: k.totalCalls, tip: totalTip }];
-+  if (short) return rows;
-+  rows.push(...primary.map(m => modelBreakdown(m, 'primary')));
-+  if (unpriced > 0) rows.push({ key: 'primary-unpriced', name: '未计价调用', calls: unpriced, sub: true });
-+  rows.push(...subRows);
++function subagentRows(sub) {
++  if (!sub || (sub.count <= 0 && sub.modelCalls <= 0)) return [];
++  const rows = [{ key: 'subagents', name: `子代理 (${sub.count} 个)`, total: sub.cost, calls: sub.modelCalls, tip: [
++    `子代理 ${sub.count} 个 · 共 ${sub.modelCalls} 次调用`,
++    `入 ${fmt(sub.input)} · 缓 ${fmt(sub.cached)} · 出 ${fmt(sub.output)}`,
++  ] }];
++  rows.push(...sub.models.map(m => modelBreakdown(m, 'subagent')));
++  if (sub.unpricedCalls > 0) rows.push({ key: 'subagent-unpriced', name: '未计价调用', calls: sub.unpricedCalls, sub: true });
 +  return rows;
  }
  
 -function renderDetailsTail(p, t, k, modelViews = []) {
 -  set('detailTtft', p.ttftSeconds != null ? secs(p.ttftSeconds) : (p.ttftMedianSeconds != null ? `中位 ${secs(p.ttftMedianSeconds)}` : '—'));
 -  $('rowTtft').title = p.ttftMedianSeconds != null ? `近 20 次首字中位：${secs(p.ttftMedianSeconds)}` : '';
-+function modelRows(view, sub) {
-+  const cost = view.cost;
-+  const tokens = cost.tokens;
-+  const priced = cost.mode !== 'unavailable';
-+  return [{ key: 'model:' + view.key, name: view.name, total: priced ? cost.total : null, calls: view.calls, tip: [
-+    `${view.name} · ${view.calls} 次调用`,
-+    view.source && `来源：${view.source}`,
-+    `入 ${fmt(tokens.input)} · 缓 ${fmt(tokens.cached)} · 出 ${fmt(tokens.output)}`,
-+    priced && `输入 ${fmt(tokens.input)} (${usd(cost.input)})`,
-+    priced && `缓存 ${fmt(tokens.cached)} (${usd(cost.cached)})`,
-+    priced && `输出 ${fmt(tokens.output)} (${usd(cost.output)})`,
-+    priced && cost.last != null && `本次调用：${usd(cost.last)}`,
-+    priced && cost.cacheSaved > 0 && `缓存节省：${usd(cost.cacheSaved)}`,
-+    view.isExternal && '金额为等价 API 费用，不代表实际账单。',
-+  ] }, ...subagentRows(sub)];
-+}
- 
+-
 -  const primaryModels = k.primaryModels || k.models || [];
 -  const sub = t.subagents || { count: 0, modelCalls: 0, models: [] };
 -  const subModels = sub.models || [];
@@ -440,13 +396,8 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    subModels.map(m => [m.id, m.calls, m.total]),
 -    k.unrecognizedModels,
 -  ]);
-+function renderCost(view) {
-+  const subagents = lastSnapshot?.totals.subagents;
-+  const modelView = view?.key ? view : null;
-+  const rows = !lastSnapshot || !view ? [] : modelView ? modelRows(modelView, subagents) : breakdownRows(lastSnapshot.cost, subagents);
-+  const sig = JSON.stringify(rows);
-   if (sig !== breakdownSignature) {
-     breakdownSignature = sig;
+-  if (sig !== breakdownSignature) {
+-    breakdownSignature = sig;
 -    const totalTip = [
 -      `输入 ${fmt(t.input)} (${usd(k.input)})`,
 -      `缓存 ${fmt(t.cached)} (${usd(k.cached)})`,
@@ -486,8 +437,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -      }
 -    }
 -    $('sessionBreakdown').replaceChildren(...rows);
-+    syncRows($('sessionBreakdown'), rows, row => row.key, createBreakdownRow, updateBreakdownRow);
-   }
+-  }
 -
 -  let costNote = '';
 -  if (k.mode === 'unavailable' && t.modelCalls > 0) {
@@ -498,22 +448,29 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    costNote = k.unrecognizedModels?.length
 -      ? `未收录部分模型费率（${k.unrecognizedModels.join('、')}），金额仅计入已识别的 ${k.pricedCalls}/${k.totalCalls} 次。`
 -      : `部分调用未能匹配模型记录，金额仅计入已识别的 ${k.pricedCalls}/${k.totalCalls} 次。`;
-+  const cost = modelView ? modelView.cost : lastSnapshot?.cost;
-+  let note = '';
-+  if (cost?.totalCalls && cost?.mode === 'unavailable') {
-+    note = cost.unrecognizedModels?.length
-+      ? `未收录模型费率：${cost.unrecognizedModels.join('、')}`
-+      : modelView ? `未收录 ${modelView.name} 的费率，仅统计调用次数。` : '未读到调用记录里的模型信息，无法计算价格。';
-+  } else if (cost?.mode === 'partial') {
-+    note = cost.unrecognizedModels?.length
-+      ? `未收录部分模型费率（${cost.unrecognizedModels.join('、')}），金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`
-+      : `部分调用未能匹配模型记录，金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`;
-   }
+-  }
 -  set('costNote', costNote);
 -  $('costNote').hidden = !costNote;
-+  $('nativeCostSection').hidden = !rows.length;
-+  set('costNote', note);
-+  $('costNote').hidden = !note;
++function breakdownRows(k, sub) {
++  if (!k?.totalCalls) return [];
++  const totals = k.tokens;
++  const totalTip = [
++    `输入 ${fmt(totals.input)} (${usd(k.input)})`,
++    `缓存 ${fmt(totals.cached)} (${usd(k.cached)})`,
++    `输出 ${fmt(totals.output)} (${usd(k.output)})`,
++    k.last != null && `本次原生调用：${usd(k.last)}`,
++    k.cacheSaved > 0 && `缓存节省：${usd(k.cacheSaved)}`,
++  ];
++  const primary = k.primaryModels || k.models;
++  const unpriced = Math.max(0, k.primaryCalls - primary.reduce((sum, m) => sum + m.calls, 0));
++  const subRows = subagentRows(sub);
++  const short = !subRows.length && primary.length <= 1 && unpriced === 0;
++  const rows = [{ key: 'total', name: short ? primary[0]?.name || '原生会话' : '原生会话', total: k.total, calls: k.totalCalls, tip: totalTip }];
++  if (short) return rows;
++  rows.push(...primary.map(m => modelBreakdown(m, 'primary')));
++  if (unpriced > 0) rows.push({ key: 'primary-unpriced', name: '未计价调用', calls: unpriced, sub: true });
++  rows.push(...subRows);
++  return rows;
  }
  
 -function syncModelTabSelection() {
@@ -522,8 +479,23 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    btn.classList.toggle('active', active);
 -    btn.setAttribute('aria-selected', String(active));
 -  }
--}
--
++function modelRows(view, sub) {
++  const cost = view.cost;
++  const tokens = cost.tokens;
++  const priced = cost.mode !== 'unavailable';
++  return [{ key: 'model:' + view.key, name: view.name, total: priced ? cost.total : null, calls: view.calls, tip: [
++    `${view.name} · ${view.calls} 次调用`,
++    view.source && `来源：${view.source}`,
++    `入 ${fmt(tokens.input)} · 缓 ${fmt(tokens.cached)} · 出 ${fmt(tokens.output)}`,
++    priced && `输入 ${fmt(tokens.input)} (${usd(cost.input)})`,
++    priced && `缓存 ${fmt(tokens.cached)} (${usd(cost.cached)})`,
++    priced && `输出 ${fmt(tokens.output)} (${usd(cost.output)})`,
++    priced && cost.last != null && `本次调用：${usd(cost.last)}`,
++    priced && cost.cacheSaved > 0 && `缓存节省：${usd(cost.cacheSaved)}`,
++    view.isExternal && '金额为等价 API 费用，不代表实际账单。',
++  ] }, ...subagentRows(sub)];
+ }
+ 
 -function makeModelTab(id, label, tip, isActiveModel = false) {
 -  const btn = document.createElement('button');
 -  btn.type = 'button';
@@ -535,7 +507,15 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    const dot = document.createElement('i');
 -    dot.className = 'live-dot';
 -    btn.append(dot);
--  }
++function renderCost(view) {
++  const subagents = lastSnapshot?.totals.subagents;
++  const modelView = view?.key ? view : null;
++  const rows = !lastSnapshot || !view ? [] : modelView ? modelRows(modelView, subagents) : breakdownRows(lastSnapshot.cost, subagents);
++  const sig = JSON.stringify(rows);
++  if (sig !== breakdownSignature) {
++    breakdownSignature = sig;
++    syncRows($('sessionBreakdown'), rows, row => row.key, createBreakdownRow, updateBreakdownRow);
+   }
 -  btn.append(document.createTextNode(label));
 -  btn.addEventListener('click', () => {
 -    if (selectedModelId === id) return;
@@ -544,8 +524,22 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    if (lastSnapshot) renderActiveView(lastSnapshot);
 -  });
 -  return btn;
--}
--
++  const cost = modelView ? modelView.cost : lastSnapshot?.cost;
++  let note = '';
++  if (cost?.totalCalls && cost?.mode === 'unavailable') {
++    note = cost.unrecognizedModels?.length
++      ? `未收录模型费率：${cost.unrecognizedModels.join('、')}`
++      : modelView ? `未收录 ${modelView.name} 的费率，仅统计调用次数。` : '未读到调用记录里的模型信息，无法计算价格。';
++  } else if (cost?.mode === 'partial') {
++    note = cost.unrecognizedModels?.length
++      ? `未收录部分模型费率（${cost.unrecognizedModels.join('、')}），金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`
++      : `部分调用未能匹配模型记录，金额仅计入已识别的 ${cost.pricedCalls}/${cost.totalCalls} 次。`;
++  }
++  $('nativeCostSection').hidden = !rows.length;
++  set('costNote', note);
++  $('costNote').hidden = !note;
+ }
+ 
 -function renderModelBar(models) {
 -  const bar = $('modelBar');
 -  if (!models || models.length <= 1) {
@@ -581,20 +575,8 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    $('modelTabs').replaceChildren(...tabs);
 -  }
 -  syncModelTabSelection();
-+  const { context: c, performance: p, totals: t } = view;
-+  const nextKey = JSON.stringify([lastSnapshot.session.id, view.key]);
-+  if (metricKey !== nextKey) { clearChartHover(); metricKey = nextKey; }
-+  const scope = view.key ? '本模型' : '整场会话';
-+  renderSpeedGauge(p);
-+  renderContextRingAndDetails(c);
-+  renderOutput(p, t, scope);
-+  renderCacheHit(c, t, scope);
-+  renderSpeedChart(p);
-+  set('detailTtft', p.ttftSeconds != null ? secs(p.ttftSeconds) : (p.ttftMedianSeconds != null ? `中位 ${secs(p.ttftMedianSeconds)}` : '—'));
-+  setTip($('rowTtft'), p.ttftMedianSeconds != null ? `近 20 次首字中位：${secs(p.ttftMedianSeconds)}` : '');
-+  renderCost(view);
- }
- 
+-}
+-
 -function renderActiveView(s) {
 -  const view = selectedModelId ? s.models?.find(m => m.id === selectedModelId) : null;
 -  const target = view || s;
@@ -604,9 +586,23 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -  renderOutput(target.performance, target.totals);
 -  renderCacheHit(target.context, target.totals);
 -  renderSpeedChart(target.performance);
+-  contextPanel.renderCalls(s.calls, { modelId: selectedModelId, multiModel: (s.models?.length || 0) > 1 });
 -  renderDetailsTail(target.performance, s.totals, s.cost || {}, s.models || []);
--}
--
++  const { context: c, performance: p, totals: t } = view;
++  const nextKey = JSON.stringify([lastSnapshot.session.id, view.key]);
++  if (metricKey !== nextKey) { clearChartHover(); metricKey = nextKey; }
++  const scope = view.key ? '本模型' : '整场会话';
++  renderSpeedGauge(p);
++  renderContextRingAndDetails(c);
++  renderOutput(p, t, scope);
++  renderCacheHit(c, t, scope);
++  renderSpeedChart(p);
++  contextPanel.renderCalls(lastSnapshot.calls, { modelId: view.key || '', multiModel: (lastSnapshot.models?.length || 0) > 1 });
++  set('detailTtft', p.ttftSeconds != null ? secs(p.ttftSeconds) : (p.ttftMedianSeconds != null ? `中位 ${secs(p.ttftMedianSeconds)}` : '—'));
++  setTip($('rowTtft'), p.ttftMedianSeconds != null ? `近 20 次首字中位：${secs(p.ttftMedianSeconds)}` : '');
++  renderCost(view);
+ }
+ 
  function render(json) {
 -  if (json.status !== 'ok' || !json.snapshot) {
 +  lastSnapshot = json.status === 'ok' ? json.snapshot : null;
@@ -620,7 +616,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -    $('modelBar').hidden = true;
 -    lastSnapshot = null;
 -    return;
-   }
+-  }
 -  $('emptyBanner').hidden = true;
 -  setHealth('ready', '本地连接');
 -  const s = json.snapshot;
@@ -628,7 +624,7 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
 -  if (sid !== activeSessionId) {
 -    activeSessionId = sid;
 -    selectedModelId = '';
--  }
+   }
 -  const models = s.models || [];
 -  if (models.length <= 1 || (selectedModelId && !models.some(m => m.id === selectedModelId))) {
 -    selectedModelId = '';
@@ -641,16 +637,19 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
  }
  
  async function saveWindows(patch) {
-@@ -606,6 +486,8 @@
+@@ -584,8 +470,9 @@ async function saveWindows(patch) {
    } catch (e) { set('error', `保存时间设置失败：${String(e?.message || e).slice(0, 80)}`); }
  }
  
+-const contextPanel = window.__agyContextUI({ $, set, fmt, pct, shortModelName });
+-
 +const tooltip = createTooltip();
++const contextPanel = window.__agyContextUI({ $, set, fmt, pct, shortModelName, setTip });
 +const modelSwitcher = createModelSwitcher({ fmt, pct, secs, onChange: () => { renderModelMetrics(); tooltip.render(); } });
  const windowsPanel = window.__agyWindowsUI({
    $, set, fmt, usd, shortStart, fullWhen, toDatetimeInput, fmtSpan, saveWindows,
  });
-@@ -622,17 +504,20 @@
+@@ -602,17 +489,20 @@ async function refresh() {
      const result = await r.json();
      updateSessions(result.sessions || [], result.auto, result.snapshot?.session);
      render(result);
@@ -673,17 +672,83 @@ diff -ruN agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/m
    try {
      const r = await fetch('/api/context-limit/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sidecars/monitor/index.html
---- agy-context-speed/sidecars/monitor/index.html	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/index.html	2026-11-28 03:13:22
-@@ -7,13 +7,14 @@
+@@ -621,7 +511,7 @@ const cycleLimit = async () => {
+ };
+ 
+ setupChartHover();
+-contextPanel.bindEvents(() => { if (lastSnapshot) renderActiveView(lastSnapshot); });
++contextPanel.bindEvents(() => { if (lastSnapshot) renderModelMetrics(); });
+ $('sessions').addEventListener('change', () => { sessionId = $('sessions').value; $('sessions').blur(); refresh(); });
+ $('refresh').addEventListener('click', refresh);
+ $('contextCap').addEventListener('click', cycleLimit);
+diff --git agy-context-speed/sidecars/monitor/context-ui.js agy-context-speed/sidecars/monitor/context-ui.js
+index 57dda3c..d16e8ad 100644
+--- agy-context-speed/sidecars/monitor/context-ui.js
++++ agy-context-speed/sidecars/monitor/context-ui.js
+@@ -15,7 +15,7 @@ const PARTS = [
+ ];
+ const COMPOSITION_TIP = '按相邻两次调用的真实上下文增量，以其间日志文字长度分摊估算';
+ 
+-function createContextPanel({ $, set, fmt, pct, shortModelName }) {
++function createContextPanel({ $, set, fmt, pct, shortModelName, setTip }) {
+   let compositionSignature = '', callsSignature = '';
+ 
+   const share = (n, ceiling) => Math.max(0, Math.min(1, (n || 0) / ceiling));
+@@ -55,7 +55,7 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+       el.className = 'seg';
+       el.style.width = `${(share(seg.tokens, ceiling) * 100).toFixed(2)}%`;
+       el.style.background = bad ? 'var(--cs-red)' : seg.color;
+-      el.title = `${seg.label} ${fmt(seg.tokens)}`;
++      setTip(el, `${seg.label} ${fmt(seg.tokens)}`);
+       return el;
+     }));
+   }
+@@ -63,7 +63,7 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+   function legendRow(seg, ceiling) {
+     const row = document.createElement('div');
+     row.className = 'kv';
+-    if (seg.tip) row.title = seg.tip;
++    setTip(row, seg.tip);
+     const label = document.createElement('span');
+     label.className = 'kv-label';
+     const dot = document.createElement('i');
+@@ -90,7 +90,7 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+     renderRing(segments, ceiling, bad);
+     renderBar(segments, ceiling, bad);
+     $('composition').replaceChildren(...segments.map(seg => legendRow(seg, ceiling)));
+-    $('composition').title = c.composition ? COMPOSITION_TIP : '';
++    setTip($('composition'), c.composition ? COMPOSITION_TIP : '');
+     const avail = c.used == null ? null : Math.max(0, ceiling - c.used);
+     set('detailAvail', fmt(avail));
+     set('detailAvailPct', avail == null ? '' : partPct(avail, ceiling));
+@@ -100,12 +100,12 @@ function createContextPanel({ $, set, fmt, pct, shortModelName }) {
+     const row = document.createElement('div');
+     row.className = 'call-row';
+     const used = (call.input || 0) + (call.cached || 0);
+-    row.title = [
++    setTip(row, [
+       new Date(call.when).toLocaleString('zh-CN'),
+       call.modelName,
+       `缓存读 ${fmt(call.cached)} · 新输入 ${fmt(call.input)} · 输出 ${fmt(call.output)}`,
+       call.cacheWrite ? `缓存写入 ${fmt(call.cacheWrite)}` : '',
+-    ].filter(Boolean).join('\n');
++    ]);
+ 
+     const time = document.createElement('span');
+     time.className = 'call-time';
+diff --git agy-context-speed/sidecars/monitor/index.html agy-context-speed/sidecars/monitor/index.html
+index 2253ffe..3cdea35 100644
+--- agy-context-speed/sidecars/monitor/index.html
++++ agy-context-speed/sidecars/monitor/index.html
+@@ -7,6 +7,7 @@
    <title>Context & Speed</title>
    <link rel="stylesheet" href="/styles.css">
    <script src="/preload.js"></script>
 +  <script src="/panel-controls.js" defer></script>
+   <script src="/context-ui.js" defer></script>
    <script src="/windows-ui.js" defer></script>
    <script src="/app.js" defer></script>
- </head>
+@@ -14,7 +15,7 @@
  <body>
  <main>
    <header class="topbar">
@@ -692,14 +757,14 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
      <select id="sessions" aria-label="选择会话"><option value="">最近活动会话</option></select>
      <button id="refresh" class="top-btn" data-tip="立即刷新" aria-label="立即刷新" type="button">
        <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-@@ -25,91 +26,96 @@
+@@ -26,79 +27,84 @@
  
    <div id="emptyBanner" class="empty-banner" hidden>正在读取本地会话…</div>
  
 -  <div id="modelBar" class="model-bar" hidden>
 -    <div id="modelTabs" class="segmented seg-models" role="tablist" aria-label="模型视角"></div>
 +  <div id="modelSwitcher" class="model-switcher" role="tablist" aria-label="会话模型" hidden>
-+    <button id="followActiveModel" class="seg-tab model-tab active" role="tab" aria-controls="modelMetrics" aria-selected="true" type="button">自动</button>
++    <button id="allModels" class="seg-tab model-tab active" role="tab" aria-controls="modelMetrics" aria-selected="true" type="button">全部</button>
 +    <div id="modelTabs" class="model-tabs" role="presentation"></div>
    </div>
  
@@ -715,7 +780,10 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 -          <line x1="43" y1="46" x2="43" y2="15" stroke="var(--cs-needle)" stroke-width="2.6" stroke-linecap="round"/>
 -          <circle cx="43" cy="46" r="3.6" fill="var(--cs-needle)"/>
 -        </g>
-+  <div id="modelMetrics" role="tabpanel" aria-labelledby="followActiveModel" hidden>
+-      </svg>
+-      <div class="gauge-readout"><strong id="tpsVal">—</strong><span id="tpsUnit">t/s</span></div>
+-    </div>
++  <div id="modelMetrics" role="tabpanel" aria-labelledby="allModels" hidden>
 +    <section class="gauges" aria-label="核心仪表">
 +      <div class="gauge-item" id="speedGaugeWrap" tabindex="0">
 +        <svg class="speed-svg" viewBox="0 0 86 54" aria-hidden="true">
@@ -731,14 +799,15 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +        </svg>
 +        <div class="gauge-readout"><strong id="tpsVal">—</strong><span id="tpsUnit">t/s</span></div>
 +      </div>
-+
+ 
+-    <button class="gauge-item gauge-btn" id="ringBtn" type="button" title="切换预设上限" disabled>
+-      <svg class="ring-svg" viewBox="0 0 76 76" aria-hidden="true">
+-        <circle cx="38" cy="38" r="31" fill="none" stroke="var(--cs-track)" stroke-width="7"/>
+-        <g id="ringSegs" transform="rotate(-90 38 38)"></g>
 +      <button class="gauge-item gauge-btn" id="ringBtn" type="button" aria-disabled="true">
 +        <svg class="ring-svg" viewBox="0 0 76 76" aria-hidden="true">
 +          <circle cx="38" cy="38" r="31" fill="none" stroke="var(--cs-track)" stroke-width="7"/>
-+          <circle id="ringCache" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-blue)" stroke-width="7"
-+            stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
-+          <circle id="ringInput" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-orange)" stroke-width="7"
-+            stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
++          <g id="ringSegs" transform="rotate(-90 38 38)"></g>
 +        </svg>
 +        <span class="ring-center" id="contextPct">—</span>
 +      </button>
@@ -760,22 +829,12 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +        <line id="chartCrosshair" x1="0" y1="0" x2="0" y2="56" stroke="var(--cs-muted)" stroke-width="0.8" stroke-dasharray="2 2" visibility="hidden"/>
 +        <circle id="chartDot" cx="0" cy="0" r="3" fill="#0a84ff" stroke="var(--cs-bg)" stroke-width="1.5" visibility="hidden"/>
        </svg>
--      <div class="gauge-readout"><strong id="tpsVal">—</strong><span id="tpsUnit">t/s</span></div>
-     </div>
-+    <div class="note" id="speedNote" hidden></div>
- 
--    <button class="gauge-item gauge-btn" id="ringBtn" type="button" title="切换预设上限" disabled>
--      <svg class="ring-svg" viewBox="0 0 76 76" aria-hidden="true">
--        <circle cx="38" cy="38" r="31" fill="none" stroke="var(--cs-track)" stroke-width="7"/>
--        <circle id="ringCache" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-blue)" stroke-width="7"
--          stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
--        <circle id="ringInput" cx="38" cy="38" r="31" fill="none" stroke="var(--cs-orange)" stroke-width="7"
--          stroke-dasharray="0 194.78" transform="rotate(-90 38 38)"/>
--      </svg>
 -      <span class="ring-center" id="contextPct">—</span>
 -    </button>
 -  </section>
--
++    </div>
++    <div class="note" id="speedNote" hidden></div>
+ 
 -  <div class="divider"><span>速度历史</span></div>
 -  <div class="chart-box" id="chartBox">
 -    <div class="chart-meta"><span id="chartCaption">—</span><span id="chartHover"></span></div>
@@ -798,30 +857,21 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +        <span class="kv-label">已用</span>
 +        <span class="kv-val"><b id="contextUsed">—</b><span class="sep">/</span><button id="contextCap" class="cap" type="button" aria-disabled="true">—</button><span id="contextSource" class="tag"></span></span>
 +      </div>
-+      <div class="segbar" id="segbar">
-+        <div id="barCache" class="seg-cache"></div>
-+        <div id="barInput" class="seg-input"></div>
-+      </div>
-+      <div class="kv" id="rowCache">
-+        <span class="kv-label"><i class="dot dot-blue"></i>缓存读</span>
-+        <span class="kv-val" id="detailCache">—</span>
-+      </div>
-+      <div class="kv" id="rowInput">
-+        <span class="kv-label"><i class="dot dot-orange"></i>新输入</span>
-+        <span class="kv-val" id="detailInput">—</span>
-+      </div>
++      <div class="segbar" id="segbar"></div>
++      <div id="composition" class="breakdown"></div>
 +      <div class="kv">
 +        <span class="kv-label"><i class="dot dot-gray"></i>可用</span>
-+        <span class="kv-val" id="detailAvail">—</span>
++        <span class="kv-val"><span id="detailAvail">—</span><span id="detailAvailPct" class="pct-col"></span></span>
 +      </div>
 +      <div class="kv" id="rowOutput" tabindex="0">
 +        <span class="kv-label">输出</span>
 +        <span class="kv-val" id="detailOutput">—</span>
 +      </div>
-+      <div class="kv" id="rowCacheHit" tabindex="0">
-+        <span class="kv-label">缓存命中</span>
++      <button class="kv kv-toggle" id="rowCacheHit" type="button" aria-expanded="false" aria-controls="cacheCalls">
++        <span class="kv-label"><i class="chevron" aria-hidden="true"></i>缓存命中</span>
 +        <span class="kv-val" id="detailCacheHit">—</span>
-+      </div>
++      </button>
++      <div id="cacheCalls" class="call-list" hidden></div>
 +      <div class="kv" id="rowTtft" tabindex="0">
 +        <span class="kv-label">首字延迟</span>
 +        <span class="kv-val" id="detailTtft">—</span>
@@ -836,30 +886,21 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 -      <span class="kv-label">已用</span>
 -      <span class="kv-val"><b id="contextUsed">—</b><span class="sep">/</span><button id="contextCap" class="cap" type="button" title="切换预设上限" disabled>—</button><span id="contextSource" class="tag"></span></span>
 -    </div>
--    <div class="segbar" id="segbar">
--      <div id="barCache" class="seg-cache"></div>
--      <div id="barInput" class="seg-input"></div>
--    </div>
--    <div class="kv" id="rowCache">
--      <span class="kv-label"><i class="dot dot-blue"></i>缓存读</span>
--      <span class="kv-val" id="detailCache">—</span>
--    </div>
--    <div class="kv" id="rowInput">
--      <span class="kv-label"><i class="dot dot-orange"></i>新输入</span>
--      <span class="kv-val" id="detailInput">—</span>
--    </div>
+-    <div class="segbar" id="segbar"></div>
+-    <div id="composition" class="breakdown"></div>
 -    <div class="kv">
 -      <span class="kv-label"><i class="dot dot-gray"></i>可用</span>
--      <span class="kv-val" id="detailAvail">—</span>
+-      <span class="kv-val"><span id="detailAvail">—</span><span id="detailAvailPct" class="pct-col"></span></span>
 -    </div>
 -    <div class="kv" id="rowOutput">
 -      <span class="kv-label">输出</span>
 -      <span class="kv-val" id="detailOutput">—</span>
 -    </div>
--    <div class="kv" id="rowCacheHit">
--      <span class="kv-label">缓存命中</span>
+-    <button class="kv kv-toggle" id="rowCacheHit" type="button" aria-expanded="false" aria-controls="cacheCalls">
+-      <span class="kv-label"><i class="chevron" aria-hidden="true"></i>缓存命中</span>
 -      <span class="kv-val" id="detailCacheHit">—</span>
--    </div>
+-    </button>
+-    <div id="cacheCalls" class="call-list" hidden></div>
 -    <div class="kv" id="rowTtft">
 -      <span class="kv-label">首字延迟</span>
 -      <span class="kv-val" id="detailTtft">—</span>
@@ -868,7 +909,7 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
      <div id="sessionBreakdown" class="breakdown"></div>
      <div class="note" id="costNote" hidden></div>
    </section>
-@@ -124,7 +130,7 @@
+@@ -113,7 +119,7 @@
        </div>
        <div class="sum-right">
          <span id="winMeta" class="sum-meta"></span>
@@ -877,7 +918,7 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
          <button id="toggleWinSettings" class="settings-btn" type="button" data-tip="订阅与周期校准" aria-label="订阅与周期校准" aria-expanded="false">
            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
              <circle cx="8" cy="8" r="2.2"/>
-@@ -162,7 +168,24 @@
+@@ -151,7 +157,24 @@
      <div class="note" id="winNote" hidden></div>
    </section>
  
@@ -902,26 +943,29 @@ diff -ruN agy-context-speed/sidecars/monitor/index.html agy-context-speed/sideca
 +<div id="csTooltip" role="tooltip" hidden></div>
  </body>
  </html>
-diff -ruN agy-context-speed/sidecars/monitor/main.mjs agy-context-speed/sidecars/monitor/main.mjs
---- agy-context-speed/sidecars/monitor/main.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/main.mjs	2026-11-28 03:08:08
-@@ -7,11 +7,13 @@
- const app = new SidecarApp();
+diff --git agy-context-speed/sidecars/monitor/main.mjs agy-context-speed/sidecars/monitor/main.mjs
+index 16c0a2d..e08d1ff 100644
+--- agy-context-speed/sidecars/monitor/main.mjs
++++ agy-context-speed/sidecars/monitor/main.mjs
+@@ -8,12 +8,14 @@ const app = new SidecarApp();
  const html = () => readFileSync(new URL('./index.html', import.meta.url), 'utf8');
  const js = () => readFileSync(new URL('./app.js', import.meta.url), 'utf8');
+ const ctxJs = () => readFileSync(new URL('./context-ui.js', import.meta.url), 'utf8');
 +const controlsJs = () => readFileSync(new URL('./panel-controls.js', import.meta.url), 'utf8');
  const winJs = () => readFileSync(new URL('./windows-ui.js', import.meta.url), 'utf8');
  const css = () => readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
  
  app.page('/', html);
  app.page('/app.js', () => new Response(js(), { contentType: 'text/javascript; charset=utf-8' }));
+ app.page('/context-ui.js', () => new Response(ctxJs(), { contentType: 'text/javascript; charset=utf-8' }));
 +app.page('/panel-controls.js', () => new Response(controlsJs(), { contentType: 'text/javascript; charset=utf-8' }));
  app.page('/windows-ui.js', () => new Response(winJs(), { contentType: 'text/javascript; charset=utf-8' }));
  app.page('/styles.css', () => new Response(css(), { contentType: 'text/css; charset=utf-8' }));
  app.api('/api/telemetry', (data) => {
-diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidecars/monitor/metrics.mjs
---- agy-context-speed/sidecars/monitor/metrics.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/metrics.mjs	2026-11-28 03:33:40
+diff --git agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidecars/monitor/metrics.mjs
+index 808d114..077f885 100644
+--- agy-context-speed/sidecars/monitor/metrics.mjs
++++ agy-context-speed/sidecars/monitor/metrics.mjs
 @@ -1,13 +1,14 @@
  /** Read-only Antigravity JSONL telemetry. No network calls or application bundle access. */
  import { openSync, closeSync, readSync, readdirSync, statSync, existsSync, readFileSync } from 'node:fs';
@@ -934,16 +978,16 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 -import { analyzeSpeed, buildContextSnapshot, buildModelViews, cacheHitRate, getWhen, isUserStep } from './models.mjs';
 +import { aggregatePriced, aggregateThirdParty, conflictingModelInfo, parseExternalModel, priceTurns } from './pricing.mjs';
 +import {
-+  MIN_STREAM_SECONDS, analyzeSpeed, buildContextSnapshot, cacheHitRate, detectModelRoles, getWhen, isUserStep, roleRank,
++  analyzeSpeed, buildContextSnapshot, cacheHitRate, detectModelRoles, getWhen, isUserStep, roleRank,
 +} from './models.mjs';
  
 -const ROOT_SUFFIXES = ['antigravity', 'antigravity2', 'antigravity-ide', 'antigravity-cli'];
  const MAX_SESSIONS = 60;
  const READ_TAIL = 8 * 1024 * 1024;
  const MAX_LINES = 8000;
-@@ -15,8 +16,13 @@
- export const LIMIT_TIERS = [256_000, 512_000, 1_000_000];
+@@ -16,8 +17,13 @@ export const LIMIT_TIERS = [256_000, 512_000, 1_000_000];
  const ALIGN_SLACK = 4;
+ const RECENT_CALLS = 50;
  
 -export function appRoots(home = homedir()) {
 -  return ROOT_SUFFIXES.map(name => ({ name, dir: join(home, '.gemini', name) }));
@@ -957,7 +1001,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
  }
  
  function safeStat(file) { try { return statSync(file); } catch { return null; } }
-@@ -46,7 +52,7 @@
+@@ -47,7 +53,7 @@ function locateTranscript(rootDir, uuid) {
  }
  
  /** Discover local sessions; excludes subagents by default unless `includeSubagents` is true. */
@@ -966,7 +1010,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    const found = [];
    for (const root of appRoots(home)) {
      const brain = join(root.dir, 'brain');
-@@ -74,7 +80,7 @@
+@@ -75,7 +81,7 @@ export function discoverSessions(home = homedir(), { includeSubagents = false }
    return found.sort((a, b) => b.modified - a.modified);
  }
  
@@ -975,9 +1019,9 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    return discoverSessions(home).slice(0, Math.max(1, Math.min(200, Number(limit) || MAX_SESSIONS)));
  }
  
-@@ -170,18 +176,21 @@
+@@ -171,18 +177,21 @@ function contextCeiling(step) {
  }
-
+ 
  const sameCall = (turn, call) => (turn.input ?? 0) === (call.input ?? 0)
 -  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0);
 +  && (turn.output ?? 0) === (call.output ?? 0) && (turn.cached ?? 0) === (call.cached ?? 0)
@@ -1004,7 +1048,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
      };
    }
  }
-@@ -237,7 +246,7 @@
+@@ -238,7 +247,7 @@ export function extractTurns(steps, calls = []) {
      sessionOutput += u.output || 0;
      turns.push({
        stepIndex: s.step_index ?? i, when: getWhen(s), ...u,
@@ -1013,7 +1057,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
      });
    }
    if (!last && turns.length) {
-@@ -284,54 +293,93 @@
+@@ -285,62 +294,101 @@ function readSubagentUsage(rootDir, { uuid, log }, now) {
    const stamp = `${log.file}:${log.size}:${log.modified}:${dbStamp(rootDir, uuid)}`;
    const hit = subCache.get(`${rootDir}:${uuid}`);
    if (hit?.stamp === stamp) return hit.data;
@@ -1027,7 +1071,18 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    return data;
  }
  
-+function buildTelemetryView(steps, turns, { fallbackLimit, endedAt, limit = null }) {
+-/** 最近的调用明细（新→旧），供面板逐次查看缓存命中。 */
++/** 最近的调用明细（新→旧），供面板逐次查看缓存命中；modelId 与模型视角的 key 一致。 */
+ function listRecentCalls(turns) {
+   return turns.filter(t => t.input != null || t.cached != null).slice(-RECENT_CALLS).reverse().map(t => ({
+-    when: t.when, modelId: t.modelId, modelName: t.modelName,
++    when: t.when, modelId: t.modelKey ?? null, modelName: t.modelName ?? '',
+     input: t.input, cached: t.cached, cacheWrite: t.cacheWrite ?? null, output: t.output,
+     cacheHitRate: cacheHitRate(t.input, t.cached),
+   }));
+ }
+ 
++function buildTelemetryView(steps, turns, { fallbackLimit, endedAt, limit = null, systemTokens = null }) {
 +  const lastTurn = turns.at(-1);
 +  let input = 0, cached = 0, output = 0;
 +  for (const turn of turns) {
@@ -1037,7 +1092,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 +  }
 +  return {
 +    context: buildContextSnapshot(turns, {
-+      limit: turns.findLast(t => t.maxContext > 0)?.maxContext || limit, fallbackLimit, limitTiers: LIMIT_TIERS,
++      limit: turns.findLast(t => t.maxContext > 0)?.maxContext || limit, fallbackLimit, limitTiers: LIMIT_TIERS, steps, systemTokens,
 +    }),
 +    performance: {
 +      ...analyzeSpeed(steps, turns, endedAt),
@@ -1065,6 +1120,8 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 +    groups.get(key).turns.push(turns[i]);
 +    groups.get(key).priced.push(entry);
 +    turnModels[i] = { id: key };
++    turns[i].modelKey = key;
++    turns[i].modelName = name;
 +    activeModelKey = key;
 +  }
 +  const roles = detectModelRoles(steps, turns, turnModels);
@@ -1098,21 +1155,22 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 -    turns[i].modelId = priced[i]?.modelId ?? null;
 -    turns[i].modelName = priced[i]?.rates?.name || priced[i]?.unrecognizedLabel || '';
 -  }
+-  const context = buildContextSnapshot(turns, { limit, fallbackLimit, limitTiers: LIMIT_TIERS, steps });
 -  const cost = aggregatePriced(priced);
 -  cost.primaryModels = cost.models;
 -  cost.primaryCalls = recorded;
 -  cost.subagentTotal = 0;
 +  const viewOptions = { fallbackLimit, endedAt: options.endedAt };
-+  const { models, activeModelKey } = buildModelViews(steps, turns, priced, viewOptions);
 +  const totalView = buildTelemetryView(steps, turns, { ...viewOptions, limit });
-+  const active = models.length > 1 ? models.find(m => m.active) : totalView;
++  const systemTokens = totalView.context.composition?.system ?? null;
++  const { models, activeModelKey } = buildModelViews(steps, turns, priced, { ...viewOptions, systemTokens });
 +  const nativePriced = priced.filter(t => !t.billing);
 +  const cost = aggregatePriced(nativePriced);
 +  const thirdParty = aggregateThirdParty(priced);
    return {
      priced,
      snapshot: {
--      context: buildContextSnapshot(turns, { limit, fallbackLimit, limitTiers: LIMIT_TIERS }),
+-      context,
 -      performance: {
 -        ...analyzeSpeed(steps, turns, options.endedAt),
 -        lastOutputTokens: lastTurn?.output ?? null,
@@ -1130,20 +1188,17 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
 -      cost,
 -      models: buildModelViews(steps, turns, priced, {
 -        fallbackLimit, limitTiers: LIMIT_TIERS, sessionLimit: limit, endedAt: options.endedAt,
+-        systemTokens: context.composition?.system ?? null,
 -      }),
-+      context: active.context, performance: active.performance,
++      context: totalView.context, performance: totalView.performance,
 +      totals: { ...totalView.totals, userTurns, subagents: summarizeNativeSubagents([], 0) },
 +      cost: { ...cost, primaryModels: cost.models, primaryCalls: cost.totalCalls, subagentTotal: 0 },
 +      thirdParty: { ...thirdParty, primaryCalls: thirdParty.totalCalls, subagentCalls: 0 },
 +      models, activeModelKey,
-       recent: turns.slice(-12).reverse().map(t => ({
-         when: t.when, output: t.output, input: t.input, cache: t.cached,
--        tps: t.timing.stream ? Math.round(10 * (t.output || 0) / t.timing.stream) / 10 : null,
-+        tps: t.timing.stream >= MIN_STREAM_SECONDS ? Math.round(10 * (t.output || 0) / t.timing.stream) / 10 : null,
-       })),
+       calls: listRecentCalls(turns),
        lastStepIndex: lastIdx,
      },
-@@ -342,43 +390,46 @@
+@@ -351,43 +399,46 @@ export function analyzeSteps(steps, options = {}) {
    return analyzeStepsWithPriced(steps, options).snapshot;
  }
  
@@ -1221,7 +1276,7 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    return {
      session: {
        id: session.id, title: session.title || '', workspace: session.workspace, source: session.source,
-@@ -393,7 +444,7 @@
+@@ -402,7 +453,7 @@ export function analyzeSession(session, options = {}) {
   * Safe entrypoint: both IDs are only ever matched against discovered sessions.
   * Priority: manually selected `id` → the host's open `conversationId` → most recently active.
   */
@@ -1230,11 +1285,12 @@ diff -ruN agy-context-speed/sidecars/monitor/metrics.mjs agy-context-speed/sidec
    const all = discoverSessions(home);
    if (!all.length) return { status: 'empty', sessions: [], snapshot: null, message: '未找到 Antigravity 本地会话日志' };
    const opened = all.find(s => s.uuid === conversationId);
-diff -ruN agy-context-speed/sidecars/monitor/models.mjs agy-context-speed/sidecars/monitor/models.mjs
---- agy-context-speed/sidecars/monitor/models.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/models.mjs	2026-11-28 03:08:08
-@@ -5,6 +5,8 @@
- import { aggregatePriced } from './pricing.mjs';
+diff --git agy-context-speed/sidecars/monitor/models.mjs agy-context-speed/sidecars/monitor/models.mjs
+index 436d343..200b712 100644
+--- agy-context-speed/sidecars/monitor/models.mjs
++++ agy-context-speed/sidecars/monitor/models.mjs
+@@ -6,6 +6,8 @@ import { aggregatePriced } from './pricing.mjs';
+ import { estimateComposition } from './context.mjs';
  
  const SPEED_SAMPLE = 20;
 +export const MIN_STREAM_SECONDS = 0.5;
@@ -1242,7 +1298,7 @@ diff -ruN agy-context-speed/sidecars/monitor/models.mjs agy-context-speed/sideca
  const MIN_ESTIMATE_SECONDS = 2;
  const MAX_ESTIMATE_SECONDS = 600;
  
-@@ -49,11 +51,16 @@
+@@ -50,11 +52,16 @@ export function analyzeSpeed(steps, turns, endedAt) {
    const calls = turns.filter(t => t.output > 0)
      .map(t => ({ turn: t, seconds: callSeconds(steps, t, endedAt) }));
    const timed = calls.filter(c => c.seconds);
@@ -1263,7 +1319,7 @@ diff -ruN agy-context-speed/sidecars/monitor/models.mjs agy-context-speed/sideca
    const firstTokens = turns.map(t => t.timing.ttft).filter(v => v != null).slice(-SPEED_SAMPLE);
    const last = calls.at(-1);
    const history = sample.map(c => ({
-@@ -67,9 +74,10 @@
+@@ -68,9 +75,10 @@ export function analyzeSpeed(steps, turns, endedAt) {
    }));
    return {
      tps: tps === null ? null : round1(tps),
@@ -1276,7 +1332,7 @@ diff -ruN agy-context-speed/sidecars/monitor/models.mjs agy-context-speed/sideca
      durationSeconds: last?.seconds ?? null,
      ttftSeconds: last?.turn.timing.ttft ?? null,
      ttftMedianSeconds: firstTokens.length ? median(firstTokens) : null,
-@@ -139,7 +147,7 @@
+@@ -143,7 +151,7 @@ export function detectModelRoles(steps, turns, turnModels) {
    return roles;
  }
  
@@ -1285,9 +1341,11 @@ diff -ruN agy-context-speed/sidecars/monitor/models.mjs agy-context-speed/sideca
  
  /** Build per-model telemetry views ordered as planner → executor → other models. */
  export function buildModelViews(steps, turns, priced, {
-diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed/sidecars/monitor/panel-controls.js
---- agy-context-speed/sidecars/monitor/panel-controls.js	1969-12-31 19:00:00
-+++ agy-context-speed/sidecars/monitor/panel-controls.js	2026-11-28 03:08:08
+diff --git agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed/sidecars/monitor/panel-controls.js
+new file mode 100644
+index 0000000..6c7633c
+--- /dev/null
++++ agy-context-speed/sidecars/monitor/panel-controls.js
 @@ -0,0 +1,197 @@
 +(() => {
 +const $ = (id) => document.getElementById(id);
@@ -1404,7 +1462,7 @@ diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed
 +
 +function createModelSwitcher({ fmt, pct, secs, onChange }) {
 +  const list = $('modelSwitcher');
-+  const auto = $('followActiveModel');
++  const all = $('allModels');
 +  const tabs = $('modelTabs');
 +  let sessionId, pinnedKey = null, nextTabId = 0;
 +
@@ -1473,22 +1531,23 @@ diff -ruN agy-context-speed/sidecars/monitor/panel-controls.js agy-context-speed
 +      return snapshot;
 +    }
 +    metrics.setAttribute('role', 'tabpanel');
-+    select(auto, pinnedKey === null);
-+    setTip(auto, current ? `跟随当前活动模型：${current.name}` : '跟随当前活动模型');
++    select(all, pinnedKey === null);
++    setTip(all, ['整场会话合并指标', current && `当前活动：${current.name}`]);
 +    syncRows(tabs, models, m => m.key, createTab, (tab, m) => updateTab(tab, m, current?.key));
-+    return pinned || current || snapshot;
++    return pinned || snapshot;
 +  }
 +
-+  auto.addEventListener('click', () => { pinnedKey = null; onChange(); });
++  all.addEventListener('click', () => { pinnedKey = null; onChange(); });
 +  bindTabKeys(list);
 +  return { render };
 +}
 +
 +window.__agyPanelControls = { createTooltip, createModelSwitcher, bindTabKeys, setTip, syncRows };
 +})();
-diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidecars/monitor/pricing.mjs
---- agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/pricing.mjs	2026-11-28 03:08:08
+diff --git agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidecars/monitor/pricing.mjs
+index 628f12b..cd16c06 100644
+--- agy-context-speed/sidecars/monitor/pricing.mjs
++++ agy-context-speed/sidecars/monitor/pricing.mjs
 @@ -6,6 +6,55 @@
  const ARGON_INTRO_END = Date.UTC(2026, 11, 1); // 2026-12-01 00:00:00 UTC
  const FLASH3_INTRO_END = Date.UTC(2027, 0, 1); // 2027-01-01 00:00:00 UTC
@@ -1545,7 +1604,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  export const MODEL_CATALOG = {
    'gemini-4-hydrogen': { name: 'Gemini 4 Hydrogen', input: 1.5, cached: 0.075, output: 7.5 },
    'gemini-4-argon': {
-@@ -82,6 +131,7 @@
+@@ -82,6 +131,7 @@ export const MODEL_CATALOG = {
    'claude-opus-4': { name: 'Claude Opus 4', input: 15.0, cached: 1.5, cacheWrite: 18.75, output: 75.0 },
    'claude-sonnet-4': { name: 'Claude Sonnet 4', input: 3.0, cached: 0.3, cacheWrite: 3.75, output: 15.0 },
    'gpt-oss-120b': { name: 'GPT-OSS 120B', input: 0.15, cached: 0.075, output: 0.6 },
@@ -1553,7 +1612,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  };
  
  const NAME_PATTERNS = [
-@@ -172,6 +222,8 @@
+@@ -172,6 +222,8 @@ const stripModelPath = (raw) => String(raw || '')
  export function matchModelName(raw) {
    const cleaned = stripModelPath(raw);
    if (!cleaned) return null;
@@ -1562,7 +1621,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    for (const [pattern, id] of NAME_PATTERNS) {
      if (pattern.test(cleaned)) return id;
    }
-@@ -186,6 +238,9 @@
+@@ -186,6 +238,9 @@ export function resolveModelId(info) {
      return matchModelName(cleaned) || ROUTE_ALIASES[cleaned.toLowerCase()] || null;
    }
    if (typeof info === 'number') return ENUM_TO_ID[info] || null;
@@ -1572,10 +1631,10 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    const resp = stripModelPath(info.responseModel);
    const full = stripModelPath(info.responseModelFull);
    return matchModelName(full)
-@@ -196,6 +251,24 @@
+@@ -196,6 +251,24 @@ export function resolveModelId(info) {
      || null;
  }
-
+ 
 +export function conflictingModelInfo(step, call) {
 +  if (!step || !call) return false;
 +  const firstExternal = parseExternalModel(step);
@@ -1597,7 +1656,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  /** 根据模型 ID、上下文总长度和调用时间确定当前生效的百万 token 费率。 */
  export function activeRates(modelId, promptTokens = 0, whenMs = Date.now()) {
    const spec = MODEL_CATALOG[modelId];
-@@ -223,7 +296,9 @@
+@@ -223,7 +296,9 @@ export function priceCall(turn, modelId, fallbackTime) {
    const cached = turn.cached || 0;
    const cacheWrite = turn.cacheWrite || 0;
    const output = turn.output || 0;
@@ -1608,7 +1667,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
    if (!rates) return null;
    const inputCost = (input / 1e6) * rates.input;
    const cacheCost = (cached / 1e6) * rates.cached + (cacheWrite / 1e6) * rates.cacheWrite;
-@@ -249,25 +324,34 @@
+@@ -249,25 +324,34 @@ function unknownLabel(info) {
    return disp || id || (info.model ? `#${info.model}` : '');
  }
  
@@ -1639,27 +1698,27 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
 +    if (turns[i].modelInfo) {
 +      previous = model;
 +      return model;
++    }
++    if (safeDefault) return { ...safeDefault, inferred: true };
++    if (next <= i) {
++      next = i + 1;
++      while (next < turns.length && !turns[next].modelInfo) next++;
      }
 -    if (!turns[i].modelInfo && uniqueKnown.length > 1) {
 -      let prev = null, next = null;
 -      for (let j = i - 1; j >= 0; j--) { if (direct[j]) { prev = direct[j]; break; } }
 -      for (let j = i + 1; j < direct.length; j++) { if (direct[j]) { next = direct[j]; break; } }
 -      if (prev && prev === next) return { id: prev, inferred: true };
-+    if (safeDefault) return { ...safeDefault, inferred: true };
-+    if (next <= i) {
-+      next = i + 1;
-+      while (next < turns.length && !turns[next].modelInfo) next++;
-     }
--    return { id: null, inferred: false };
 +    if ((previous?.id || previous?.external) && next < turns.length &&
 +        modelIdentity(previous) === modelIdentity(direct[next])) {
 +      return { ...previous, inferred: true };
-+    }
+     }
+-    return { id: null, inferred: false };
 +    return model;
    });
  }
  
-@@ -277,25 +361,17 @@
+@@ -277,25 +361,17 @@ export function priceTurns(turns, options = {}) {
    const fallbackWhen = options.fallbackWhen ?? null;
    const resolved = resolveTurnModels(turns);
    return turns.map((turn, i) => {
@@ -1692,7 +1751,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
      };
    });
  }
-@@ -373,6 +449,32 @@
+@@ -373,6 +449,32 @@ export function aggregatePriced(entries) {
    };
  }
  
@@ -1725,7 +1784,7 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
  /** 汇总整场会话的等价 API 价格、单模型明细与覆盖情况。 */
  export function summarizeCosts(turns, options = {}) {
    return aggregatePriced(priceTurns(turns, options));
-@@ -391,8 +493,8 @@
+@@ -391,8 +493,8 @@ export const QUOTA_POOLS = Object.freeze([
    { id: 'claude', name: 'Claude / GPT', hint: 'Claude · GPT-OSS' },
  ]);
  
@@ -1737,9 +1796,10 @@ diff -ruN agy-context-speed/sidecars/monitor/pricing.mjs agy-context-speed/sidec
 +  if (billing || !modelId || !(modelId in MODEL_CATALOG)) return null;
    return CLAUDE_POOL.has(modelId) ? 'claude' : 'gemini';
  }
-diff -ruN agy-context-speed/sidecars/monitor/settings.mjs agy-context-speed/sidecars/monitor/settings.mjs
---- agy-context-speed/sidecars/monitor/settings.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/settings.mjs	2026-11-28 03:08:08
+diff --git agy-context-speed/sidecars/monitor/settings.mjs agy-context-speed/sidecars/monitor/settings.mjs
+index 3cd5dc1..e1eba30 100644
+--- agy-context-speed/sidecars/monitor/settings.mjs
++++ agy-context-speed/sidecars/monitor/settings.mjs
 @@ -3,11 +3,10 @@
   * 面板页面每次启动端口都会变，localStorage 无法跨重启保留，所以由后端持久化。
   */
@@ -1754,10 +1814,11 @@ diff -ruN agy-context-speed/sidecars/monitor/settings.mjs agy-context-speed/side
  const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
  export const PLANS = Object.freeze(['pro', 'ultra', 'free']);
  const POOL_IDS = ['gemini', 'claude'];
-diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sidecars/monitor/styles.css
---- agy-context-speed/sidecars/monitor/styles.css	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/styles.css	2026-11-28 03:08:54
-@@ -144,38 +144,56 @@
+diff --git agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sidecars/monitor/styles.css
+index 900de6a..c2877ac 100644
+--- agy-context-speed/sidecars/monitor/styles.css
++++ agy-context-speed/sidecars/monitor/styles.css
+@@ -145,38 +145,56 @@ main {
    text-align: center;
  }
  
@@ -1827,7 +1888,7 @@ diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sideca
  /* 顶部双仪表（等宽两列、严格等高对称） */
  .gauges {
    display: grid;
-@@ -202,7 +220,7 @@
+@@ -203,7 +221,7 @@ main {
    cursor: pointer;
  }
  
@@ -1836,7 +1897,7 @@ diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sideca
    cursor: default;
  }
  
-@@ -373,11 +391,11 @@
+@@ -374,11 +392,11 @@ main {
    cursor: pointer;
  }
  
@@ -1850,7 +1911,7 @@ diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sideca
    text-decoration: none;
    cursor: default;
  }
-@@ -431,6 +449,8 @@
+@@ -513,6 +531,8 @@ main {
  .dot-purple { background: var(--cs-purple); }
  .dot-teal { background: var(--cs-teal); }
  
@@ -1859,7 +1920,7 @@ diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sideca
  .breakdown {
    display: flex;
    flex-direction: column;
-@@ -464,22 +484,10 @@
+@@ -546,20 +566,8 @@ main {
    color: var(--cs-muted);
  }
  
@@ -1869,22 +1930,20 @@ diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sideca
 -  padding: 1px 4px 1px 10px;
 -  margin: 0 -4px;
 -  transition: background 0.12s ease;
-+.role-tag:empty {
-+  display: none;
- }
- 
+-}
+-
 -.kv-click:hover {
 -  background: var(--cs-pill-bg);
 -}
 -
 -.kv-click.kv-selected {
 -  background: color-mix(in srgb, var(--cs-blue) 12%, transparent);
--}
--
++.role-tag:empty {
++  display: none;
+ }
+ 
  /* 全会话汇总 */
- .summary {
-   display: flex;
-@@ -588,52 +596,25 @@
+@@ -670,52 +678,25 @@ main {
    color: var(--cs-red);
  }
  
@@ -1947,7 +2006,7 @@ diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sideca
  /* 额度池与周期校准设置抽屉 */
  .win-settings {
    display: flex;
-@@ -824,11 +805,14 @@
+@@ -906,11 +887,14 @@ main {
    font-variant-numeric: tabular-nums;
  }
  
@@ -1963,22 +2022,23 @@ diff -ruN agy-context-speed/sidecars/monitor/styles.css agy-context-speed/sideca
  .rank-cost {
    min-width: 44px;
    text-align: right;
-@@ -846,6 +830,12 @@
-   color: var(--cs-muted);
-   font-size: 11.5px;
+@@ -930,6 +914,12 @@ main {
    text-align: center;
-+}
-+
+ }
+ 
 +[data-tip]:focus-visible,
 +.seg-tab:focus-visible {
 +  outline: 1px solid var(--cs-blue);
 +  outline-offset: 1px;
- }
- 
++}
++
  .note {
-diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sidecars/monitor/windows-ui.js
---- agy-context-speed/sidecars/monitor/windows-ui.js	2026-11-28 01:36:41
-+++ agy-context-speed/sidecars/monitor/windows-ui.js	2026-11-28 03:08:08
+   margin-top: 4px;
+   color: var(--cs-muted);
+diff --git agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sidecars/monitor/windows-ui.js
+index 2f9d8ab..a9b4dcd 100644
+--- agy-context-speed/sidecars/monitor/windows-ui.js
++++ agy-context-speed/sidecars/monitor/windows-ui.js
 @@ -3,6 +3,7 @@
   * 采用经典脚本挂载（而非 ES Module），兼容 Sidecar WebView 对 module 脚本的限制。
   */
@@ -1987,7 +2047,7 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
  const MODEL_DOTS = ['dot-blue', 'dot-orange', 'dot-green', 'dot-purple', 'dot-teal'];
  const POOL_DOTS = { gemini: 'dot-blue', claude: 'dot-orange' };
  
-@@ -34,7 +35,8 @@
+@@ -34,7 +35,8 @@ function createWindowsPanel({
    let userPickedTab = false;
    let calScope = 'week';
    let lastWindows = null;
@@ -1997,7 +2057,7 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
    let poolCfgSignature = '';
  
    const poolCostText = (p) => (p.total != null ? usd(p.total) : (p.tokens?.total > 0 ? '—' : '$0.00'));
-@@ -99,7 +101,7 @@
+@@ -99,7 +101,7 @@ function createWindowsPanel({
      head.className = 'pool-cfg-head';
      const title = document.createElement('span');
      title.textContent = p.name;
@@ -2006,7 +2066,7 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
      const actions = document.createElement('div');
      actions.className = 'pool-cfg-actions';
  
-@@ -110,9 +112,9 @@
+@@ -110,9 +112,9 @@ function createWindowsPanel({
      resetBtn.type = 'button';
      resetBtn.className = 'mini-btn';
      resetBtn.textContent = '重置';
@@ -2018,7 +2078,7 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
      actions.append(cycle, resetBtn);
      head.append(title, actions);
  
-@@ -215,95 +217,148 @@
+@@ -215,93 +217,146 @@ function createWindowsPanel({
      }
    }
  
@@ -2187,8 +2247,8 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
 -    return block;
 +    syncRows(list, models, m => `${prefix}:model:${m.key ?? m.id}`, createRankRow,
 +      (row, m, idx) => updateRankRow(row, m, idx, true, thirdParty));
-   }
- 
++  }
++
 +  function renderThirdParty() {
 +    const data = thirdScope === 'session' ? sessionThirdParty : lastWindows?.thirdParty?.[thirdScope];
 +    const models = data?.models || [];
@@ -2213,12 +2273,10 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
 +    ].filter(Boolean).join('') : '';
 +    set('thirdPartyNote', note);
 +    $('thirdPartyNote').hidden = !note;
-+  }
-+
+   }
+ 
    function updateTabTooltips(winData) {
-     for (const key of ['fiveHour', 'week', 'month']) {
-       const w = winData[key];
-@@ -315,10 +370,10 @@
+@@ -315,10 +370,10 @@ function createWindowsPanel({
          const lines = [`起算：${fullWhen(w.startMs)}`];
          if (w.nextMs) lines.push(`下次重置：${fullWhen(w.nextMs)}`);
          lines.push(`${w.sessionCount || 0} 会话 · ${w.totalCalls || 0} 次`, usage);
@@ -2231,7 +2289,7 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
        }
      }
    }
-@@ -345,40 +400,9 @@
+@@ -345,40 +400,9 @@ function createWindowsPanel({
      const cur = winData[activeWindow];
      if (!cur) return;
      set('winTotalCost', poolCostText(cur));
@@ -2274,7 +2332,7 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
  
      const note = cur.unpricedCalls > 0
        ? (cur.unrecognizedModels?.length
-@@ -389,7 +413,27 @@
+@@ -389,7 +413,27 @@ function createWindowsPanel({
      $('winNote').hidden = !note;
    }
  
@@ -2302,7 +2360,7 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
      const dayEl = $('monthDay');
      if (!dayEl.options.length) {
        for (let d = 1; d <= 31; d++) dayEl.append(new Option(`${d} 日`, String(d)));
-@@ -432,7 +476,11 @@
+@@ -432,7 +476,11 @@ function createWindowsPanel({
    }
  
    bindEvents();
@@ -2315,10 +2373,11 @@ diff -ruN agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sid
  }
  
  window.__agyWindowsUI = createWindowsPanel;
-diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics.test.mjs
---- agy-context-speed/test/metrics.test.mjs	2026-11-28 01:36:41
-+++ agy-context-speed/test/metrics.test.mjs	2026-11-28 03:35:35
-@@ -90,7 +90,7 @@
+diff --git agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics.test.mjs
+index e0571e5..44a5d67 100644
+--- agy-context-speed/test/metrics.test.mjs
++++ agy-context-speed/test/metrics.test.mjs
+@@ -90,7 +90,7 @@ test('discovers local sessions and never trusts a caller-provided file path', ()
    const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
    try {
      const uuid = '12345678-1234-1234-1234-123456789abc';
@@ -2327,7 +2386,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
      mkdirSync(base, { recursive: true });
      const row = step(0, { source: 'MODEL', type: 'PLANNER_RESPONSE', input_tokens: 1024, cache_read_tokens: 2048, output_tokens: 20 });
      writeFileSync(join(base, 'transcript.jsonl'), JSON.stringify(row) + '\n');
-@@ -114,7 +114,7 @@
+@@ -114,7 +114,7 @@ test('follows the open conversation, hides subagents, and labels sessions from t
    const { DatabaseSync } = await import('node:sqlite');
    const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
    try {
@@ -2336,7 +2395,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
      const ids = { open: 'aaaaaaaa-0000-0000-0000-000000000001', child: 'bbbbbbbb-0000-0000-0000-000000000002', recent: 'cccccccc-0000-0000-0000-000000000003' };
      const tokens = { open: 111, child: 222, recent: 333 };
      for (const [key, uuid] of Object.entries(ids)) {
-@@ -197,14 +197,14 @@
+@@ -197,14 +197,14 @@ test('reads timing, model and the real limit from the conversation db instead of
    const { DatabaseSync } = await import('node:sqlite');
    const home = mkdtempSync(join(tmpdir(), 'agy-test-'));
    try {
@@ -2354,7 +2413,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
      ];
      writeFileSync(join(logs, 'transcript.jsonl'), calls.flatMap((c, i) => [
        step(i * 60, { source: 'USER_EXPLICIT', type: 'USER_INPUT' }),
-@@ -221,7 +221,7 @@
+@@ -221,7 +221,7 @@ test('reads timing, model and the real limit from the conversation db instead of
      assert.deepEqual([context.ceiling, context.ceilingSource, context.used], [512000, 'session', 22500]);
      assert.equal(performance.mode, 'streaming');
      assert.equal(performance.tps, 100);
@@ -2363,7 +2422,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
      // Call 1: 21k * 1.5/1M + 100 * 7.5/1M = 0.03225
      // Call 2: 2.5k * 1.5/1M + 20k * 0.075/1M + 900 * 7.5/1M = 0.012
      assert.equal(cost.mode, 'exact');
-@@ -443,7 +443,7 @@
+@@ -443,7 +443,7 @@ test('includes descendant subagents in session totals, session cost, and unified
    try {
      const now = new Date(2026, 10, 17, 10, 30, 0, 0).getTime();
      const writeSession = (source, uuid, rows, dbCalls) => {
@@ -2372,7 +2431,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
        const logs = join(root, 'brain', uuid, '.system_generated', 'logs');
        mkdirSync(logs, { recursive: true });
        mkdirSync(join(root, 'conversations'), { recursive: true });
-@@ -475,7 +475,7 @@
+@@ -475,7 +475,7 @@ test('includes descendant subagents in session totals, session cost, and unified
      ], [
        { input: 1_000_000, output: 0, ttft: 1, stream: 1, max: 512000, responseModel: 'claude-opus-4-6-thinking' },
      ]);
@@ -2381,16 +2440,17 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
      sdb.exec('CREATE TABLE conversation_summaries (conversation_id text, title text, preview text, workspace_uris text, parent_conversation_id text)');
      sdb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(mainId, 'Main', '', '[]', '');
      sdb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(subId, 'Sub', '', '[]', mainId);
-@@ -624,26 +624,30 @@
+@@ -624,26 +624,32 @@ test('builds per-model and Orchestrator planner/executor telemetry views', () =>
    ];
  
    const m = analyzeSteps(steps, { calls });
--  assert.equal(m.performance.tps, 300); // 2100 / 7s
++  // The top level is the merged session view; each model keeps its own view.
+   assert.equal(m.performance.tps, 300); // 2100 / 7s
 -  assert.deepEqual(m.performance.history.map(h => h.modelId), [
 -    'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-hydrogen', 'gemini-4-neon',
 -  ]);
-+  // Lab multi-model snapshots surface the active model at top level; Neon is active last.
-+  assert.equal(m.performance.tps, 150);
++  assert.equal(m.context.used, 70_000);
++  assert.deepEqual(m.calls.map(c => c.modelId), ['native:gemini-4-neon', 'native:gemini-4-hydrogen', 'native:gemini-4-hydrogen', 'native:gemini-4-neon']);
 +  assert.equal(m.activeModelKey, 'native:gemini-4-neon');
    assert.equal(m.models.length, 2);
  
@@ -2418,7 +2478,7 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
  
    // Non-orchestrator multi-model conversation preserves first-seen order without forced roles.
    const plainSteps = [
-@@ -655,8 +659,117 @@
+@@ -655,9 +661,9 @@ test('builds per-model and Orchestrator planner/executor telemetry views', () =>
      { input: 2_000, cached: 0, output: 200, ttft: 1, stream: 1, maxContextTokens: 512_000, responseModel: 'gemini-4-hydrogen' },
    ];
    const plain = analyzeSteps(plainSteps, { calls: plainCalls });
@@ -2429,6 +2489,11 @@ diff -ruN agy-context-speed/test/metrics.test.mjs agy-context-speed/test/metrics
 +    ['native:claude-sonnet-4-6', null, false],
 +    ['native:gemini-4-hydrogen', null, true],
    ]);
+ });
+ 
+@@ -679,3 +685,112 @@ test('context composition splits real per-call growth by the logged text between
+   ]);
+   assert.deepEqual(compacted.context.composition, { system: 1000, user: 50, reply: 50, tools: 150, notice: 0, earlier: 0 });
  });
 +
 +test('separates a third-party executor from native planner cost and telemetry', () => {
