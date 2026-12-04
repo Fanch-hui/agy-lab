@@ -12,6 +12,7 @@ const { SlotTable } = require('./native-models.cjs');
 const { createNativeRoute } = require('./native-route.cjs');
 const { allowLabRoles } = require('./orchestrator-roles.cjs');
 const { SignatureStore } = require('./native-signatures.cjs');
+const { CliSignatures } = require('./cli-signatures.cjs');
 const { PromptStability } = require('./prompt-stability.cjs');
 const { generate } = require('./provider.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
@@ -64,10 +65,11 @@ async function startCliRuntime({ listConnections, getConnection }, stateDir) {
 async function startCliCloudProxy({ listConnections, getConnection }, stateDir, upstream) {
   const inventory = cliInventory(stateDir, 'google');
   const slotFile = path.join(stateDir, 'native-model-slots.json');
+  const signatureFile = path.join(stateDir, 'native-signatures.json');
   const route = createNativeRoute({
     listConnections, getConnection, generate,
     slotTable: new SlotTable(slotFile),
-    signatures: new SignatureStore(path.join(stateDir, 'native-signatures.json'), { withLock: withCliLock }),
+    signatures: new SignatureStore(signatureFile, { cliStore: new CliSignatures(signatureFile, withCliLock) }),
     stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock),
   });
   const proxy = await startCloudProxy({

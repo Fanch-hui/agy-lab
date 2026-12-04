@@ -31,6 +31,10 @@ OFFICIAL_REQUIREMENT = (
     'and certificate leaf[subject.OU] = EQHXZ8M8AV'
 )
 WSL_HELPER_FILES = ("wsl-nat.cjs", "wsl-http-peer.py", "wsl-history.py")
+# Same pattern as install_cli.REQUIRE; the CLI installer ships without this module.
+REQUIRE = re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)""")
+# Written by later build steps only when the build bundles a Linux language server.
+GENERATED_LAB_FILES = ("linux-server.json",)
 TEAM_BOUND_ENTITLEMENTS = {
     "application-identifier",
     "com.apple.application-identifier",
@@ -510,6 +514,29 @@ def bundle_google_oauth_client(lab_root):
         (lab_root / "google-oauth-client.json").write_text(json.dumps(client), encoding="utf-8")
 
 
+def check_lab_requires(lab_root, optional):
+    """Refuse a desktop lab whose modules require a sibling that was not copied."""
+    missing = set()
+    for module in (path for path in lab_root.iterdir() if path.suffix in (".cjs", ".js")):
+        for dependency in REQUIRE.findall(module.read_text(encoding="utf-8")):
+            if not dependency.startswith("./"):
+                continue
+            name = dependency[2:]
+            if name not in optional and not (lab_root / name).is_file():
+                missing.add(f"{module.name} -> {name}")
+    if missing:
+        raise RuntimeError("桌面 lab 缺少模块：" + "，".join(sorted(missing)))
+
+
+def copy_lab(lab_dir, target, *, wsl_nat):
+    ignored = ("google-oauth-client.json", "cli-*.cjs", "__pycache__", "*.pyc")
+    if not wsl_nat:
+        ignored += WSL_HELPER_FILES
+    shutil.copytree(lab_dir, target, symlinks=False, ignore=shutil.ignore_patterns(*ignored))
+    # wsl.cjs loads the WSL helpers only in builds that ship them.
+    check_lab_requires(target, GENERATED_LAB_FILES + (() if wsl_nat else WSL_HELPER_FILES))
+
+
 def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=False):
     from bundle_ssh import patch_ssh  # bundle_ssh builds on this module's helpers
 
@@ -517,11 +544,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=Fal
         raise RuntimeError("Missing lab/main.cjs")
     # Lite source archives can still be built with a manually supplied WSL server.
     wsl_nat = wsl_nat and all((lab_dir / name).is_file() for name in WSL_HELPER_FILES)
-    ignored = ("google-oauth-client.json", "cli-*.cjs", "__pycache__", "*.pyc")
-    if not wsl_nat:
-        ignored += WSL_HELPER_FILES
-    shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
-                    ignore=shutil.ignore_patterns(*ignored))
+    copy_lab(lab_dir, app_root / "dist" / "lab", wsl_nat=wsl_nat)
     bundle_google_oauth_client(app_root / "dist" / "lab")
     patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)
