@@ -66,6 +66,10 @@ test('version comparison and URL allowlist enforce HTTPS and trusted hosts', () 
   assert.equal(core.compareVersions('0.9.6', '0.9.6'), 0);
   assert.equal(core.compareVersions('v0.10.0', '0.9.6'), 1);
   assert.equal(core.compareVersions('2.37.0', '2.38.0'), -1);
+  assert.equal(core.compareVersions('0.9.7-test.1', '0.9.6'), 1);
+  assert.equal(core.compareVersions('0.9.7-test.2', '0.9.7-test.1'), 1);
+  assert.equal(core.compareVersions('0.9.7', '0.9.7-test.2'), 1);
+  assert.equal(core.compareVersions('0.9.7-test.1', '0.9.7-test.1'), 0);
   assert.doesNotThrow(() => core.assertAllowedUrl('https://github.com/Fanch-hui/agy-lab/releases/latest'));
   assert.throws(() => core.assertAllowedUrl('http://github.com/Fanch-hui/agy-lab'), /仅允许 HTTPS/);
   assert.throws(() => core.assertAllowedUrl('https://evil.example/file.zip'), /不在允许列表/);
@@ -206,6 +210,46 @@ test('fetchLatestRelease falls back to GitHub API and downloadVerifiedFile check
     /SHA-256 校验不匹配/,
   );
   assert.equal(fs.existsSync(badDest), false);
+});
+
+test('fetchLatestRelease selects highest non-draft prerelease and loads its manifest when enabled', async t => {
+  const hash = 'b'.repeat(64);
+  let baseUrl = '';
+  baseUrl = await startServer(t, (req, res) => {
+    if (req.url === '/releases') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify([
+        { tag_name: 'v0.9.8-draft.1', draft: true, prerelease: true, assets: [] },
+        {
+          tag_name: 'v0.9.7-test.1',
+          draft: false,
+          prerelease: true,
+          assets: [{ name: 'update-manifest.json', browser_download_url: `${baseUrl}/pre-manifest.json` }],
+        },
+        { tag_name: 'v0.9.6', draft: false, prerelease: false, assets: [] },
+      ]));
+    }
+    if (req.url === '/pre-manifest.json') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({
+        labVersion: '0.9.7-test.1',
+        supportedAntigravity: { 'darwin-arm64': ['2.38.0'] },
+        assets: { [core.DESKTOP_ASSETS.lite]: { sha256: hash, size: 3600000 } },
+      }));
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const release = await core.fetchLatestRelease({
+    releasesListUrl: `${baseUrl}/releases`,
+    includePrerelease: true,
+    allowLoopback: true,
+  });
+  assert.equal(release.labVersion, '0.9.7-test.1');
+  assert.equal(release.prerelease, true);
+  assert.equal(release.source, 'manifest');
+  assert.equal(release.assets[core.DESKTOP_ASSETS.lite].sha256, hash);
 });
 
 test('updater-source parses ASAR version, official app bundle, and detects translocated macOS apps', async t => {

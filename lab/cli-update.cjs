@@ -153,7 +153,9 @@ function cachedUpdateNotice(dataDir, installInfo) {
   return `发现 AGY Lab CLI 新版本 v${cached.latestVersion}（当前 v${current}）。运行 agy-lab update 升级。`;
 }
 
-function triggerBackgroundCheck({ dataDir, env = process.env, fetchImpl = fetch, manifestUrl, apiUrl, allowLoopback = false }) {
+function triggerBackgroundCheck({
+  dataDir, env = process.env, fetchImpl = fetch, manifestUrl, apiUrl, releasesListUrl, allowLoopback = false,
+}) {
   if (env.AGY_LAB_DISABLE_UPDATE_CHECK === '1') return null;
   const cached = readCache(dataDir);
   if (cached && Number.isFinite(cached.checkedAt) && Date.now() - cached.checkedAt < CHECK_INTERVAL_MS) {
@@ -161,7 +163,10 @@ function triggerBackgroundCheck({ dataDir, env = process.env, fetchImpl = fetch,
   }
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(BG_CHECK_TIMEOUT_MS)]);
-  const promise = fetchLatestRelease({ fetchImpl, manifestUrl, apiUrl, signal, allowLoopback })
+  const includePrerelease = env.AGY_LAB_UPDATE_PRERELEASE === '1';
+  const promise = fetchLatestRelease({
+    fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, signal, allowLoopback,
+  })
     .then(release => {
       writeCache(dataDir, {
         checkedAt: Date.now(),
@@ -183,6 +188,7 @@ async function runCliUpdate(args, {
   fetchImpl = fetch,
   manifestUrl,
   apiUrl,
+  releasesListUrl,
   allowLoopback = false,
   stdout = process.stdout,
   stderr = process.stderr,
@@ -203,7 +209,10 @@ async function runCliUpdate(args, {
     sourceError = error;
   }
 
-  const release = await fetchLatestRelease({ fetchImpl, manifestUrl, apiUrl, allowLoopback });
+  const includePrerelease = env.AGY_LAB_UPDATE_PRERELEASE === '1';
+  const release = await fetchLatestRelease({
+    fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
+  });
   writeCache(dataDir, {
     checkedAt: Date.now(),
     latestVersion: release.labVersion,

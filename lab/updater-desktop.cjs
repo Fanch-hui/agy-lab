@@ -61,6 +61,7 @@ function createDesktopUpdater(deps) {
     allowLoopback = false,
     manifestUrl,
     apiUrl,
+    releasesListUrl,
     initialDelayMs = INITIAL_CHECK_DELAY_MS,
     checkIntervalMs = CHECK_INTERVAL_MS,
     buildRunner = runUpdateBuild,
@@ -125,7 +126,10 @@ function createDesktopUpdater(deps) {
     const prev = hostGetLastState();
     emitState({ type: UpdateState.CheckingForUpdates });
     try {
-      const release = await fetchLatestRelease({ fetchImpl, manifestUrl, apiUrl, allowLoopback });
+      const includePrerelease = process.env.AGY_LAB_UPDATE_PRERELEASE === '1' || Boolean(prefs.includePrerelease);
+      const release = await fetchLatestRelease({
+        fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
+      });
       const localSource = await sourceFinder({ savedSourcePath: prefs.sourcePath, platform });
       const hasCachedLinuxServer = Boolean(localSource && findCachedLinuxServer(cacheDirectory(), localSource.version));
       const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));

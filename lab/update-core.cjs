@@ -15,6 +15,7 @@ const REPO_NAME = 'agy-lab';
 const REPO_SLUG = `${REPO_OWNER}/${REPO_NAME}`;
 const MANIFEST_URL = `https://github.com/${REPO_SLUG}/releases/latest/download/update-manifest.json`;
 const RELEASES_API_URL = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
+const RELEASES_LIST_API_URL = `https://api.github.com/repos/${REPO_SLUG}/releases?per_page=10`;
 const RELEASE_PAGE_PREFIX = `https://github.com/${REPO_SLUG}/releases/`;
 const ALLOWED_DOWNLOAD_HOSTS = new Set([
   'github.com',
@@ -36,20 +37,45 @@ const USER_AGENT = 'agy-lab-updater';
 function parseVersion(value) {
   if (typeof value !== 'string') return null;
   const cleaned = value.trim().replace(/^v/i, '');
-  if (!/^\d+(?:\.\d+)*$/.test(cleaned)) return null;
-  return cleaned.split('.').map(part => Number.parseInt(part, 10));
+  const match = /^(\d+(?:\.\d+)*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(cleaned);
+  if (!match) return null;
+  return {
+    core: match[1].split('.').map(part => Number.parseInt(part, 10)),
+    prerelease: match[2] ? match[2].split('.') : null,
+  };
+}
+
+function comparePrerelease(a, b) {
+  if (!a && !b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  const length = Math.min(a.length, b.length);
+  for (let i = 0; i < length; i++) {
+    const aNum = /^\d+$/.test(a[i]);
+    const bNum = /^\d+$/.test(b[i]);
+    if (aNum && bNum) {
+      const diff = Number.parseInt(a[i], 10) - Number.parseInt(b[i], 10);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1;
+    } else if (a[i] !== b[i]) {
+      return a[i] > b[i] ? 1 : -1;
+    }
+  }
+  if (a.length === b.length) return 0;
+  return a.length > b.length ? 1 : -1;
 }
 
 function compareVersions(left, right) {
   const a = parseVersion(left);
   const b = parseVersion(right);
   if (!a || !b) return 0;
-  const length = Math.max(a.length, b.length);
+  const length = Math.max(a.core.length, b.core.length);
   for (let i = 0; i < length; i++) {
-    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    const diff = (a.core[i] ?? 0) - (b.core[i] ?? 0);
     if (diff !== 0) return diff > 0 ? 1 : -1;
   }
-  return 0;
+  return comparePrerelease(a.prerelease, b.prerelease);
 }
 
 function normalizeSha256(value) {
@@ -200,13 +226,57 @@ function normalizeGithubRelease(raw) {
   };
 }
 
+async function fetchLatestPrerelease({
+  fetchImpl = fetch,
+  releasesListUrl = RELEASES_LIST_API_URL,
+  signal,
+  allowLoopback = false,
+} = {}) {
+  const { response } = await fetchWithAllowlist(releasesListUrl, {
+    fetchImpl,
+    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+    signal,
+    allowLoopback,
+  });
+  if (!response.ok) throw new Error(`检查预发布版本失败（HTTP ${response.status}）。`);
+  const list = await response.json();
+  if (!Array.isArray(list)) throw new Error('GitHub Releases 列表响应无效。');
+  let best = null;
+  for (const item of list) {
+    if (!item || item.draft || !parseVersion(item.tag_name)) continue;
+    if (!best || compareVersions(item.tag_name, best.tag_name) > 0) best = item;
+  }
+  if (!best) throw new Error('未找到可用的发布版本。');
+  const manifestAsset = Array.isArray(best.assets)
+    ? best.assets.find(asset => asset?.name === 'update-manifest.json' && typeof asset.browser_download_url === 'string')
+    : null;
+  if (manifestAsset) {
+    try {
+      const { response: mRes, url } = await fetchWithAllowlist(manifestAsset.browser_download_url, {
+        fetchImpl, headers: { accept: 'application/json' }, signal, allowLoopback,
+      });
+      if (mRes.ok) {
+        return { ...normalizeManifest(await mRes.json(), new URL(url).origin), prerelease: Boolean(best.prerelease) };
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+    }
+  }
+  return { ...normalizeGithubRelease(best), prerelease: Boolean(best.prerelease) };
+}
+
 async function fetchLatestRelease({
   fetchImpl = fetch,
   manifestUrl = MANIFEST_URL,
   apiUrl = RELEASES_API_URL,
+  releasesListUrl = RELEASES_LIST_API_URL,
+  includePrerelease = false,
   signal,
   allowLoopback = false,
 } = {}) {
+  if (includePrerelease && releasesListUrl) {
+    return fetchLatestPrerelease({ fetchImpl, releasesListUrl, signal, allowLoopback });
+  }
   let manifestError;
   if (manifestUrl) {
     try {
@@ -443,6 +513,7 @@ module.exports = {
   DESKTOP_ASSETS,
   MANIFEST_URL,
   RELEASES_API_URL,
+  RELEASES_LIST_API_URL,
   RELEASE_PAGE_PREFIX,
   REPO_NAME,
   REPO_OWNER,
