@@ -69,7 +69,8 @@ function evaluateOnTarget(execFn, params = {}) {
 }
 
 function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
-  const defaultSession = session.defaultSession;
+  // Resolve defaultSession lazily: Electron throws if accessed before app 'ready'.
+  const getDefaultSession = () => session.defaultSession;
   const tracked = new Map(); // webContents.id -> WebContents
   const activeClients = new Map(); // webContents.id -> connection record
   let disposed = false;
@@ -79,12 +80,13 @@ function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
   };
 
   function watchContents(contents) {
+    const defaultSession = getDefaultSession();
     if (disposed || !contents || contents.session !== defaultSession) return;
     if (contents.getType?.() === 'webview') return;
     const id = contents.id;
     tracked.set(id, contents);
     const onDomReady = () => {
-      if (isEligibleContents(contents, defaultSession)) notifyActivity();
+      if (isEligibleContents(contents, getDefaultSession())) notifyActivity();
     };
     const onDestroyed = () => {
       tracked.delete(id);
@@ -103,7 +105,7 @@ function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
     return (event, payload) => {
       if (disposed || typeof payload !== 'string') return;
       const sender = event.sender;
-      if (!sender || sender.session !== defaultSession) return;
+      if (!sender || sender.session !== getDefaultSession()) return;
       const record = activeClients.get(sender.id);
       if (!record || !record.bindings.has(bindingName)) return;
       if (sender.mainFrame && event.senderFrame && event.senderFrame !== sender.mainFrame) return;
@@ -123,6 +125,7 @@ function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
 
   function listTargets() {
     if (disposed) return [];
+    const defaultSession = getDefaultSession();
     const targets = [];
     for (const [id, contents] of [...tracked]) {
       if (contents.isDestroyed?.()) {
@@ -200,7 +203,7 @@ function createElectronBridge({ app, session, ipcMain, onTargetActivity }) {
     if (!pageMatch) return Promise.reject(new Error(`Unsupported Powertools endpoint: ${endpointUrl}`));
     const id = Number(pageMatch[1]);
     const contents = tracked.get(id);
-    if (!isEligibleContents(contents, defaultSession)) {
+    if (!isEligibleContents(contents, getDefaultSession())) {
       return Promise.reject(new Error('Hub target unavailable'));
     }
 

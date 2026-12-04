@@ -58,15 +58,25 @@ test('powertools-electron scopes strictly to default-session loopback HTTPS Hub 
   const defaultSession = { name: 'default' };
   const browserSession = { name: 'persist:hub-browser-1' };
   const app = new EventEmitter();
+  let appReady = false;
+  app.isReady = () => appReady;
+  const session = {
+    get defaultSession() {
+      if (!appReady) throw new Error('Session can only be received when app is ready');
+      return defaultSession;
+    },
+  };
   const ipcMain = new EventEmitter();
   let activityCount = 0;
 
+  // Must not access session.defaultSession before Electron emits 'ready'.
   const bridge = createElectronBridge({
     app,
-    session: { defaultSession },
+    session,
     ipcMain,
     onTargetActivity: () => { activityCount += 1; },
   });
+  appReady = true;
 
   const hub = makeFakeContents({
     id: 1,
