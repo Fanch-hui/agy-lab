@@ -128,6 +128,13 @@ class X64LengthPatch:
 
 
 @dataclass(frozen=True)
+class X64PointerPatch:
+    rva: int
+    literal: str
+    function: str
+
+
+@dataclass(frozen=True)
 class X64Layout:
     cave_rva: int
     account_rva: int
@@ -138,6 +145,9 @@ class X64Layout:
     original_plugin_rva: int
     loads: tuple[X64LeaPatch, ...]
     length_loads: tuple[X64LengthPatch, ...]
+    byok_rva: int | None = None
+    original_byok_rva: int | None = None
+    pointer_patches: tuple[X64PointerPatch, ...] = ()
 
 
 # File offset 0x4dd3260 / RVA 0x4dd4a60 is inside a long zero-filled alignment
@@ -263,6 +273,44 @@ WINDOWS_X64_LAYOUTS = {
             ),
         ),
     ),
+    "2.38.0": X64Layout(
+        cave_rva=0x400,
+        account_rva=0x400,
+        fallback_rva=0x40C,
+        plugin_rva=0x415,
+        byok_rva=0x429,
+        original_account_rva=0x4218359,
+        original_fallback_rva=0x41B849F,
+        original_plugin_rva=0x42C2C9B,
+        original_byok_rva=0x428B1B6,
+        loads=(
+            X64LeaPatch(0x336D4CB, "488d0d87aeea00", "account", "authclient.NewAuthClient"),
+            X64LeaPatch(0x11F3EE6, "488d156c440203", "account", "authstore.pluginFallbackPath"),
+            X64LeaPatch(0x11F43E6, "488d156c3f0203", "account", "authstore.geminiAPIKeyFallbackPath"),
+            X64LeaPatch(0x11F5631, "488d15212d0203", "account", "authstore.scopeFilePath"),
+            X64LeaPatch(0x2E95A79, "488d151f2a3201", "fallback", "codeassistclient.DefaultKeyringMarkerPath"),
+            X64LeaPatch(0x2ED5306, "488d1592312e01", "fallback", "codeassistclient.NewFileTokenStorage"),
+            X64LeaPatch(0x11F3B39, "488d1d5bf10c03", "plugin", "authstore.keychainAvailable"),
+        ),
+        length_loads=(
+            X64LengthPatch(
+                0x2E95A6D,
+                "48c78424b000000007000000",
+                8,
+                "codeassistclient.DefaultKeyringMarkerPath",
+            ),
+            X64LengthPatch(
+                0x2ED52FD,
+                "48c744245007000000",
+                5,
+                "codeassistclient.NewFileTokenStorage",
+            ),
+        ),
+        pointer_patches=(
+            X64PointerPatch(0x4C4D180, "plugin", "authstore.pluginKeychainStore"),
+            X64PointerPatch(0x4C4D190, "byok", "authstore.geminiAPIKeyKeychainStore"),
+        ),
+    ),
 }
 
 
@@ -290,6 +338,7 @@ class PE64Image:
         self.section_count = section_count
         self.section_table_offset = self.optional_offset + optional_size
         self.checksum_offset = self.optional_offset + 64
+        self.image_base = struct.unpack_from("<Q", optional, 24)[0]
         self.size_of_headers = struct.unpack_from("<I", optional, 60)[0]
         directory_count = struct.unpack_from("<I", optional, 108)[0]
         self.certificate_directory_offset = None
@@ -426,25 +475,39 @@ def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
 
 
 def _x64_targets(layout):
-    return {
+    targets = {
         "account": layout.account_rva,
         "fallback": layout.fallback_rva,
         "plugin": layout.plugin_rva,
     }
+    if layout.byok_rva is not None:
+        targets["byok"] = layout.byok_rva
+    return targets
 
 
 def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
-    if image.read_rva(layout.cave_rva - 1, 49) != bytes([empty_byte]) * 49:
+    cave_literals = literals + b"agy-lab-001.byok\0" if layout.byok_rva is not None else literals
+    empty_span = len(cave_literals) + 8
+    if image.read_rva(layout.cave_rva - 1, empty_span) != bytes([empty_byte]) * empty_span:
         raise ValueError("credential storage literal region is not empty")
-    originals = (
+    originals = [
         (layout.original_account_rva, b"antigravity", "native credential storage name"),
         (layout.original_fallback_rva, b".gemini", "native credential fallback directory"),
         (layout.original_plugin_rva, b"antigravity.plugins", "native plugin storage name"),
-    )
+    ]
+    if layout.original_byok_rva is not None:
+        originals.append((layout.original_byok_rva, b"antigravity.byok", "native BYOK storage name"))
     for rva, expected, description in originals:
         if image.read_rva(rva, len(expected)) != expected:
             raise ValueError(f"unexpected {description}")
     targets = _x64_targets(layout)
+    original_by_literal = {
+        "account": layout.original_account_rva,
+        "fallback": layout.original_fallback_rva,
+        "plugin": layout.original_plugin_rva,
+    }
+    if layout.original_byok_rva is not None:
+        original_by_literal["byok"] = layout.original_byok_rva
     for patch in layout.loads:
         expected = bytes.fromhex(patch.expected_hex)
         if len(expected) != 7:
@@ -452,12 +515,7 @@ def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
         if image.read_rva(patch.rva, 7) != expected:
             raise ValueError(f"unsupported credential storage code at {patch.rva:#x} in {patch.function}")
         old_target = patch.rva + 7 + struct.unpack_from("<i", expected, 3)[0]
-        expected_original = {
-            "account": layout.original_account_rva,
-            "fallback": layout.original_fallback_rva,
-            "plugin": layout.original_plugin_rva,
-        }[patch.literal]
-        if old_target != expected_original:
+        if old_target != original_by_literal[patch.literal]:
             raise ValueError(f"internal Windows LEA patch template has the wrong target at {patch.rva:#x}")
     for patch in layout.length_loads:
         expected = bytes.fromhex(patch.expected_hex)
@@ -465,8 +523,12 @@ def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
             raise ValueError(f"unsupported credential storage length code at {patch.rva:#x} in {patch.function}")
         if expected[patch.immediate_offset:patch.immediate_offset + 4] != struct.pack("<I", 7):
             raise ValueError("internal Windows length patch template does not contain length seven")
+    for patch in layout.pointer_patches:
+        expected_ptr = struct.pack("<Q", image.image_base + original_by_literal[patch.literal])
+        if image.read_rva(patch.rva, 8) != expected_ptr:
+            raise ValueError(f"unsupported credential storage pointer at {patch.rva:#x} in {patch.function}")
 
-    image.write_rva(layout.cave_rva, literals)
+    image.write_rva(layout.cave_rva, cave_literals)
     for patch in layout.loads:
         target = targets[patch.literal]
         displacement = target - (patch.rva + 7)
@@ -475,6 +537,8 @@ def patch_x64_layout(image, layout, empty_byte=0, literals=STORAGE_LITERALS):
         image.write_rva(patch.rva + 3, struct.pack("<i", displacement))
     for patch in layout.length_loads:
         image.write_rva(patch.rva + patch.immediate_offset, struct.pack("<I", 8))
+    for patch in layout.pointer_patches:
+        image.write_rva(patch.rva, struct.pack("<Q", image.image_base + targets[patch.literal]))
 
 
 def _patch_windows_x64(binary, version, layout=None):

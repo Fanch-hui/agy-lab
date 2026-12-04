@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 IDENT = r"[\w$]+"
-UNSPECIFIED = r"G\.Model\.UNSPECIFIED"
+UNSPECIFIED = rf"{IDENT}\.Model\.UNSPECIFIED"
 ROLE_FILTER = (
     r'var d=new Set\(b==="orchestrator"\?c\.orchestrators:c\.executors\);'
     r'(return a\.filter\(f=>[^;{}]+?f\.modelId!==void 0)'
@@ -73,8 +73,8 @@ def patch_role_resolution(source):
         "Orchestrator settings provider",
     )
     source = replace_one(
-        source, rf'q=(?P<pref>{IDENT})\("orchestratorExecutorModel",m\)\?\?{UNSPECIFIED},r=',
-        r'q=\g<pref>("orchestratorExecutorModel",m)??G.Model.UNSPECIFIED,'
+        source, rf'q=(?P<pref>{IDENT})\("orchestratorExecutorModel",m\)\?\?(?P<unspec>{UNSPECIFIED}),r=',
+        r'q=\g<pref>("orchestratorExecutorModel",m)??\g<unspec>,'
         r'agyReady=\g<pref>("agyLabRoleSettingsReady",m),r=', "Orchestrator settings subscription",
     )
     # null means custom roles cannot be sent. undefined remains the host's ordinary
@@ -110,12 +110,12 @@ def patch_sends(source):
     )
     source = replace_one(
         source, rf'\(\)=>(?P<config>{IDENT})\|\|(?P<proto>{IDENT}\({IDENT}\.CascadeConfigSchema,'
-        rf'\{{plannerConfig:{IDENT}\({IDENT}\.CascadePlannerConfigSchema,\{{planModel:G\.Model\.PLACEHOLDER_M7)',
+        rf'\{{plannerConfig:{IDENT}\({IDENT}\.CascadePlannerConfigSchema,\{{planModel:{IDENT}\.Model\.PLACEHOLDER_M7)',
         lambda m: f'()=>agyLabCheckedConfig({m["config"]})||{m["proto"]}', "artifact feedback send",
     )
     return replace_one(
         source, rf'(?<![\w$])(?P<config>{IDENT})={IDENT}\({IDENT},\s*\{{orchestratorModels:{IDENT},'
-        rf'fallbackConversationId:[^}}]+\}}\)[^;]{{0,850}}?,\s*{IDENT}=(?=![^;]{{1,210}}?\?void 0:`The selected )',
+        rf'fallbackConversationId:[^}}]+\}}\)[^;]{{0,850}}?,\s*{IDENT}=(?=(?:![^;]{{1,210}}?\?void 0:|[^;?]{{1,210}}?\?)`The selected )',
         lambda m: m[0] + m['config'] + '===null?agyLabRoleMessage:', "composer disabled reason",
     )
 

@@ -180,7 +180,7 @@ Intel 版已在 Apple Silicon 上完成构建、签名校验，并确认补丁�
 
 ### Windows x64
 
-需要 Windows x64 原版 Antigravity **2.35.1、2.35.2、2.36.0 或 2.37.0** 的安装目录。输出为免安装目录 `dist\Antigravity Lab\`。2.36.0 已在 Windows 上完成构建和未登录状态下的启动检查；登录后的使用（包括 Google 账号切换）尚未在 Windows 上验收：
+需要 Windows x64 原版 Antigravity **2.35.1、2.35.2、2.36.0、2.37.0 或 2.38.0** 的安装目录。输出为免安装目录 `dist\Antigravity Lab\`。2.36.0 已在 Windows 上完成构建和未登录状态下的启动检查；登录后的使用（包括 Google 账号切换）尚未在 Windows 上验收：
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity"

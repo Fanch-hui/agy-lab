@@ -19,6 +19,7 @@ INSTALLER_OAUTH_CONFIG = Path("build/source/google-oauth-client.json")
 DEFAULT_CHECKSUMS = PROJECT_ROOT / "build" / "source" / "electron-44.9.1-SHASUMS256.txt"
 ANTIGRAVITY_2360_ASAR_SHA256 = "d2bc25eab00f2ff6f14395e45f13347eef605af5a63f28db7edbfd2ab42a7571"
 ANTIGRAVITY_2370_ASAR_SHA256 = "7781b2aa00300902a2a3e2e5f6722eedc32216c290f426b47b767c7ce8c08e5f"
+ANTIGRAVITY_2380_ASAR_SHA256 = "2c503f76478789fdb3eb6d50fbcaa679ce3ad953fe7ac2c08a93d368981ef192"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
 DISPLAY_NAME = "Antigravity Lab"
@@ -254,14 +255,25 @@ def patch_language_server(app_root, *, wsl_nat=False):
             '--enable_sidecars',""",
             "language-server argument list",
         )
-        source = replace_once(
-            source,
-            "    const loginShellEnv = await shellEnvReads.take();",
-            f"""    const loginShellEnv = await shellEnvReads.take();
-    const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
-    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;""",
-            "language-server startup",
+        lab_startup = (
+            f"    const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);\n"
+            f"    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;"
         )
+        legacy_startup = "    const loginShellEnv = await shellEnvReads.take();"
+        if legacy_startup in source:
+            source = replace_once(
+                source,
+                legacy_startup,
+                f"{legacy_startup}\n{lab_startup}",
+                "language-server startup",
+            )
+        else:
+            source = replace_once(
+                source,
+                "    if (_intentionalTermination) {\n        throw new Error('Language server startup aborted during shutdown');\n    }",
+                f"{lab_startup}\n    if (_intentionalTermination) {{\n        throw new Error('Language server startup aborted during shutdown');\n    }}",
+                "language-server startup",
+            )
         source = replace_once(
             source,
             "            '--enable_sidecars',\n        ];",
@@ -488,8 +500,13 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=Fal
     ignored = ("google-oauth-client.json", "cli-*.cjs", "__pycache__", "*.pyc")
     if not wsl_nat:
         ignored += WSL_HELPER_FILES
-    shutil.copytree(lab_dir, app_root / "dist" / "lab", symlinks=False,
-                    ignore=shutil.ignore_patterns(*ignored))
+    matcher = shutil.ignore_patterns(*ignored)
+    shutil.copytree(
+        lab_dir,
+        app_root / "dist" / "lab",
+        symlinks=False,
+        ignore=lambda directory, names: set(matcher(directory, names)) - {"cli-signatures.cjs"},
+    )
     bundle_google_oauth_client(app_root / "dist" / "lab")
     patch_main(app_root, linux_desktop=linux_desktop)
     patch_paths(app_root)

@@ -121,3 +121,16 @@ class RendererRolesTest(unittest.TestCase):
     def test_unknown_selection_persistence_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "Unsupported runtime"):
             patch_source(NATIVE_PICKER)
+
+    def test_renamed_model_enum_and_positive_disabled_reason(self):
+        source = (
+            (NATIVE_PICKER + NATIVE_REQUEST)
+            .replace("G.Model.", "H.Model.")
+            .replace(
+                "reason=!active||ids.includes(a)?void 0:`The selected project can't be found.`",
+                "reason=active?`The selected project can't be found.`:void 0",
+            )
+        )
+        patched = patch_source(source)
+        self.assertIn("H.Model.UNSPECIFIED", patched)
+        self.assertIn("reason=cfg===null?agyLabRoleMessage:active?`The selected project can't be found.`:void 0", patched)
