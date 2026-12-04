@@ -59,6 +59,8 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   efficientIO: false,
   contextLimit: 0,
   autoAllow: false,
+  contextRing: false,
+  composerQuota: false,
   overviewCodexQuota: false,
   syncEnabled: false,
   syncDir: '',
@@ -333,7 +335,7 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       '      for(const sec of sections){\n        if(!trimmedQuery&&sec.category!==activeCat)continue;',
-      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync','beta-assist','beta-ai-model']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','betaSidebarTitleTranslate']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&labHiddenSections.has(sec.id))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
+      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync','beta-assist','beta-ai-model']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota','betaSidebarTitleTranslate']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&labHiddenSections.has(sec.id))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
       'native-panels.js hide conflicting sections',
     );
     src = replaceOnce(
@@ -341,6 +343,24 @@ async function adaptFrontendModules(libDir) {
       '        const matched=trimmedQuery?sec.items.filter(it=>matchesSearch(it.search)):sec.items;',
       '        const visibleItems=globalThis.__agyLabManaged?sec.items.filter(it=>!labHiddenItems.has(it.id)):sec.items;\n        const matched=trimmedQuery?visibleItems.filter(it=>matchesSearch(it.search)):visibleItems;',
       'native-panels.js hide conflicting items',
+    );
+    src = replaceOnce(
+      src,
+      "              render:()=>[toggle('speedStats',text('速度与统计','Speed & statistics'),text('在输入框旁显示生成速度码表，点击查看会话统计详情。','Show the generation speed dial in the composer and click for session telemetry.'))]",
+      "              render:()=>[toggle('speedStats',text('速度与统计','Speed & statistics'),globalThis.__agyLabManaged?text('在输入框旁显示速度码表，点击展开会话统计、缓存复用、Orchestrator 与子智能体明细（基础上下文与额度已由原生提供）。','Show the speed dial in the composer; click for session stats, step cache reuse, Orchestrator, and subagent details (basic context & quota are native).'):text('在输入框旁显示生成速度码表，点击查看会话统计详情。','Show the generation speed dial in the composer and click for session telemetry.'))]",
+      'native-panels.js speedStats unified description',
+    );
+    src = replaceOnce(
+      src,
+      "                      h('div',{className:'pt-muted'},text('切换上下文圆环、速度码表与额度指示器的配色风格；可开启仅显示图标隐藏内联数字。','Choose semantic colors or muted gray for composer indicators; enable Icon only to hide inline numbers.'))),",
+      "                      h('div',{className:'pt-muted'},globalThis.__agyLabManaged?text('切换输入框速度码表的配色风格；可开启仅显示图标隐藏内联数字。','Choose semantic colors or muted gray for the composer speed dial; enable Icon only to hide inline numbers.'):text('切换上下文圆环、速度码表与额度指示器的配色风格；可开启仅显示图标隐藏内联数字。','Choose semantic colors or muted gray for composer indicators; enable Icon only to hide inline numbers.'))),",
+      'native-panels.js composerIndicatorTone description',
+    );
+    src = replaceOnce(
+      src,
+      "                  subToggle('composerIndicatorCompact',text('仅显示图标','Icon only'),text('隐藏输入框底栏圆环、码表与额度的内联数字，仅保留极简图标，点击弹出完整明细。','Hide inline percentages and tok/s labels on composer indicators for a minimal icon-only footer; click to inspect details.'),true))];",
+      "                  subToggle('composerIndicatorCompact',text('仅显示图标','Icon only'),globalThis.__agyLabManaged?text('隐藏输入框底栏速度码表的内联数字，仅保留图标，点击弹出完整统计卡片。','Hide the inline tok/s label on the composer speed dial for a minimal icon-only footer; click to inspect details.'):text('隐藏输入框底栏圆环、码表与额度的内联数字，仅保留极简图标，点击弹出完整明细。','Hide inline percentages and tok/s labels on composer indicators for a minimal icon-only footer; click to inspect details.'),true))];",
+      'native-panels.js composerIndicatorCompact description',
     );
     src = replaceOnce(
       src,
@@ -402,6 +422,92 @@ async function adaptFrontendModules(libDir) {
       '    function refreshWindowsDirectLauncher() {',
       '    function refreshWindowsDirectLauncher() {\n      if (globalThis.__agyLabManaged) return Promise.resolve(null);',
       'native-ui.js refreshWindowsDirectLauncher',
+    );
+    src = replaceOnce(
+      src,
+      `          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-subagent-popover', 'aria-label': uiText('子智能体统计', 'Subagent telemetry'), role: 'dialog' },
+            h('div', { className: 'flex flex-col pb-0.5' },
+              h('div', { className: 'px-2 pt-1.5 pb-1 text-compact font-medium text-muted-foreground truncate', 'data-pt-tip': stats.modelName || undefined }, \`\${uiText('子智能体统计', 'Subagent telemetry')}\${stats.shortModel ? \` (\${stats.shortModel})\` : ''}\`),
+              h(SubagentStatsBody, { stats })))));`,
+      `          h(JC, { className: \`\${globalThis.__agyLabManaged ? '!w-80' : '!w-72'} max-h-[80vh] overflow-y-auto pt-popover-card\`, 'data-testid': 'agy-subagent-popover', 'aria-label': uiText('子智能体统计', 'Subagent telemetry'), role: 'dialog' },
+            h('div', { className: 'flex flex-col pb-0.5' },
+              globalThis.__agyLabManaged && h(R.Fragment, null, h(ContextDetails, { data: stats, isSubagent: true }), separator('sub-composer-stats-sep')),
+              h('div', { className: 'px-2 pt-1.5 pb-1 text-compact font-medium text-muted-foreground truncate', 'data-pt-tip': stats.modelName || undefined }, \`\${uiText('子智能体统计', 'Subagent telemetry')}\${stats.shortModel ? \` (\${stats.shortModel})\` : ''}\`),
+              h(SubagentStatsBody, { stats })))));`,
+      'native-ui.js merge subagent composer popover',
+    );
+    src = replaceOnce(
+      src,
+      '    function ContextDetails({ data, isSubagent = false }) {',
+      '    function ContextDetails({ data, isSubagent = false, extrasOnly = false }) {',
+      'native-ui.js ContextDetails extrasOnly signature',
+    );
+    src = replaceOnce(
+      src,
+      `      return h(R.Fragment, null,
+        h('div', { className: 'flex flex-col px-2 pt-1.5 pb-1', 'data-testid': 'agy-context-breakdown' },
+          h('div', { className: 'flex items-center justify-between gap-2 mb-1.5', 'data-pt-tip': sectionTip },`,
+      `      const showStepCache = !cw.compactedPending && stepTotalIn > 0;
+      return h(R.Fragment, null,
+        (!extrasOnly || showStepCache) && h(R.Fragment, null,
+          extrasOnly && separator('step-cache-separator'),
+          h('div', { className: extrasOnly ? 'flex flex-col px-2 pt-1 pb-1.5' : 'flex flex-col px-2 pt-1.5 pb-1', 'data-testid': 'agy-context-breakdown' },
+            !extrasOnly && h(R.Fragment, null,
+              h('div', { className: 'flex items-center justify-between gap-2 mb-1.5', 'data-pt-tip': sectionTip },`,
+      'native-ui.js ContextDetails extrasOnly open',
+    );
+    src = replaceOnce(
+      src,
+      `            })),
+          !cw.compactedPending && stepTotalIn > 0 && h('div', { className: 'flex flex-col gap-0.5 mt-2 pt-2 border-t border-border', 'data-testid': 'agy-step-cache-breakdown' },`,
+      `            }))),
+          showStepCache && h('div', { className: extrasOnly ? 'flex flex-col gap-0.5' : 'flex flex-col gap-0.5 mt-2 pt-2 border-t border-border', 'data-testid': 'agy-step-cache-breakdown' },`,
+      'native-ui.js ContextDetails extrasOnly step cache',
+    );
+    src = replaceOnce(
+      src,
+      `              h('span', { className: 'text-foreground font-medium text-right whitespace-nowrap', style: { minWidth: '3.4em' } }, stepNewPct)))),
+        showOrchestrator && h(R.Fragment, null,`,
+      `              h('span', { className: 'text-foreground font-medium text-right whitespace-nowrap', style: { minWidth: '3.4em' } }, stepNewPct))))),
+        showOrchestrator && h(R.Fragment, null,`,
+      'native-ui.js ContextDetails extrasOnly close',
+    );
+    src = replaceOnce(
+      src,
+      `      return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },
+        h('div', { className: 'px-2 pt-1.5 pb-1 text-compact font-medium text-muted-foreground' }, t('会话统计')),`,
+      `      const statsCw = liveData?.contextWindow || {};
+      const labCompactBadge = globalThis.__agyLabManaged && (statsCw.compactedPending
+        ? h('span', {
+            'data-testid': 'agy-compact-pending-badge',
+            style: { fontSize: 11, padding: '1px 6px', borderRadius: 9999, background: 'color-mix(in srgb, var(--primary) 14%, transparent)', color: 'var(--primary)' }
+          }, uiText('刚完成压缩（估）', 'Compacted (est.)'))
+        : statsCw.compactions > 0 && h('span', {
+            style: { fontSize: 11, padding: '1px 6px', borderRadius: 9999, background: 'var(--secondary)', color: 'var(--muted-foreground)' }
+          }, uiText(\`已压缩 \${statsCw.compactions} 次\`, \`Compacted \${statsCw.compactions}x\`)));
+      return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },
+        h('div', { className: 'px-2 pt-1.5 pb-1 flex items-center justify-between gap-2 text-compact font-medium text-muted-foreground' },
+          h('span', null, t('会话统计')),
+          labCompactBadge),`,
+      'native-ui.js SessionStatsDetails compaction badge',
+    );
+    src = replaceOnce(
+      src,
+      `      const showContext = Boolean(hasConversation && options.contextRing);
+      const showSpeed = Boolean(hasConversation && options.speedStats);
+      const resolvedQuotaItems = Array.isArray(quotaItems) && quotaItems.length ? quotaItems : (quotaInfo ? [quotaInfo] : []);
+      const showQuota = Boolean(options.composerQuota && resolvedQuotaItems.length);`,
+      `      const showContext = Boolean(!globalThis.__agyLabManaged && hasConversation && options.contextRing);
+      const showSpeed = Boolean(hasConversation && options.speedStats);
+      const resolvedQuotaItems = Array.isArray(quotaItems) && quotaItems.length ? quotaItems : (quotaInfo ? [quotaInfo] : []);
+      const showQuota = Boolean(!globalThis.__agyLabManaged && options.composerQuota && resolvedQuotaItems.length);`,
+      'native-ui.js NativeEntry hide duplicate context & quota pills',
+    );
+    src = replaceOnce(
+      src,
+      "          h(JC, { className: '!w-72 max-h-[80vh] overflow-y-auto pt-popover-card', 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }))),",
+      "          h(JC, { className: `${globalThis.__agyLabManaged ? '!w-80' : '!w-72'} max-h-[80vh] overflow-y-auto pt-popover-card`, 'data-testid': 'agy-stats-popup', 'aria-label': t('会话统计'), role: 'dialog' }, h(SessionStatsDetails, { data }), globalThis.__agyLabManaged && h(ContextDetails, { data, extrasOnly: true }))),",
+      'native-ui.js NativeEntry unified popover card',
     );
     return replaceOnce(
       src,

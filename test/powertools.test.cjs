@@ -200,6 +200,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /accounts-switch/);
   assert.match(panelsSrc, /system-context/);
   assert.match(panelsSrc, /system-sync/);
+  assert.match(panelsSrc, /'contextRing','composerQuota'/);
   assert.match(panelsSrc, /stageUpdates/);
   assert.match(panelsSrc, /MIT 许可/);
 
@@ -210,6 +211,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
   assert.match(uiSrc, /function needsBackgroundQuotaSync\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return false;/);
   assert.match(uiSrc, /!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}/);
+  assert.match(uiSrc, /ContextDetails, \{ data, extrasOnly: true \}/);
+  assert.match(uiSrc, /const showContext = Boolean\(!globalThis\.__agyLabManaged && hasConversation && options\.contextRing\);/);
+  assert.match(uiSrc, /const showQuota = Boolean\(!globalThis\.__agyLabManaged && options\.composerQuota && resolvedQuotaItems\.length\);/);
   // Syntax-verify all patched renderer scripts.
   for (const [name, src] of [['native-panels.js', panelsSrc], ['native-client.js', clientSrc], ['native-ui.js', uiSrc]]) {
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must remain valid JS`);
@@ -311,6 +315,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       efficientIO: true,
       contextLimit: 1000000,
       autoAllow: true,
+      contextRing: true,
+      composerQuota: true,
       overviewCodexQuota: true,
       syncEnabled: true,
       syncDir: '/tmp/sync',
@@ -326,7 +332,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   for (const key of [
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled',
     'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates', 'bundledRules',
-    'externalSubagents', 'stageUpdates', 'efficientIO', 'autoAllow',
+    'externalSubagents', 'stageUpdates', 'efficientIO', 'autoAllow', 'contextRing', 'composerQuota',
     'overviewCodexQuota', 'syncEnabled', 'betaSidebarTitleTranslate', 'betaComposerPredict',
   ]) {
     assert.equal(saved[key], false, `${key} must remain disabled in AGY Lab`);
