@@ -159,7 +159,7 @@ function setCliSpeedMode(directory, id, field, enabled) {
   });
 }
 
-function openCliConnections(directory, env = process.env, { chatgptToken } = {}) {
+function openCliConnections(directory, env = process.env, { chatgptToken, chatgptCredentials } = {}) {
   const connections = parseRows(readRows(directory));
   const publicConnection = ({ apiKeyEnv, ...row }) => {
     // The CLI picker folds a model family only by these suffixes; others would show as separate models.
@@ -168,8 +168,9 @@ function openCliConnections(directory, env = process.env, { chatgptToken } = {})
     return shown.length === efforts.length ? { ...row } : { ...row, effortOverride: shown };
   };
   const subscriptionToken = signal => {
-    if (!chatgptToken) throw new Error('ChatGPT 订阅不可用。');
-    return chatgptToken(signal);
+    if (chatgptToken) return chatgptToken(signal);
+    if (chatgptCredentials) return chatgptCredentials(signal).then(item => item.accessToken);
+    throw new Error('ChatGPT 订阅不可用。');
   };
   return {
     listConnections() {
@@ -179,6 +180,15 @@ function openCliConnections(directory, env = process.env, { chatgptToken } = {})
       const row = connections.find(connection => connection.id === id);
       if (!row) throw new Error('该模型连接已移除。');
       if (row.authType === 'siwc') {
+        if (chatgptCredentials) {
+          const { accessToken, accountId, email } = await chatgptCredentials(signal);
+          return {
+            ...publicConnection(row),
+            apiKey: accessToken,
+            ...(accountId ? { siwcAccountId: accountId } : {}),
+            ...(email ? { siwcAccountEmail: email } : {}),
+          };
+        }
         return { ...publicConnection(row), apiKey: await subscriptionToken(signal) };
       }
       const apiKey = row.apiKeyEnv ? env[row.apiKeyEnv] : '';

@@ -186,7 +186,7 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
 
 // Also returns subscription service-tier and cache-write metadata outside the Gemini stream.
 async function generateResponses({
-  connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onPhase, reasoningEffort, serviceTier, cache,
+  connection, request, signal, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase, reasoningEffort, serviceTier, cache,
 }) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
@@ -201,7 +201,7 @@ async function generateResponses({
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure },
+  }, { apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders },
   response => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase }));
 }
 

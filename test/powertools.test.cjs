@@ -271,6 +271,19 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
 
   const replies = new Map();
   let injectedSource = '';
+  let quotaReadForces = [];
+  let usageOpened = 0;
+  let quotaListener = null;
+  const pushedQuotaScripts = [];
+  const sampleOverview = {
+    accountId: 'default',
+    email: 'dev@example.com',
+    source: 'codex-bridge',
+    planLabel: 'Pro',
+    fiveHour: { remainingFraction: 0.72, resetsAt: Math.floor(Date.now() / 1000) + 7200 },
+    weekly: { remainingFraction: 0.85, resetsAt: Math.floor(Date.now() / 1000) + 172800 },
+    localUsage: { window5h: { requests: 2, inputTokens: 10000, outputTokens: 500 }, window7d: { requests: 2, inputTokens: 10000, outputTokens: 500 } },
+  };
   const hub = makeFakeContents({
     id: 7,
     session: defaultSession,
@@ -284,6 +297,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
         injectedSource = script;
         return undefined;
       }
+      if (script.includes('__agyPowertoolsSetCodexQuota')) {
+        pushedQuotaScripts.push(script);
+      }
       const recv = /globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)\n;void 0;$/.exec(script);
       if (recv) {
         replies.set(Number(recv[1]), JSON.parse(recv[2]));
@@ -295,6 +311,11 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const handle = enablePowertools(app, { defaultSession }, ipcMain, {
     powertoolsDir: bundledDir,
     zhFile: path.join(dir, 'no-zh.js'),
+    labChatgptQuota: {
+      read: async ({ force } = {}) => { quotaReadForces.push(Boolean(force)); return sampleOverview; },
+      subscribe: fn => { quotaListener = fn; return () => { quotaListener = null; }; },
+      openUsage: async () => { usageOpened += 1; },
+    },
   });
   t.after(() => app.emit('will-quit'));
   assert.ok(handle && handle.bridge);
@@ -358,11 +379,12 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   });
   assert.equal(saved.language, 'en');
   assert.equal(saved.compact, false);
+  assert.equal(saved.overviewCodexQuota, true);
   for (const key of [
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled',
     'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates', 'bundledRules',
     'externalSubagents', 'stageUpdates', 'efficientIO', 'autoAllow', 'contextRing', 'composerQuota',
-    'overviewCodexQuota', 'syncEnabled', 'betaThinkingTranslate', 'betaActivityTranslate',
+    'syncEnabled', 'betaThinkingTranslate', 'betaActivityTranslate',
     'betaSidebarTitleTranslate', 'betaComposerPredict',
   ]) {
     assert.equal(saved[key], false, `${key} must remain disabled in AGY Lab`);
@@ -406,9 +428,30 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(autoAllowRes.ok, false);
   assert.equal(autoAllowRes.labManaged, true);
 
-  const codexQuotaRes = await callRpc('codexQuota.read', { force: true });
-  assert.equal(codexQuotaRes.codexQuota, null);
-  assert.equal(codexQuotaRes.labManaged, true);
+  // overviewQuota is off by default, so codexQuota.read returns null until overviewQuota is enabled.
+  const codexQuotaOff = await callRpc('codexQuota.read', { force: true });
+  assert.equal(codexQuotaOff.codexQuota, null);
+  assert.equal(codexQuotaOff.labManaged, true);
+  assert.equal(quotaReadForces.length, 0);
+
+  await callRpc('settings.set', { settings: { overviewQuota: true, overviewCodexQuota: true } });
+  const codexQuotaOn = await callRpc('codexQuota.read', { force: true });
+  assert.equal(codexQuotaOn.labManaged, true);
+  assert.equal(codexQuotaOn.codexQuota.planLabel, 'Pro');
+  assert.equal(codexQuotaOn.codexQuota.fiveHour.remainingFraction, 0.72);
+  assert.deepEqual(quotaReadForces, [true]);
+
+  assert.equal(typeof quotaListener, 'function');
+  quotaListener({ overview: sampleOverview });
+  assert.ok(pushedQuotaScripts.some(s => s.includes('"planLabel":"Pro"')));
+
+  const openUsageRes = await callRpc('codexQuota.openUsage');
+  assert.equal(openUsageRes.ok, true);
+  assert.equal(usageOpened, 1);
+
+  await callRpc('settings.set', { settings: { overviewCodexQuota: false } });
+  const codexQuotaDisabled = await callRpc('codexQuota.read', { force: false });
+  assert.equal(codexQuotaDisabled.codexQuota, null);
 
   const providersRes = await callRpc('beta.providersList');
   assert.deepEqual(providersRes.providers, []);

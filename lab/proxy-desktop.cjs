@@ -152,6 +152,17 @@ function initProxy(app, session, {
     }
   }
 
+  async function childProxyEnvFor(origins, env = process.env) {
+    if (hasProxyEnv(env)) return {};
+    const fixed = await explicitRoute();
+    if (fixed) return proxyEnvFor(fixed);
+    const bypass = [env.NO_PROXY, env.no_proxy].filter(Boolean).join(',');
+    const targets = origins.filter(url => !matchesNoProxy(url, bypass));
+    if (!targets.length) return {};
+    const route = await resolveCommonSystemRoute(targets);
+    return proxyEnvFor(route);
+  }
+
   setProxyResolver(routeFor);
   if (app.isReady()) ready();
   else app.once('ready', ready);
@@ -159,6 +170,7 @@ function initProxy(app, session, {
     getProxyState,
     saveProxySettings,
     languageServerProxyEnv,
+    childProxyEnvFor,
   };
   return desktop;
 }
@@ -168,4 +180,9 @@ function languageServerProxyEnv(...args) {
   return desktop.languageServerProxyEnv(...args);
 }
 
-module.exports = { initProxy, applyEnv: applyProxyEnv, languageServerProxyEnv };
+function childProxyEnvFor(...args) {
+  if (!desktop) return Promise.resolve({});
+  return desktop.childProxyEnvFor(...args);
+}
+
+module.exports = { initProxy, applyEnv: applyProxyEnv, languageServerProxyEnv, childProxyEnvFor };

@@ -7,6 +7,7 @@
   <title>账号与模型连接</title>
   <link rel="stylesheet" href="connections.css">
   <script defer src="connections-ui.js"></script>
+  <script defer src="siwc-quota-ui.js"></script>
   <script defer src="google-accounts-ui.js"></script>
   <script defer src="history-ui.js"></script>
   <script defer src="proxy-ui.js"></script>
@@ -112,10 +113,23 @@
     </section>
 
     <section aria-labelledby="subscriptionTitle">
-      <h2 id="subscriptionTitle">ChatGPT 订阅</h2>
+      <div class="section-head">
+        <h2 id="subscriptionTitle">ChatGPT 订阅</h2>
+        <div class="section-actions">
+          <button id="siwcQuotaRefresh" type="button" class="quiet" hidden>刷新额度</button>
+          <button id="siwcUsageLink" type="button" class="quiet" hidden>官网用量 ↗</button>
+        </div>
+      </div>
       <div class="card">
         <ul id="siwcAccounts"></ul>
         <p id="siwcEmpty" class="row muted">还没有登录 ChatGPT 账号。</p>
+        <div id="siwcQuotaBar" class="row quota-option" hidden>
+          <label class="check grow">
+            <input id="siwcCodexBridge" type="checkbox">
+            <span>读取本机 Codex 剩余额度</span>
+          </label>
+          <span id="siwcBridgeNote" class="muted quota-note"></span>
+        </div>
         <div class="row end">
           <button id="siwcCancel" type="button" hidden>取消登录</button>
           <button id="siwcModels" type="button" disabled>获取订阅模型</button>

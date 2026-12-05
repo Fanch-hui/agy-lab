@@ -36,6 +36,10 @@ function updateControls() {
   $('siwcCancel').hidden = !signingIn;
   $('siwcModels').disabled = busy || !activeAccount()?.sharing;
   $('siwcAccounts').querySelectorAll('button').forEach(control => { control.disabled = busy; });
+  const quotaBusy = busy || Boolean(window.siwcQuotaUi?.isRefreshing?.());
+  if ($('siwcQuotaRefresh')) $('siwcQuotaRefresh').disabled = quotaBusy;
+  if ($('siwcUsageLink')) $('siwcUsageLink').disabled = busy;
+  if ($('siwcCodexBridge')) $('siwcCodexBridge').disabled = quotaBusy;
   $('newSource').hidden = sourceMode === 'custom';
   $('newSource').disabled = busy;
   $('picker').hidden = !availableModels.length;
@@ -348,6 +352,7 @@ function renderAccounts(next) {
   accounts = next;
   $('siwcAccounts').replaceChildren(...accounts.map(account => {
     const item = document.createElement('li');
+    item.dataset.accountId = account.id;
     const title = document.createElement('div');
     const name = document.createElement('div');
     const address = document.createElement('div');
@@ -383,6 +388,7 @@ function renderAccounts(next) {
   }));
   $('siwcEmpty').hidden = accounts.length > 0;
   $('siwcAdd').textContent = accounts.length ? '添加 ChatGPT 账号' : 'Sign in with ChatGPT';
+  window.siwcQuotaUi?.decorateAccounts();
   updateControls();
 }
 async function refreshAccounts() {

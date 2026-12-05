@@ -258,8 +258,9 @@ async function httpError(response, apiKey, formatError) {
   return withProviderDetails(error, response, problem, apiKey);
 }
 
-async function requestProviderStream(url, init, { apiKey, formatError, onTransportFailure, ...transport }, consume) {
+async function requestProviderStream(url, init, { apiKey, formatError, onTransportFailure, onResponseHeaders, ...transport }, consume) {
   const response = await postStream(url, init, { ...transport, onTransportFailure });
+  onResponseHeaders?.(response.headers, response.status);
   const started = performance.now();
   if (!response.ok) {
     const error = await httpError(response, apiKey, formatError);

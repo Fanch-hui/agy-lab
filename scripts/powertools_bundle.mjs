@@ -9,6 +9,7 @@ import { REMOVED_LIB_FILES, STUBBED_LIB_MODULES } from './powertools_stubs.mjs';
 import { adaptExternalModelBackend, adaptExternalModelFrontend } from './powertools_models.mjs';
 import { adaptSpeedCore } from './powertools_speed_adapt.mjs';
 import { adaptExternalProgress } from './powertools_progress_adapt.mjs';
+import { adaptChatgptQuota } from './powertools_quota_adapt.mjs';
 
 const REQUIRED_SOURCE_FILES = JSON.parse(readFileSync(new URL('./powertools-required.json', import.meta.url), 'utf8'));
 
@@ -51,7 +52,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   autoAllow: false,
   contextRing: false,
   composerQuota: false,
-  overviewCodexQuota: false,
   syncEnabled: false,
   syncDir: '',
   syncDeviceName: '',
@@ -327,12 +327,7 @@ async function adaptFrontendModules(libDir) {
       "        ...(globalThis.__agyLabManaged?[]:[['beta',text('高级功能','Advanced')]])",
       'native-panels.js settingsCategories advanced tab',
     );
-    src = replaceOnce(
-      src,
-      "                options.overviewQuota&&h('div',{key:'overviewCodexQuota',className:'pt-bubble-panel'},subToggle('overviewCodexQuota',codexQuotaLabel,codexQuotaDescription))",
-      "                !globalThis.__agyLabManaged&&options.overviewQuota&&h('div',{key:'overviewCodexQuota',className:'pt-bubble-panel'},subToggle('overviewCodexQuota',codexQuotaLabel,codexQuotaDescription))",
-      'native-panels.js hide overviewCodexQuota',
-    );
+    // Keep overviewCodexQuota sub-toggle visible so Lab users can toggle ChatGPT subscription quota in Overview.
     src = replaceOnce(
       src,
       '      for(const sec of sections){\n        if(!trimmedQuery&&sec.category!==activeCat)continue;',
@@ -570,6 +565,7 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   await adaptExternalModelFrontend(libDir, { patchFile, replaceOnce });
   await adaptSpeedCore(libDir, { patchFile, replaceOnce });
   await adaptExternalProgress(libDir, { patchFile, replaceOnce });
+  await adaptChatgptQuota(libDir, { patchFile, replaceOnce });
 
   const pkg = JSON.parse(await readFile(path.join(outputDir, 'package.json'), 'utf8'));
   const sourceHash = createHash('sha256').update(rendererSource).digest('hex');

@@ -16,6 +16,12 @@ const { CliSignatures } = require('./cli-signatures.cjs');
 const { PromptStability } = require('./prompt-stability.cjs');
 const { generate } = require('./provider.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
+const { createChatgptQuotaStore } = require('./chatgpt-quota.cjs');
+
+function cliQuotaObserver(stateDir) {
+  const store = createChatgptQuotaStore({ file: path.join(stateDir, 'chatgpt-quota.json'), lock: withCliLock });
+  return event => store.recordGeneration(event);
+}
 
 async function startCliRuntime({ listConnections, getConnection }, stateDir) {
   const key = randomBytes(32).toString('hex');
@@ -23,6 +29,7 @@ async function startCliRuntime({ listConnections, getConnection }, stateDir) {
     listConnections,
     getConnection,
     generate,
+    onSiwcGeneration: cliQuotaObserver(stateDir),
     signatures: new SignatureStore(undefined, { cliDirectory: path.join(stateDir, 'signatures') }),
     stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock),
   });
@@ -68,6 +75,7 @@ async function startCliCloudProxy({ listConnections, getConnection }, stateDir, 
   const signatureFile = path.join(stateDir, 'native-signatures.json');
   const route = createNativeRoute({
     listConnections, getConnection, generate,
+    onSiwcGeneration: cliQuotaObserver(stateDir),
     slotTable: new SlotTable(slotFile),
     signatures: new SignatureStore(signatureFile, { cliStore: new CliSignatures(signatureFile, withCliLock) }),
     stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock),

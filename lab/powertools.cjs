@@ -8,6 +8,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createElectronBridge } = require('./powertools-electron.cjs');
+const { CHATGPT_USAGE_URL } = require('./chatgpt-quota.cjs');
+const chatgptQuotaDesktop = require('./chatgpt-quota-desktop.cjs');
 
 const POWERTOOLS_DIR = path.join(__dirname, 'powertools');
 const ZH_RUNTIME_FILE = path.join(__dirname, 'zh-runtime.js');
@@ -178,12 +180,25 @@ function enablePowertools(app, session, ipcMain, options = {}) {
     };
     delete isolatedEnv.ANTIGRAVITY_CLI_DATA_DIR;
 
+    const labChatgptQuota = options.labChatgptQuota ?? (process.versions?.electron
+      ? {
+        read: ({ force = false } = {}) => chatgptQuotaDesktop.getOverviewQuota({ force }),
+        subscribe: listener => chatgptQuotaDesktop.subscribe(listener),
+        openUsage: () => require('electron').shell.openExternal(CHATGPT_USAGE_URL),
+      }
+      : {
+        read: async () => null,
+        subscribe: () => () => {},
+        openUsage: async () => {},
+      });
+
     const stop = startNativeIntegration({
       parseSessionData,
       dataDir: paths.dataDir,
       pluginDir: powertoolsDir,
       env: isolatedEnv,
       labMode: true,
+      labChatgptQuota,
       listTargets: () => bridge.listTargets(),
       connect: url => bridge.connect(url),
       discover,

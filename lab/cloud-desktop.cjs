@@ -30,6 +30,7 @@ function nativeRoute() {
   const { SignatureStore } = require('./native-signatures.cjs');
   const { createNativeRoute } = require('./native-route.cjs');
   const { PromptStability } = require('./prompt-stability.cjs');
+  const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
   const data = app.getPath('userData');
   return {
     ...createNativeRoute({
@@ -37,6 +38,7 @@ function nativeRoute() {
       getConnection: connections.resolveConnection,
       generate,
       activity: externalActivity,
+      onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
       slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
       signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
       stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),

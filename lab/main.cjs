@@ -41,6 +41,8 @@ let pendingTest;
 let pendingSignIn;
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-desktop.cjs');
+const { CHATGPT_USAGE_URL } = require('./chatgpt-quota.cjs');
+const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
 const google = require('./google-accounts.cjs');
 require('./google-native-refresh.cjs').clearPreviousRenewal(app.getPath('userData'));
 const googleBackup = require('./google-backup.cjs');
@@ -56,6 +58,7 @@ if (process.platform === 'linux') {
 
 app.once('ready', () => {
   const unsubscribe = google.onRenewalChange(() => settingsWindow?.webContents.send('agy-lab:google-renewal-changed'));
+  const unsubscribeSiwcQuota = chatgptQuota.subscribe(() => settingsWindow?.webContents.send('agy-lab:siwc-quota-changed'));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
@@ -66,6 +69,7 @@ app.once('ready', () => {
     clearInterval(timer);
     powerMonitor.off('resume', renew);
     unsubscribe();
+    unsubscribeSiwcQuota();
   });
   renew();
 });
@@ -98,14 +102,32 @@ function accountId(id) {
   return id;
 }
 register('siwc-accounts', accounts.list);
-register('siwc-add', () => runSiwcSignIn(options => accounts.add(options)));
-register('siwc-signin', (id, reconsent) => {
-  accountId(id);
-  return runSiwcSignIn(options => accounts.signIn(id, { ...options, reconsent: reconsent === true }));
+register('siwc-add', async () => {
+  const list = await runSiwcSignIn(options => accounts.add(options));
+  chatgptQuota.notifyChanged();
+  return list;
 });
-register('siwc-activate', id => accounts.setActive(accountId(id)));
-register('siwc-remove', id => accounts.remove(accountId(id)));
+register('siwc-signin', async (id, reconsent) => {
+  accountId(id);
+  const list = await runSiwcSignIn(options => accounts.signIn(id, { ...options, reconsent: reconsent === true }));
+  chatgptQuota.notifyChanged();
+  return list;
+});
+register('siwc-activate', id => {
+  const list = accounts.setActive(accountId(id));
+  chatgptQuota.notifyChanged();
+  return list;
+});
+register('siwc-remove', async id => {
+  const target = accountId(id);
+  const result = await accounts.remove(target);
+  chatgptQuota.removeAccount(target);
+  return result;
+});
 register('siwc-cancel-signin', () => pendingSignIn?.abort());
+register('siwc-quota', force => chatgptQuota.getSnapshot({ force: force === true }));
+register('siwc-set-codex-bridge', enabled => chatgptQuota.setCodexBridgeEnabled(Boolean(enabled)));
+register('siwc-open-usage', () => shell.openExternal(CHATGPT_USAGE_URL));
 function googleEmail(email) {
   if (typeof email !== 'string') throw new Error('该 Google 账号已移除。');
   return email;
