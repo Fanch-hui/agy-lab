@@ -345,7 +345,7 @@ def patch_language_server(app_root, *, wsl_nat=False):
     const labLaunchEnv = wsl ? null : {{ ...process.env, ...loginShellEnv }};
     if (labLaunchEnv) {{
         const labProxy = require('./lab/proxy-desktop.cjs');
-        const descriptor = await labProxy.languageServerProxyEnv({{ env: labLaunchEnv, cloudEndpoint: labCloudEndpoint }});
+        const descriptor = await labProxy.languageServerProxyEnv({{ env: labLaunchEnv, cloudEndpoint: labCloudEndpoint, trackMainServer: true }});
         labProxy.applyEnv(labLaunchEnv, descriptor);
     }}"""
         startup_anchors = (

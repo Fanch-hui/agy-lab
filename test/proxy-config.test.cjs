@@ -170,3 +170,63 @@ test('native services use a common fixed route for their own known destinations 
   assert.deepEqual((await settings.languageServerProxyEnv({ cloudEndpoint })).env, {});
   assert.equal(destinations.length, priorCount);
 });
+
+function refreshFixture(t) {
+  const dir = fixture(t);
+  const env = process.env;
+  process.env = {};
+  t.after(() => { process.env = env; setProxyResolver(); });
+  const routes = new Map();
+  const applied = [];
+  let defaultRoute = 'DIRECT';
+  let restarts = 0;
+  const launch = { env: { NO_PROXY: 'oauth2.googleapis.com' }, cloudEndpoint: 'http://127.0.0.1:8000', trackMainServer: true };
+  const settings = initProxy({ getPath: () => dir, isReady: () => true }, { defaultSession: {
+    async setProxy(options) { applied.push(options); },
+    async resolveProxy(url) { return routes.get(url) ?? defaultRoute; },
+  } }, { async restartLanguageServer() {
+    restarts++;
+    await settings.languageServerProxyEnv(launch);
+  } });
+  return {
+    settings, routes, applied, launch,
+    setDefaultRoute: route => { defaultRoute = route; },
+    restarts: () => restarts,
+    refresh: () => settings.saveProxySettings({ mode: 'system' }, { onlyRestartIfChanged: true }),
+  };
+}
+
+const systemDirectSummary = '当前线路：未命中系统代理（直连或由 TUN 接管）';
+
+test('re-probing only restarts for a changed native route and keeps the login shell bypass', async t => {
+  const { settings, routes, applied, launch, setDefaultRoute, restarts, refresh } = refreshFixture(t);
+  routes.set('https://oauth2.googleapis.com', 'PROXY bypassed.invalid:1111');
+  assert.deepEqual(await settings.languageServerProxyEnv(launch), { env: {} });
+  assert.equal((await refresh()).activeSummary, systemDirectSummary);
+  assert.deepEqual(applied, [{ mode: 'system' }, { mode: 'system' }]);
+  assert.equal(restarts(), 0);
+
+  setDefaultRoute('PROXY proxy.invalid:3128');
+  const renewal = await settings.languageServerProxyEnv({
+    env: launch.env, cloudEndpoint: 'https://daily-cloudcode-pa.googleapis.com',
+  });
+  assert.equal(renewal.env.HTTPS_PROXY, 'http://proxy.invalid:3128');
+  assert.equal((await refresh()).activeSummary, '当前线路：http://proxy.invalid:3128');
+  assert.equal(restarts(), 1);
+  await refresh();
+  assert.equal(restarts(), 1);
+
+  routes.set('https://accounts.google.com', 'DIRECT');
+  await assert.rejects(refresh, { code: 'AGY_LAB_PROXY_ROUTE_CONFLICT' });
+  assert.equal(restarts(), 1);
+});
+
+test('re-probing does not restart a native server using its inherited proxy', async t => {
+  const { settings, launch, setDefaultRoute, restarts, refresh } = refreshFixture(t);
+  await settings.languageServerProxyEnv({ ...launch, env: { HTTPS_PROXY: 'http://shell.invalid:8118' } });
+  setDefaultRoute('PROXY proxy.invalid:3128');
+  await refresh();
+  assert.equal(restarts(), 0);
+  const explicit = await settings.saveProxySettings({ mode: 'direct' }, { restart: false });
+  assert.equal(explicit.activeSummary, '当前线路：直连');
+});

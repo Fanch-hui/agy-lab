@@ -17,7 +17,9 @@ function electronOptions(config) {
   return { mode: 'fixed_servers', proxyRules: config.url, proxyBypassRules: '127.0.0.1;localhost;[::1];<local>' };
 }
 
-function initProxy(app, session) {
+function initProxy(app, session, {
+  restartLanguageServer = () => require('./ls-restart.cjs').restartWith(() => {}),
+} = {}) {
   const userData = app.getPath('userData');
   let config;
   let configError;
@@ -25,6 +27,7 @@ function initProxy(app, session) {
   let applying;
   let applyError;
   let busy = false;
+  let activeLsProxy = null;
 
   async function applyElectron(next) {
     if (hasProxyEnv(process.env)) return;
@@ -62,10 +65,7 @@ function initProxy(app, session) {
     return route ? [route] : systemRoutes(target);
   }
 
-  async function languageServerProxyEnv({ env = process.env, cloudEndpoint } = {}) {
-    if (hasProxyEnv(env)) return { env: {} };
-    const fixed = await explicitRoute();
-    if (fixed) return { env: proxyEnvFor(fixed) };
+  function languageServerOrigins(env, cloudEndpoint) {
     const destinations = new Set(GOOGLE_AUTH_DESTINATIONS);
     if (cloudEndpoint) {
       const cloud = new URL(cloudEndpoint);
@@ -73,7 +73,11 @@ function initProxy(app, session) {
     }
     // Explicit NO_PROXY entries are expressible independently of the default route in Go.
     const bypass = [env.NO_PROXY, env.no_proxy].filter(Boolean).join(',');
-    const routes = await Promise.all([...destinations].filter(url => !matchesNoProxy(url, bypass)).map(async url => {
+    return [...destinations].filter(url => !matchesNoProxy(url, bypass));
+  }
+
+  async function resolveCommonSystemRoute(origins) {
+    const routes = await Promise.all(origins.map(async url => {
       const [route] = await systemRoutes(new URL(url));
       return route;
     }));
@@ -83,7 +87,29 @@ function initProxy(app, session) {
       const message = '系统代理为语言服务的不同目标指定了不同线路，无法转换成固定代理。请在 Lab 网络代理设置或启动环境（HTTPS_PROXY）中配置网络策略允许的固定代理。';
       throw Object.assign(new Error(message), { code: 'AGY_LAB_PROXY_ROUTE_CONFLICT' });
     }
-    return { env: proxyEnvFor(first) };
+    return first;
+  }
+
+  async function languageServerProxyEnv({ env = process.env, cloudEndpoint, trackMainServer = false } = {}) {
+    if (hasProxyEnv(env)) {
+      if (trackMainServer) activeLsProxy = { inherited: true, origins: [], key: '' };
+      return { env: {} };
+    }
+    const fixed = await explicitRoute();
+    if (fixed && !trackMainServer) return { env: proxyEnvFor(fixed) };
+    const origins = languageServerOrigins(env, cloudEndpoint);
+    const route = fixed || await resolveCommonSystemRoute(origins);
+    if (trackMainServer) activeLsProxy = { inherited: false, origins, key: route.url ?? '' };
+    return { env: proxyEnvFor(route) };
+  }
+
+  async function languageServerRouteChanged() {
+    if (!activeLsProxy) return true;
+    const { inherited, origins, key } = activeLsProxy;
+    if (inherited) return false;
+    // Reuse the launch-time destinations after NO_PROXY filtering, not the Electron environment.
+    const nextRoute = (await explicitRoute()) || await resolveCommonSystemRoute(origins);
+    return (nextRoute.url ?? '') !== key;
   }
 
   async function getProxyState({ startupRecovery = false } = {}) {
@@ -91,13 +117,18 @@ function initProxy(app, session) {
     if (startupRecovery) return { ...current, activeSummary: '语言服务未启动，请配置网络策略允许的固定代理。' };
     try {
       const [route] = await routeFor(new URL(CLOUD_PROBE));
-      return { ...current, activeSummary: route.type === 'direct' ? '当前线路：直连' : `当前线路：${route.url}` };
+      let label = route.url;
+      if (route.type === 'direct') {
+        label = current.mode === 'system' && !hasProxyEnv(process.env)
+          ? '未命中系统代理（直连或由 TUN 接管）' : '直连';
+      }
+      return { ...current, activeSummary: `当前线路：${label}` };
     } catch {
       return { ...current, activeSummary: '无法确定当前代理线路，请检查设置后重新应用。' };
     }
   }
 
-  async function saveProxySettings(input, { restart = true } = {}) {
+  async function saveProxySettings(input, { restart = true, onlyRestartIfChanged = false } = {}) {
     if (busy) throw new Error('正在应用代理设置。');
     const next = validateProxyConfig(input);
     const previous = config;
@@ -112,7 +143,9 @@ function initProxy(app, session) {
         throw error;
       }
       configError = applyError = undefined;
-      if (restart && !require('./wsl.cjs').isActive()) await require('./ls-restart.cjs').restartWith(() => {});
+      if (restart && !require('./wsl.cjs').isActive() && (!onlyRestartIfChanged || await languageServerRouteChanged())) {
+        await restartLanguageServer();
+      }
       return getProxyState();
     } finally {
       busy = false;

@@ -21,11 +21,12 @@ function renderProxyState(state) {
 
 $('proxyMode').onchange = renderProxyControls;
 $('proxyUrl').oninput = renderProxyControls;
-$('proxyApply').onclick = () => runBusy('正在应用代理设置…', async () => {
+$('proxyApply').onclick = () => {
   const mode = $('proxyMode').value;
-  const state = mode === 'system' && savedProxy?.mode === mode
-    ? await api.refreshProxy()
-    : await api.setProxy({ mode, url: $('proxyUrl').value });
-  renderProxyState(state);
-}, $('proxySummary'));
+  const refresh = mode === 'system' && savedProxy?.mode === mode;
+  return runBusy(refresh ? '正在探测系统代理…' : '正在应用代理设置…', async () => {
+    const state = refresh ? await api.refreshProxy() : await api.setProxy({ mode, url: $('proxyUrl').value });
+    renderProxyState(state);
+  }, $('proxySummary'));
+};
 api.proxyState().then(renderProxyState, error => { $('proxySummary').textContent = cleanError(error); });

@@ -167,14 +167,14 @@ register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: history.activeMode() }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
-async function saveProxy(input) {
-  const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery });
+async function saveProxy(input, { onlyRestartIfChanged = false } = {}) {
+  const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery, onlyRestartIfChanged });
   if (!proxyRecovery) return state;
   return { ...state, activeSummary: '代理设置已保存，请退出并重新打开 Lab。' };
 }
 register('proxy-state', () => proxy.getProxyState({ startupRecovery: proxyRecovery }));
-register('set-proxy', saveProxy);
-register('refresh-proxy', () => saveProxy({ mode: 'system' }));
+register('set-proxy', input => saveProxy(input));
+register('refresh-proxy', () => saveProxy({ mode: 'system' }, { onlyRestartIfChanged: true }));
 register('mcp-import-preview', text => mcpImport.inspectMcpJson(text, app.getPath('userData')));
 register('mcp-import-apply', (text, previewId, names) =>
   mcpImport.importMcpJson(text, previewId, names, app.getPath('userData')));
