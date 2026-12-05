@@ -1,0 +1,171 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { pathToFileURL } = require('node:url');
+const vm = require('node:vm');
+
+const root = path.resolve(__dirname, '..');
+const powertoolsSource = path.join(root, 'build', 'source', 'agy-powertools');
+const planner = 'Gemini 4 Neon (High)';
+const executor = 'gpt-6.2-sol · ChatGPT 订阅 (High)';
+const spaced = 'Local Model 7B · local.example (Low)';
+const generation = (outputTokens, streamingMs, ttftMs, extra) => ({ outputTokens, streamingMs, ttftMs, ...extra });
+
+function mixedCalls() {
+  return [
+    generation(200, 5000, 9000, { model: planner, role: 'planner' }),
+    generation(400, 8000, 1000, { model: executor, role: 'execution' }),
+    generation(1000, 1000, 49000, { model: executor, role: 'execution' }),
+    generation(100, 300, 1000, { model: executor, role: 'execution' }),
+    generation(19, 500, 5000, { model: executor, role: 'execution' }),
+    generation(400, null, null, { model: spaced, durationMs: 20000 }),
+    generation(5000, 1000, 1000, { kind: 'checkpoint' }),
+  ];
+}
+
+test('weights recent qualified streaming calls without whole-request time or buffered tails', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const result = analyzePureStreamSpeed(mixedCalls());
+  assert.equal(result.mode, 'streaming');
+  assert.equal(result.tps, 46.2); // 600 tokens / 13s, not the mean of 40 and 50.
+  assert.equal(result.peakTps, 50);
+  assert.equal(result.lastTps, null);
+  assert.deepEqual(result.history.map(({ idx, tps, model }) => [idx, tps, model]), [[1, 40, planner], [2, 50, executor]]);
+  const recent = analyzePureStreamSpeed([generation(900, 1000, 1000), ...Array.from({ length: 20 }, () => generation(40, 1000, 1000))]);
+  assert.equal(recent.tps, 40);
+  assert.equal(recent.sampleCount, 20);
+  assert.equal(recent.history[0].idx, 2);
+});
+
+test('short-stream fallback still rejects tiny outputs; end-to-end needs whole-request time', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const short = analyzePureStreamSpeed([generation(30, 120, 2500), generation(19, 300, 1500)]);
+  assert.deepEqual([short.mode, short.tps, short.sampleCount, short.lastTps], ['streaming', 250, 1, null]);
+  const tail = analyzePureStreamSpeed([generation(1000, 1000, 49000)]);
+  assert.deepEqual([tail.mode, tail.tps, tail.lastDurationMs], ['effective', 20, 50000]);
+  const burst = analyzePureStreamSpeed([generation(100, 50, 5000)]);
+  assert.deepEqual([burst.mode, burst.tps, burst.lastDurationMs], ['effective', 19.8, 5050]);
+  const noTiming = analyzePureStreamSpeed([generation(100, 50, null, { durationMs: 50 })]);
+  assert.deepEqual([noTiming.mode, noTiming.tps], ['unavailable', null]);
+});
+
+test('session groups include native and external models without crowding planner calls out of history', async () => {
+  const { buildLabSpeedSession } = await import('../scripts/powertools_speed_session.mjs');
+  const sameModelOtherProvider = 'gpt-6.2-sol · api.openai.com (Low)';
+  const fixtureKey = label => label.replace(/ \(\w+\)$/, '');
+  const helpers = {
+    modelIdentity: label => ({ id: fixtureKey(label) }),
+    shortModelName: label => fixtureKey(label).split(' · ')[0],
+    estimateCost: ({ model }) => model === planner ? 0.01 : model === spaced ? null : 0.02,
+  };
+  const first = generation(50, 1000, 500, { model: executor, role: 'execution' });
+  const plan = generation(100, 2000, 600, { model: planner, role: 'planner', inputTokens: 250, cacheReadTokens: 750 });
+  const context = { fullName: planner, usedTokens: 1070, maxTokens: 4000 };
+  const requests = [first, plan, ...Array.from({ length: 26 }, () => first),
+    generation(90, 1000, 1000, { model: sameModelOtherProvider }), generation(60, 1000, 1000, { model: spaced })];
+  const result = buildLabSpeedSession({ requests, contextWindow: { models: [context] } }, helpers);
+  assert.deepEqual(result.models.map(({ role, isExternal, source }) => [role, isExternal, source]), [
+    ['planner', false, ''], ['executor', true, 'ChatGPT 订阅'], [null, true, 'api.openai.com'], [null, true, 'local.example'],
+  ]);
+  assert.equal(result.models[0].context, context);
+  assert.match(result.models[1].shortName, /ChatGPT 订阅/);
+  assert.match(result.models[2].shortName, /api\.openai\.com/);
+  assert.equal(result.activeModelKey, fixtureKey(spaced));
+  assert.deepEqual(result.overall.breakdown.map(({ calls, unpricedCalls, tps }) => [calls, unpricedCalls, tps]), [[1, 0, 50], [27, 0, 50], [1, 0, 90], [1, 1, 60]]);
+  assert.equal(result.recentCalls.find(call => call.modelKey === fixtureKey(planner)).cacheHitPercent, 75);
+  assert.equal(result.recentCalls[0].modelKey, fixtureKey(spaced));
+  const externalOnly = buildLabSpeedSession({ requests: Array(52).fill(first) }, helpers);
+  assert.equal(externalOnly.recentCalls.length, 50);
+  assert.equal(externalOnly.recentCalls.at(-1).idx, 3);
+  assert.equal(externalOnly.overall.cost.nativeUsd, null);
+  assert.deepEqual(externalOnly.overall.breakdown.map(({ isExternal, calls }) => [isExternal, calls]), [[true, 52]]);
+});
+
+function inspectPatch(text) {
+  const files = new Map();
+  let file, hunk;
+  function finishHunk() {
+    if (hunk == null) return;
+    assert.deepEqual(hunk.counts, hunk.expected, hunk.header);
+    hunk = undefined;
+  }
+  for (const line of text.slice(0, -1).split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      finishHunk();
+      const destination = line.split(' ')[3];
+      file = [];
+      files.set(destination, file);
+    } else if (line.startsWith('@@ ')) {
+      finishHunk();
+      const match = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      assert.ok(match, line);
+      hunk = { header: line, expected: [Number(match[1] ?? 1), Number(match[2] ?? 1)], counts: [0, 0] };
+    } else if (hunk) {
+      const prefix = line[0];
+      assert.ok(['+', '-', ' '].includes(prefix), line);
+      if (prefix !== '+') hunk.counts[0]++;
+      if (prefix !== '-') hunk.counts[1]++;
+      if (prefix === '+') file.push(line.slice(1) + '\n');
+    }
+  }
+  finishHunk();
+  return name => files.get(`agy-context-speed/sidecars/monitor/${name}`).join('');
+}
+
+test('standalone Context & Speed patch embeds the exact shared core and keeps balanced hunks', () => {
+  const patch = fs.readFileSync(path.join(root, 'plugins', 'agy-context-speed.lab.patch'), 'utf8');
+  assert.ok(patch.endsWith('\n'));
+  const source = inspectPatch(patch);
+  assert.deepEqual(Buffer.from(source('lab-speed-core.mjs')), fs.readFileSync(path.join(root, 'scripts', 'lab_speed_core.mjs')));
+  assert.doesNotThrow(() => new vm.Script(source('panel-controls.js')));
+  assert.match(source('models.mjs'), /import \{ [^\n]*SPEED_SAMPLE[^\n]* from '\.\/lab-speed-core\.mjs'/);
+  const display = source('app.js');
+  assert.match(display, /\.\.\.thirdPartyRows\(lastSnapshot\.thirdParty\)/);
+  assert.match(display, /set\('speedNote', '按端到端耗时估算/);
+  const labelDeclaration = source('pricing.mjs').match(/^const EXTERNAL_LABEL = .*;/m)?.[0];
+  assert.ok(labelDeclaration);
+  const label = vm.runInNewContext(`${labelDeclaration}\nEXTERNAL_LABEL`);
+  assert.equal(label.exec(spaced)?.[1], 'Local Model 7B');
+});
+
+test('active Powertools build uses the Lab payload for the dial and retains the subagent summary', async t => {
+  if (!fs.existsSync(powertoolsSource)) return t.skip('Powertools source is not staged locally');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-speed-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const renderer = path.join(dir, 'renderer.js');
+  fs.writeFileSync(renderer, `var a1 = { defaultOpen: 1, matchTriggerWidth: 1, disableMobileSheet: 1, startDragTracking: 1,
+    "popover-trigger-element": 1, arrowNavigable: 1, tooltipPlace: 1, secondaryAction: 1, "main-row-trigger": 1,
+    CompactTooltipBaseUi: 1, lookupCustomModelInfo: 1, getStepRendererConfig: 1, onRenameClick: 1,
+    CascadeConfigSchema: 1, createFileRoute: 1, _dirtyElements: 1 }; var a2 = x => x.sourceTrajectoryStepInfo?.stepIndex;`);
+  const { bundlePowertools } = await import('../scripts/powertools_bundle.mjs');
+  const bundled = path.join(dir, 'bundle');
+  await bundlePowertools(powertoolsSource, renderer, bundled);
+  const file = name => path.join(bundled, 'lib', name);
+  const importLib = name => import(pathToFileURL(file(name)).href);
+  const script = name => fs.readFileSync(file(name), 'utf8');
+  await importLib('lab-speed-core.mjs');
+  await importLib('lab-speed-session.mjs');
+  assert.doesNotThrow(() => new vm.Script(script('lab-speed-ui.js')));
+  const { nativeSource, pricedSession } = await importLib('native-host.mjs');
+  const { createPricingStore } = await importLib('pricing.mjs');
+  const dataDir = path.join(dir, 'data');
+  const { rates } = createPricingStore(dataDir).get();
+  const result = pricedSession({ requests: mixedCalls(), contextWindow: {} }, rates, {}, '2026-12-05');
+  assert.equal(result.labSpeed.overall.speed.tps, 46.2);
+  assert.deepEqual(result.labSpeed.overall.breakdown.map(model => model.isExternal), [false, true, true]);
+  assert.equal(result.labSpeed.models.at(-1).costUsd, null);
+  assert.ok(result.labSpeed.models[1].costUsd > 0);
+  const ui = script('native-ui.js');
+  assert.match(ui, /function SubagentStatsSummary/);
+  assert.match(ui, /function SessionStatsDetails[\s\S]*?return h\(globalThis\.__agyLabSpeedCard,[\s\S]*?const speedSeries/);
+  assert.match(ui, /subagentSummary: h\(SubagentStatsSummary, \{ liveData \}\)/);
+  assert.match(ui, /const liveSpeed = .*labSpeed\?\.tps/);
+  assert.match(ui, /options\.speedStats \? \(globalThis\.__agyLabManaged \? `\$\{d\.labSpeed\?\.overall\?\.speed\?\.mode/);
+  const injected = nativeSource('https://127.0.0.1:10000', [], { dataDir });
+  assert.match(injected, /globalThis\.__agyLabSpeedCard = LabSpeedCard/);
+  assert.doesNotThrow(() => new vm.Script(injected));
+});

@@ -310,7 +310,11 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools
 
 At build time, AGY Lab adapts Powertools to run over an in-process Electron IPC bridge without opening any CDP debugging port, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside AGY Lab's own profile directory so original `~/.gemini/antigravity`, `~/.codex`, and keychains are never touched. To avoid server-side detection risk and feature overlap, build-time bundling disables and strips outgoing protocol overrides (stage-update / efficient-IO prompt injection, `checkpointConfig` context-limit overrides, and side-question fork workarounds), background cloud quota polling and forced refreshes, multi-account keychain switching, no-TUN proxy relaunch, direct launchers, standalone self-updater, auto-allow DOM clicking, plaintext custom AI providers, multi-device usage sync, and external subagent MCP, keeping UI and telemetry enhancements local. Online translation of reasoning, steps, and command summaries is disabled; local UI localization is unchanged. The built-in updater preserves the Powertools variant across upgrades.
 
+In Powertools mode, the composer dial and session card use the same speed calculation as the extension below. The All view lists native and external models and keeps the Powertools subagent summary. No separate panel installation is needed.
+
 ### Optional: Context & Usage Panel
+
+Generation speed divides total output by total streaming time across up to 20 recent qualifying calls, excluding the wait for the first token. An end-to-end estimate is shown only if no streaming samples qualify.
 
 [agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) is an Antigravity side-panel extension by the same author that shows context usage, generation speed, cache hits, and usage statistics. Its install script targets the original app; because Lab's data directory is separate, this repository provides `plugins/agy-context-speed.lab.patch` so the extension reads only Lab's own sessions and adds third-party model statistics (current session, this week, and this month usage plus equivalent API cost estimates—not subscription billing). The patch corresponds to upstream commit `d4344b1`:
 

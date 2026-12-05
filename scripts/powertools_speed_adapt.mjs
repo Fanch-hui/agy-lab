@@ -1,0 +1,114 @@
+import { cp } from 'node:fs/promises';
+import path from 'node:path';
+
+const STATS_START = '    function SessionStatsDetails({ data }) {';
+const STATS_ROOT = "      return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },";
+const SUBAGENT_START = '      const subItems = options.subagentTelemetry && liveData?.conversationId === currentId()';
+const COMPACTION_START = '      const statsCw = liveData?.contextWindow || {};';
+const SUBAGENT_RENDER = '        subItems.length > 0 && h(R.Fragment, null,\n          separator(\'subagent-stats-separator\'),';
+const STATS_END = '\n    }\n\n    function SpeedIcon({ tps }) {';
+
+function between(src, start, end) {
+  const from = src.indexOf(start);
+  const to = src.indexOf(end, from + start.length);
+  if (from < 0 || to < 0 || src.indexOf(start, from + start.length) >= 0) {
+    throw new Error(`Agy Powertools adaptation anchor mismatch (${start.trim()})`);
+  }
+  return src.slice(from, to);
+}
+
+function patchStatsCard(src, replaceOnce) {
+  const body = between(src, STATS_START, STATS_END);
+  const subagentStats = between(body, SUBAGENT_START, COMPACTION_START);
+  const badge = between(body, COMPACTION_START, STATS_ROOT);
+  const subagentMarkup = body.slice(body.indexOf(SUBAGENT_RENDER));
+  if (!subagentMarkup.startsWith(SUBAGENT_RENDER) || !subagentMarkup.endsWith(');')) {
+    throw new Error('Agy Powertools adaptation anchor mismatch (subagent summary)');
+  }
+  const components = `    function SubagentStatsSummary({ liveData }) {
+      const stats = liveData?.telemetry || {};
+${subagentStats}      return ${subagentMarkup.trimStart().slice(0, -2)};
+    }
+
+    function renderLabCompactBadge(liveData) {
+${badge}      return labCompactBadge;
+    }
+
+`;
+  let next = replaceOnce(body, subagentStats + badge, '      const labCompactBadge = renderLabCompactBadge(liveData);\n', 'old stats summary');
+  next = replaceOnce(next, subagentMarkup, '        h(SubagentStatsSummary, { liveData }));', 'old stats subagent markup');
+  const live = '      const liveData = (data?.conversationId ? stateForConversation(data.conversationId) : null) || data;';
+  next = replaceOnce(next, live, `${live}
+      if (globalThis.__agyLabManaged && typeof globalThis.__agyLabSpeedCard === 'function' && liveData?.labSpeed) {
+        return h(globalThis.__agyLabSpeedCard, {
+          key: liveData.conversationId,
+          liveData,
+          labCompactBadge: renderLabCompactBadge(liveData),
+          subagentSummary: h(SubagentStatsSummary, { liveData }),
+          helpers: { h, R, t, uiText, tokens, moneyText, formatLatency, duration, row, k0, ChevronIcon }
+        });
+      }`, 'Lab stats card');
+  return replaceOnce(src, body, components + next, 'SessionStatsDetails');
+}
+
+const SPEED_CARD_CSS = `      .agy-lab-model-tabs{display:flex;gap:3px;overflow-x:auto;margin:3px 8px;padding:2px 0}
+      .agy-lab-model-tab{display:inline-flex;align-items:center;gap:4px;flex:none;max-width:12em;padding:3px 6px;border-radius:5px;color:var(--muted-foreground)}
+      .agy-lab-model-tab[aria-pressed=true],.agy-lab-model-tab:hover{background:var(--secondary);color:var(--foreground)}
+      .agy-lab-model-active{width:5px;height:5px;flex:none;border-radius:50%;background:var(--success)}
+      .agy-lab-button-row{width:100%;text-align:left;border-radius:5px}
+      .agy-lab-button-row:hover{background:var(--secondary)}
+      .agy-lab-model-tabs button:focus-visible,.agy-lab-button-row:focus-visible{outline:1px solid var(--primary);outline-offset:-1px}
+      .agy-lab-call-list{max-height:10rem;overflow-y:auto;padding-bottom:3px}
+`;
+
+function patchParser(src, replaceOnce) {
+  const dashboardImport = "import { isBufferedTailFlush, modelIdentity, resolveRequestSpeed, robustPeakTps, summarizeTtftValues } from './dashboard.mjs';";
+  src = replaceOnce(src, dashboardImport, "import { summarizeTtftValues } from './dashboard.mjs';\nimport { analyzePureStreamSpeed, isAuxRequest, isBufferedTailFlush } from './lab-speed-core.mjs';", 'parser speed imports');
+  const turnTps = between(src, '    let sumOut = 0, sumDur = 0;', '\n    if (compact) {');
+  src = replaceOnce(src, turnTps, '    t.tps = analyzePureStreamSpeed(turnGens).tps;', 'turn speed');
+  const sessionTps = between(src, '  const isAuxRequest = ', '\n  return {\n    conversationId, sessions, modelName:');
+  src = replaceOnce(src, sessionTps, '  const labSpeedSummary = analyzePureStreamSpeed(requests.filter(r => !isAuxRequest(r)));', 'session speed');
+  return replaceOnce(src, `      tps: generationTimeMs > 0 ? Number((timedOutputTokens * 1000 / generationTimeMs).toFixed(1)) : null,
+      peakTps,
+      latestTps: speeds.at(-1) ?? null, requestCount: requests.length,`, `      tps: labSpeedSummary.tps, peakTps: labSpeedSummary.peakTps,
+      latestTps: labSpeedSummary.lastTps ?? labSpeedSummary.tps, tpsMode: labSpeedSummary.mode,
+      requestCount: requests.length,`, 'parser telemetry speed');
+}
+
+function patchHost(src, replaceOnce) {
+  const entry = "import { walFileStamp } from './database.mjs';";
+  src = replaceOnce(src, entry, `${entry}\nimport { buildLabSpeedSession } from './lab-speed-session.mjs';`, 'host speed imports');
+  src = replaceOnce(src, '  return { ...parsed, turns, costUsd: cost(requests), cacheSavingsUsd, modelBreakdown, settings };',
+    `  const labSpeed = buildLabSpeedSession(parsed, { estimateCost, shortModelName, modelIdentity, rates, pricingOptions, cacheSavingsUsd });
+  return { ...parsed, turns, costUsd: labSpeed.overall.cost.totalUsd ?? (requests.length ? null : 0), cacheSavingsUsd, modelBreakdown, labSpeed, settings };`, 'priced session speed');
+  const breakdown = between(src, '    const weightedDur = entry.streamDur', '\n    return {\n      id: entry.id,');
+  src = replaceOnce(src, breakdown, '    const avgTps = analyzePureStreamSpeed(entry.requests).tps;', 'session model breakdown speed');
+  src = replaceOnce(src, "import { isBufferedTailFlush, modelIdentity } from './dashboard.mjs';", "import { modelIdentity } from './dashboard.mjs';\nimport { analyzePureStreamSpeed } from './lab-speed-core.mjs';", 'host model speed imports');
+  const oldFields = between(src, '        totalTokens: 0,\n        streamOut: 0,', '\n      };\n      groups.set(identity, entry);');
+  src = replaceOnce(src, oldFields, '        totalTokens: 0', 'model timing accumulators');
+  const oldAccumulation = between(src, '    if (outTok > 0) {', '\n  }\n  if (groups.size <= 1) return [];');
+  src = replaceOnce(src, '\n' + oldAccumulation, '', 'model timing accumulation');
+  return replaceOnce(src, "'native-sidebar-monitor.js', 'native-ui.js'", "'native-sidebar-monitor.js', 'lab-speed-ui.js', 'native-ui.js'", 'renderer bundle');
+}
+
+export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
+  await cp(new URL('./lab_speed_core.mjs', import.meta.url), path.join(libDir, 'lab-speed-core.mjs'));
+  await cp(new URL('./powertools_speed_ui.js', import.meta.url), path.join(libDir, 'lab-speed-ui.js'));
+  const sessionFile = path.join(libDir, 'lab-speed-session.mjs');
+  await cp(new URL('./powertools_speed_session.mjs', import.meta.url), sessionFile);
+  await patchFile(sessionFile, src => replaceOnce(src, "'./lab_speed_core.mjs'", "'./lab-speed-core.mjs'", 'session adapter core import'));
+  await patchFile(path.join(libDir, 'session-parser.mjs'), src => patchParser(src, replaceOnce));
+  await patchFile(path.join(libDir, 'native-host.mjs'), src => patchHost(src, replaceOnce));
+  await patchFile(path.join(libDir, 'native-ui.js'), src => {
+    src = patchStatsCard(src, replaceOnce);
+    const css = '      .agy-stats-model-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px 3px 16px;font-variant-numeric:tabular-nums;min-width:0}\n';
+    src = replaceOnce(src, css, css + SPEED_CARD_CSS, 'speed card CSS');
+    src = replaceOnce(src, '      const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;', `      const labSpeed = globalThis.__agyLabManaged ? data?.labSpeed?.overall?.speed : null;
+      const liveSpeed = globalThis.__agyLabManaged ? (labSpeed?.tps ?? stats?.tps ?? null) : (stats?.latestTps ?? stats?.tps ?? null);
+      const speedLabel = labSpeed?.mode === 'effective' ? uiText(\`约 \${liveSpeed} tok/s\`, \`~\${liveSpeed} tok/s\`) : \`\${liveSpeed} tok/s\`;`, 'composer speed dial');
+    src = replaceOnce(src, "'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`)", "'text-sm tabular-nums agy-composer-label' }, speedLabel)", 'composer speed label');
+    return replaceOnce(src, "options.speedStats ? (tel.latestTps ?? tel.tps ?? '') : ''",
+      "options.speedStats ? (globalThis.__agyLabManaged ? `${d.labSpeed?.overall?.speed?.mode || ''}:${d.labSpeed?.overall?.speed?.tps ?? tel.tps ?? ''}` : (tel.latestTps ?? tel.tps ?? '')) : ''",
+      'composer speed render signature');
+  });
+}

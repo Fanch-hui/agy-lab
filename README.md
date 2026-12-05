@@ -315,7 +315,11 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools
 
 AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。为避免触发风控或与 Lab 功能冲突，构建期会自动停用并剔除出网协议改写（阶段汇报 Prompt 注入、并行检索提示、上下文目标覆写、子代理分支绕过）、后台高频额度轮询与强制刷新、多账号切换/钥匙串、免 TUN 代理重启、启动器、Powertools 独立自更新、自动允许审批、明文自定义供应商、多设备用量同步及外部子代理 MCP，仅保留纯本地界面美化与统计增强。思维过程、步骤和命令摘要的联网翻译不可用，不影响本地界面翻译。内置更新器升级时会自动保留 Powertools 变体。
 
+Powertools 模式的输入框码表和会话统计卡共用下面这个插件的测速逻辑，「全部」视图同时列出原生和外部模型，并保留 Powertools 的子智能体汇总；不需要另外安装侧边面板。
+
 ### 可选：上下文与用量面板
+
+生成速度按最近 20 次合格流式调用的总输出量 ÷ 总流式耗时计算，不含首字等待；没有合格流式样本时，才显示端到端估算。
 
 [agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 是同一作者的 Antigravity 侧边面板插件，显示上下文占用、生成速度、缓存命中和用量。它的安装脚本面向原版应用；Lab 的数据目录是独立的，所以本仓库提供一份补丁 `plugins/agy-context-speed.lab.patch`，让插件只读取 Lab 自己的会话，并增加第三方模型的统计（本会话、本周、本月的用量和等价 API 费用估算，不是订阅账单）。补丁对应上游提交 `d4344b1`：
 
