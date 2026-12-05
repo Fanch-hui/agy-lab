@@ -16,6 +16,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: npm ci --include=dev --ignore-scripts
       - run: npm test
       - run: python3 -m py_compile scripts/*.py
       - run: python3 -m unittest discover -s test -p 'test_*.py'
