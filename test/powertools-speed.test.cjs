@@ -132,6 +132,43 @@ test('standalone Context & Speed patch embeds the exact shared core and keeps ba
   assert.equal(label.exec(spaced)?.[1], 'Local Model 7B');
 });
 
+function assertComposerSpeeds(composer) {
+  const h = (tag, props, ...children) => ({ tag, props, children });
+  const uiText = (zh, en) => en;
+  const options = { h, muted: false, uiText };
+  const planning = { shortName: 'Neon', role: 'planner', speed: { tps: 135.8, mode: 'streaming' } };
+  const execution = { shortName: 'Sol', role: 'executor', active: true, speed: { tps: 19.2, mode: 'effective' } };
+  const other = { shortName: 'Other', speed: { tps: 40, mode: 'streaming' } };
+  const data = models => ({ labSpeed: { models, overall: { speed: { tps: 62.6, mode: 'streaming' } } } });
+
+  const single = data([planning, { ...execution, speed: { tps: null } }]);
+  assert.equal(composer.resolve(single).dual, null);
+  assert.equal(composer.signature(single), 'streaming:62.6');
+  assert.equal(composer.tooltip(composer.resolve(single), uiText), undefined);
+  assert.deepEqual(composer.renderLabel(composer.resolve(single), options).children, ['62.6 tok/s']);
+
+  const mixed = data([other, execution, planning]);
+  const info = composer.resolve(mixed);
+  assert.equal(info.dual.map(model => model.role).join('/'), 'planner/executor');
+  assert.equal(info.iconTps, 19.2);
+  assert.equal(composer.tooltip(info, uiText), 'Plan Neon: 135.8 tok/s · Exec Sol: ~19.2 tok/s');
+  const label = composer.renderLabel(info, options);
+  assert.equal(label.props['data-testid'], 'agy-composer-speed-dual');
+  const values = Array.from(label.children, child => child.children[0]);
+  assert.deepEqual(values, ['135.8', '/', '~19.2', 'tok/s']);
+  for (const [index, side, tone] of [[0, 'primary', 'success'], [2, 'secondary', 'warning']]) {
+    assert.equal(label.children[index].props['data-testid'], `agy-composer-speed-${side}`);
+    assert.equal(label.children[index].props.style.color, `var(--${tone})`);
+    assert.equal(composer.renderLabel(info, { ...options, muted: true }).children[index].props.style, undefined);
+  }
+  for (const [model, change] of [[planning, { speed: { ...planning.speed, tps: 136 } }],
+    [execution, { speed: { ...execution.speed, mode: 'streaming' } }], [execution, { active: false }],
+    [execution, { shortName: 'Terra' }]]) {
+    const changed = data([other, execution, planning].map(item => item === model ? { ...item, ...change } : item));
+    assert.notEqual(composer.signature(changed), composer.signature(mixed));
+  }
+}
+
 test('active Powertools build uses the Lab payload for the dial and retains the subagent summary', async t => {
   if (!fs.existsSync(powertoolsSource)) return t.skip('Powertools source is not staged locally');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-speed-test-'));
@@ -149,7 +186,9 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   const script = name => fs.readFileSync(file(name), 'utf8');
   await importLib('lab-speed-core.mjs');
   await importLib('lab-speed-session.mjs');
-  assert.doesNotThrow(() => new vm.Script(script('lab-speed-ui.js')));
+  const speedUi = vm.createContext({});
+  new vm.Script(script('lab-speed-ui.js')).runInContext(speedUi);
+  assertComposerSpeeds(speedUi.__agyLabComposerSpeed);
   const { nativeSource, pricedSession } = await importLib('native-host.mjs');
   const { createPricingStore } = await importLib('pricing.mjs');
   const dataDir = path.join(dir, 'data');
@@ -167,8 +206,11 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   assert.match(ui, /function SubagentStatsSummary/);
   assert.match(ui, /function SessionStatsDetails[\s\S]*?return h\(globalThis\.__agyLabSpeedCard,[\s\S]*?const speedSeries/);
   assert.match(ui, /subagentSummary: h\(SubagentStatsSummary, \{ liveData \}\)/);
-  assert.match(ui, /const liveSpeed = .*labSpeed\?\.tps/);
-  assert.match(ui, /options\.speedStats \? \(globalThis\.__agyLabManaged \? `\$\{d\.labSpeed\?\.overall\?\.speed\?\.mode/);
+  assert.doesNotThrow(() => new vm.Script(ui));
+  assert.match(ui, /const liveSpeed = labSpeed \? labSpeed\.iconTps/);
+  assert.match(ui, /labComposer\.renderLabel\(labSpeed, \{ h, muted: mutedIndicators, uiText \}\)/);
+  assert.match(ui, /__agyLabComposerSpeed\?\.signature\(d\)/);
+  assert.match(ui, /__agyLabComposerSpeed\?\.signature\(r\)/);
   const injected = nativeSource('https://127.0.0.1:10000', [], { dataDir });
   assert.match(injected, /globalThis\.__agyLabSpeedCard = LabSpeedCard/);
   assert.doesNotThrow(() => new vm.Script(injected));

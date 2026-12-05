@@ -201,5 +201,61 @@
       subagentSummary);
   }
 
+  function resolveComposerSpeed(data) {
+    const timed = (data?.labSpeed?.models || []).filter(model => model?.speed?.tps != null);
+    const planner = timed.find(model => model.role === 'planner');
+    const executor = timed.find(model => model.role === 'executor');
+    const pair = planner && executor ? [planner, executor] : timed.slice(0, 2);
+    const dual = pair.length === 2 ? pair.map(({ shortName, role, active, speed }) => ({
+      shortName, role, active: Boolean(active), tps: speed.tps, mode: speed.mode,
+    })) : null;
+    const overall = data?.labSpeed?.overall?.speed;
+    const tps = overall?.tps ?? data?.telemetry?.tps ?? null;
+    const iconTps = (dual?.find(model => model.active) ?? dual?.[0])?.tps ?? tps;
+    return { tps, mode: overall?.mode ?? null, iconTps, dual };
+  }
+
+  function composerSpeedSignature(data) {
+    const { dual, mode, tps } = resolveComposerSpeed(data);
+    return dual ? JSON.stringify(dual) : `${mode || ''}:${tps ?? ''}`;
+  }
+
+  const modelSpeedText = model => `${model.mode === 'effective' ? '~' : ''}${model.tps}`;
+
+  function composerSpeedTooltip({ dual }, uiText) {
+    return dual?.map(model => {
+      const name = [roleLabel(model.role, uiText), model.shortName].filter(Boolean).join(' ');
+      return `${name}${uiText('：', ': ')}${modelSpeedText(model)} tok/s`;
+    }).join(' · ');
+  }
+
+  function speedTone(tps, muted) {
+    if (muted || tps == null) return undefined;
+    if (tps >= 60) return 'var(--success)';
+    return tps < 25 ? 'var(--warning)' : undefined;
+  }
+
+  function renderComposerSpeedLabel(info, { h, muted, uiText }) {
+    const base = 'text-sm tabular-nums agy-composer-label';
+    if (!info.dual) {
+      const text = rate(info.tps);
+      const label = info.mode === 'effective' ? uiText(`约 ${text}`, `~${text}`) : text;
+      return h('span', { className: base }, label);
+    }
+    const [primary, secondary] = info.dual;
+    const speed = (model, key) => {
+      const color = speedTone(model.tps, muted);
+      return h('span', { style: color ? { color } : undefined, 'data-testid': `agy-composer-speed-${key}` }, modelSpeedText(model));
+    };
+    return h('span', { className: `inline-flex items-center gap-1 ${base}`, 'data-testid': 'agy-composer-speed-dual' },
+      speed(primary, 'primary'),
+      h('span', { style: { color: 'color-mix(in srgb, var(--muted-foreground) 50%, transparent)', fontSize: '0.85em' }, 'aria-hidden': true }, '/'),
+      speed(secondary, 'secondary'),
+      h('span', { className: 'text-muted-foreground', style: { fontSize: '0.85em' } }, 'tok/s'));
+  }
+
+  globalThis.__agyLabComposerSpeed = {
+    resolve: resolveComposerSpeed, signature: composerSpeedSignature, tooltip: composerSpeedTooltip, renderLabel: renderComposerSpeedLabel,
+  };
   globalThis.__agyLabSpeedCard = LabSpeedCard;
 })();

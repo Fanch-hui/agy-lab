@@ -94,6 +94,28 @@ function patchHost(src, replaceOnce) {
   return replaceOnce(src, "'native-sidebar-monitor.js', 'native-ui.js'", "'native-sidebar-monitor.js', 'lab-speed-ui.js', 'native-ui.js'", 'renderer bundle');
 }
 
+function patchComposerSpeed(src, replaceOnce) {
+  src = replaceOnce(src, '      const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;', `      const labComposer = globalThis.__agyLabManaged ? globalThis.__agyLabComposerSpeed : null;
+      const labSpeed = labComposer?.resolve(data);
+      const liveSpeed = labSpeed ? labSpeed.iconTps : (globalThis.__agyLabManaged ? (data?.labSpeed?.overall?.speed?.tps ?? stats?.tps ?? null) : (stats?.latestTps ?? stats?.tps ?? null));
+      const isDualSpeed = Boolean(labSpeed?.dual);
+      const speedTip = isDualSpeed ? labComposer.tooltip(labSpeed, uiText) : undefined;`, 'composer speed dial');
+  src = replaceOnce(src, "'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',",
+    "'aria-label': speedTip || t('会话统计'), 'data-pt-tip': speedTip, 'data-testid': 'agy-speed-stats-trigger',", 'composer speed tooltip');
+  src = replaceOnce(src, `            style: { color: speedColor }
+          }, h(SpeedIcon, { tps: liveSpeed }), showSpeedLabel ? h('span', { className: 'text-sm tabular-nums agy-composer-label' }, \`\${liveSpeed} tok/s\`) : null)),`,
+    `            style: isDualSpeed ? undefined : { color: speedColor }
+          }, isDualSpeed ? h('span', { className: 'inline-flex shrink-0', style: { color: speedColor } }, h(SpeedIcon, { tps: liveSpeed })) : h(SpeedIcon, { tps: liveSpeed }),
+            showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed, { h, muted: mutedIndicators, uiText }) : h('span', { className: 'text-sm tabular-nums agy-composer-label' }, \`\${liveSpeed} tok/s\`)))),`, 'composer speed labels');
+  src = replaceOnce(src, "options.speedStats ? (tel.latestTps ?? tel.tps ?? '') : ''",
+    "options.speedStats ? (globalThis.__agyLabManaged ? (globalThis.__agyLabComposerSpeed?.signature(d) ?? `${d.labSpeed?.overall?.speed?.mode || ''}:${d.labSpeed?.overall?.speed?.tps ?? tel.tps ?? ''}`) : (tel.latestTps ?? tel.tps ?? '')) : ''",
+    'composer speed render signature');
+  // A per-model value can change without changing the rounded session TPS.
+  return replaceOnce(src, "        tel.tps ?? '', tel.peakTps ?? '', tel.latestTps ?? '', tel.cacheHitPercent ?? '',",
+    "        tel.tps ?? '', tel.peakTps ?? '', tel.latestTps ?? '', tel.cacheHitPercent ?? '',\n        globalThis.__agyLabManaged && options.speedStats ? globalThis.__agyLabComposerSpeed?.signature(r) : '',",
+    'composer speed state signature');
+}
+
 export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
   await cp(new URL('./lab_speed_core.mjs', import.meta.url), path.join(libDir, 'lab-speed-core.mjs'));
   await cp(new URL('./powertools_speed_ui.js', import.meta.url), path.join(libDir, 'lab-speed-ui.js'));
@@ -110,12 +132,6 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
       'hide duplicate Orchestrator context in Lab speed card');
     const css = '      .agy-stats-model-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px 3px 16px;font-variant-numeric:tabular-nums;min-width:0}\n';
     src = replaceOnce(src, css, css + SPEED_CARD_CSS, 'speed card CSS');
-    src = replaceOnce(src, '      const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;', `      const labSpeed = globalThis.__agyLabManaged ? data?.labSpeed?.overall?.speed : null;
-      const liveSpeed = globalThis.__agyLabManaged ? (labSpeed?.tps ?? stats?.tps ?? null) : (stats?.latestTps ?? stats?.tps ?? null);
-      const speedLabel = labSpeed?.mode === 'effective' ? uiText(\`约 \${liveSpeed} tok/s\`, \`~\${liveSpeed} tok/s\`) : \`\${liveSpeed} tok/s\`;`, 'composer speed dial');
-    src = replaceOnce(src, "'text-sm tabular-nums agy-composer-label' }, `${liveSpeed} tok/s`)", "'text-sm tabular-nums agy-composer-label' }, speedLabel)", 'composer speed label');
-    return replaceOnce(src, "options.speedStats ? (tel.latestTps ?? tel.tps ?? '') : ''",
-      "options.speedStats ? (globalThis.__agyLabManaged ? `${d.labSpeed?.overall?.speed?.mode || ''}:${d.labSpeed?.overall?.speed?.tps ?? tel.tps ?? ''}` : (tel.latestTps ?? tel.tps ?? '')) : ''",
-      'composer speed render signature');
+    return patchComposerSpeed(src, replaceOnce);
   });
 }
