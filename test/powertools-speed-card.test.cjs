@@ -19,10 +19,18 @@ function text(node) {
 
 function render(node) {
   if (typeof node?.type === 'function') return render(node.type({ ...node.props, children: node.children }));
-  return node?.children ? { ...node, children: node.children.map(render).filter(Boolean) } : node;
+  if (!node?.children) return node;
+  const siblingKeys = new Set();
+  for (const child of node.children) {
+    if (child?.props?.key == null) continue;
+    const key = String(child.props.key);
+    assert.ok(!siblingKeys.has(key), `Duplicate sibling key: ${JSON.stringify(key)}`);
+    siblingKeys.add(key);
+  }
+  return { ...node, children: node.children.map(render).filter(Boolean) };
 }
 
-function renderCard({ models, selected = null, Date, expanded = false }) {
+function createCard({ models, selected = null, Date, expanded = false }) {
   const sandbox = Date ? { Date } : {};
   runInNewContext(source, sandbox);
   let firstHook = true;
@@ -46,7 +54,11 @@ function renderCard({ models, selected = null, Date, expanded = false }) {
     labCompactBadge: h('span', { 'data-testid': 'session-compacted' }, 'Session compactions'),
     subagentSummary: h('span', { 'data-testid': 'subagents' }, 'Subagents'), helpers,
   };
-  return render(h(sandbox.__agyLabSpeedCard, args));
+  return sandbox.__agyLabSpeedCard(args);
+}
+
+function renderCard(options) {
+  return render(createCard(options));
 }
 
 const planner = {
@@ -138,6 +150,25 @@ test('one model: model metrics plus whole-session totals and subagents, without 
   assert.match(text(byId(card, 'agy-lab-context-gauge')[0]), /25%/);
   assert.match(text(byId(card, 'tokens')[0]), /18000/);
   assert.equal(byId(card, 'subagents').length, 1);
+});
+
+test('model and usage metrics have distinct sibling keys that reset on model switch', () => {
+  function metricKeys(options) {
+    const { children } = createCard(options);
+    return ['ModelMetrics', 'UsageMetrics'].map(name => {
+      const key = children.find(child => child?.type?.name === name)?.props.key;
+      assert.equal(typeof key, 'string', `${name} should have a key`);
+      return key;
+    });
+  }
+
+  const single = metricKeys({ models: [planner] });
+  const models = [planner, executor];
+  const planning = metricKeys({ models, selected: planner.key });
+  const execution = metricKeys({ models, selected: executor.key });
+  for (const [metrics, usage] of [single, planning, execution]) assert.notEqual(metrics, usage);
+  assert.notEqual(planning[0], execution[0]);
+  assert.notEqual(planning[1], execution[1]);
 });
 
 test('context ring and usage bar share utilization thresholds and omit unknown progress', () => {

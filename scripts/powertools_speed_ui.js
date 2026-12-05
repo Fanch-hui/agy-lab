@@ -315,9 +315,9 @@
         t('会话统计'), all && labCompactBadge),
       multi && h(ModelSwitcher, { models, selected: model?.key ?? null, select, helpers }),
       multi && all ? h(ModelBreakdown, { models, select, helpers })
-        : h(ModelMetrics, { key: model?.key ?? '', speed: metrics.speed, context: metrics.context, helpers }),
+        : h(ModelMetrics, { key: `metrics:${model?.key ?? ''}`, speed: metrics.speed, context: metrics.context, helpers }),
       multi && all && h(SectionLabel, { label: uiText('会话汇总', 'Session totals'), h }),
-      h(UsageMetrics, { key: model?.key ?? '', totals, cost, calls: model?.recentCalls ?? recentCalls, external, all, helpers }),
+      h(UsageMetrics, { key: `usage:${model?.key ?? ''}`, totals, cost, calls: model?.recentCalls ?? recentCalls, external, all, helpers }),
       h(MoreStats, { totals, all, helpers }),
       all && subagentSummary);
   }
