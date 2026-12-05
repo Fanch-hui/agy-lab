@@ -52,15 +52,27 @@ function median(values) {
   return values.length ? quantile(values.sort((a, b) => a - b), 0.5) : null;
 }
 
-function peakTps(pool, sample, streaming) {
-  const sustained = streaming ? pool.filter(item => item.streamMs >= 3000 && item.out >= 100) : [];
-  if (!sustained.length) return sample.length ? Math.max(...sample.map(item => item.tps)) : null;
-  const values = sustained.map(item => item.out * 1000 / item.streamMs).sort((a, b) => a - b);
+function robustPeak(values) {
+  values.sort((a, b) => a - b);
   if (values.length < 5) return round(values.at(-1));
   const q1 = quantile(values, 0.25);
   const q3 = quantile(values, 0.75);
   const upperFence = Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
   return round(values.findLast(value => value <= upperFence));
+}
+
+function peakTps(pool, sample, streaming, peakGroup) {
+  const sustained = streaming ? pool.filter(item => item.streamMs >= 3000 && item.out >= 100) : [];
+  if (!sustained.length) return sample.length ? Math.max(...sample.map(item => item.tps)) : null;
+  const groups = new Map();
+  for (const item of sustained) {
+    const key = peakGroup?.(item.request);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item.out * 1000 / item.streamMs);
+  }
+  let peak = null;
+  for (const values of groups.values()) peak = Math.max(peak ?? 0, robustPeak(values));
+  return peak;
 }
 
 function historyPoint({ request, idx, tps, out, ttftMs, usedDurationMs }, mode) {
@@ -71,7 +83,7 @@ function historyPoint({ request, idx, tps, out, ttftMs, usedDurationMs }, mode) 
   };
 }
 
-export function analyzePureStreamSpeed(items = []) {
+export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
   const calls = items.map(classify).filter(Boolean);
   const sustained = calls.filter(item => item.sustainedStream);
   const streamed = sustained.length ? sustained : calls.filter(item => item.shortStream);
@@ -97,7 +109,7 @@ export function analyzePureStreamSpeed(items = []) {
   const ttfts = calls.filter(item => item.ttftMs != null);
   const genuine = ttfts.filter(item => !item.bufferedTail);
   return {
-    mode, tps, sample, sampleCount: sample.length, peakTps: peakTps(pool, sample, streaming),
+    mode, tps, sample, sampleCount: sample.length, peakTps: peakTps(pool, sample, streaming, peakGroup),
     lastTps: lastTimedMs ? round(last.out * 1000 / lastTimedMs) : null,
     lastDurationMs: lastTimedMs ?? (streaming ? last?.effectiveMs ?? last?.streamMs : null) ?? null,
     ttftMs: ttfts.at(-1)?.ttftMs ?? null,

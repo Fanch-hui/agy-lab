@@ -178,6 +178,7 @@ function normalizeRedirectTag(tagName) {
     sshServerVersion: null,
     cliSupportedVersion: null,
     cliSupportedVersions: null,
+    cliRecommendedVersion: null,
     oauthConfigUpdatedAt: null,
     assets: Object.create(null),
   };
@@ -273,6 +274,7 @@ function normalizeManifest(raw, origin = 'https://github.com') {
     cliSupportedVersions: Array.isArray(raw.cliSupportedVersions)
       ? raw.cliSupportedVersions.filter(v => typeof v === 'string').map(v => v.trim()).filter(Boolean)
       : null,
+    cliRecommendedVersion: parseVersion(raw.cliRecommendedVersion) ? raw.cliRecommendedVersion.trim() : null,
     oauthConfigUpdatedAt: typeof raw.oauthConfigUpdatedAt === 'string' ? raw.oauthConfigUpdatedAt : null,
     assets: normalizeAssets(raw.assets, tagName, origin),
   };
@@ -300,6 +302,7 @@ function normalizeGithubRelease(raw) {
     sshServerVersion: null,
     cliSupportedVersion: null,
     cliSupportedVersions: null,
+    cliRecommendedVersion: null,
     oauthConfigUpdatedAt: null,
     assets: normalizeAssets(raw.assets, tagName, 'https://github.com'),
   };
@@ -601,24 +604,29 @@ function evaluateCliUpdate({ installInfo, release, localAgyVersion = null }) {
   const currentAgy = installInfo?.version || null;
   const labCmp = compareVersions(release.labVersion, currentLab);
   const labNewer = labCmp > 0;
-  const agyNewer = Boolean(localAgyVersion && currentAgy && compareVersions(localAgyVersion, currentAgy) > 0);
+  const agyCmp = compareVersions(localAgyVersion, currentAgy);
+  const agyNewer = agyCmp > 0;
   if (labCmp < 0 || (!labNewer && !agyNewer)) {
     return { status: 'up-to-date', currentLab, currentAgy, release };
   }
   if (release.minUpdaterVersion && compareVersions(release.minUpdaterVersion, currentLab) > 0) {
     return { status: 'manual-required', currentLab, currentAgy, release };
   }
+  if (agyCmp < 0) {
+    return { status: 'source-downgrade', currentLab, currentAgy, localAgyVersion, release };
+  }
   const supportedList = Array.isArray(release.cliSupportedVersions) && release.cliSupportedVersions.length
     ? release.cliSupportedVersions
     : (release.cliSupportedVersion ? [release.cliSupportedVersion] : null);
-  const supportedVersion = release.cliSupportedVersion || supportedList?.at(-1);
+  const recommendedVersion = (supportedList?.includes(release.cliRecommendedVersion) && release.cliRecommendedVersion)
+    || release.cliSupportedVersion || supportedList?.at(-1);
   if (supportedList && localAgyVersion && !supportedList.includes(localAgyVersion)) {
     return {
       status: 'source-unsupported',
       currentLab,
       currentAgy,
       localAgyVersion,
-      supportedVersion,
+      supportedVersion: recommendedVersion,
       supportedVersions: supportedList,
       release,
     };
@@ -633,7 +641,7 @@ function evaluateCliUpdate({ installInfo, release, localAgyVersion = null }) {
     currentLab,
     currentAgy,
     targetLab: release.labVersion,
-    targetAgy: localAgyVersion || supportedVersion || currentAgy,
+    targetAgy: localAgyVersion || currentAgy || recommendedVersion,
     asset,
     release,
   };

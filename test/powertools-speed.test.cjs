@@ -41,6 +41,20 @@ test('weights recent qualified streaming calls without whole-request time or buf
   assert.equal(recent.history[0].idx, 2);
 });
 
+test('session peak rejects outliers within a model without dropping a genuinely faster model', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const slow = Array.from({ length: 4 }, () => generation(120, 3000, 500, { model: planner }));
+  const fast = generation(450, 3000, 500, { model: executor });
+  const calls = [...slow, fast];
+  const shared = analyzePureStreamSpeed(calls);
+  const options = { peakGroup: request => request.model };
+  assert.equal(shared.peakTps, 40);
+  assert.deepEqual(analyzePureStreamSpeed(calls, options), { ...shared, peakTps: 150 });
+  const outlier = generation(2700, 3000, 500, { model: planner });
+  const endToEnd = generation(2000, null, null, { model: spaced, durationMs: 1000 });
+  assert.equal(analyzePureStreamSpeed([...slow, outlier, fast, endToEnd], options).peakTps, 150);
+});
+
 test('short-stream fallback still rejects tiny outputs; end-to-end needs whole-request time', async () => {
   const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
   const short = analyzePureStreamSpeed([generation(30, 120, 2500), generation(19, 300, 1500)]);
@@ -64,7 +78,7 @@ test('session groups include native and external models without crowding planner
   };
   const first = generation(50, 1000, 500, { model: executor, role: 'execution' });
   const plan = generation(100, 2000, 600, { model: planner, role: 'planner', inputTokens: 250, cacheReadTokens: 750 });
-  const context = { fullName: planner, usedTokens: 1070, maxTokens: 4000 };
+  const context = { fullName: planner, role: 'planner', usedTokens: 1070, maxTokens: 4000 };
   const requests = [first, plan, ...Array.from({ length: 26 }, () => first),
     generation(90, 1000, 1000, { model: sameModelOtherProvider }), generation(60, 1000, 1000, { model: spaced })];
   const result = buildLabSpeedSession({ requests, contextWindow: { models: [context] } }, helpers);
@@ -74,13 +88,14 @@ test('session groups include native and external models without crowding planner
   assert.equal(result.models[0].context, context);
   assert.match(result.models[1].shortName, /ChatGPT 订阅/);
   assert.match(result.models[2].shortName, /api\.openai\.com/);
-  assert.equal(result.activeModelKey, fixtureKey(spaced));
+  assert.equal(result.activeModelKey, result.models[3].key);
   assert.deepEqual(result.overall.breakdown.map(({ calls, unpricedCalls, tps }) => [calls, unpricedCalls, tps]), [[1, 0, 50], [27, 0, 50], [1, 0, 90], [1, 1, 60]]);
-  assert.equal(result.recentCalls.find(call => call.modelKey === fixtureKey(planner)).cacheHitPercent, 75);
-  assert.equal(result.recentCalls[0].modelKey, fixtureKey(spaced));
+  assert.equal(result.recentCalls.find(call => call.modelKey === result.models[0].key).cacheHitPercent, 75);
+  assert.equal(result.recentCalls[0].modelKey, result.models[3].key);
   const externalOnly = buildLabSpeedSession({ requests: Array(52).fill(first) }, helpers);
   assert.equal(externalOnly.recentCalls.length, 50);
   assert.equal(externalOnly.recentCalls.at(-1).idx, 3);
+  assert.deepEqual(externalOnly.models[0].recentCalls, externalOnly.recentCalls);
   assert.equal(externalOnly.overall.cost.nativeUsd, null);
   assert.deepEqual(externalOnly.overall.breakdown.map(({ isExternal, calls }) => [isExternal, calls]), [[true, 52]]);
 });
@@ -169,6 +184,53 @@ function assertComposerSpeeds(composer) {
   }
 }
 
+function fixtureProto(fields) {
+  function varint(number) {
+    const bytes = [];
+    while (number >= 128) {
+      bytes.push((number & 127) | 128);
+      number = Math.floor(number / 128);
+    }
+    return Buffer.from([...bytes, number]);
+  }
+  return Buffer.concat(fields.flatMap(([field, value]) => {
+    if (typeof value === 'number') return [varint(field * 8), varint(value)];
+    const data = Buffer.from(value);
+    return [varint(field * 8 + 2), varint(data.length), data];
+  }));
+}
+
+function writeSpeedFixture(DatabaseSync, appDataDir, conversationId) {
+  const logs = path.join(appDataDir, 'brain', conversationId, '.system_generated', 'logs');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.writeFileSync(path.join(logs, 'transcript.jsonl'), '{"step_index":0,"type":"USER_INPUT","content":"Fixture"}\n');
+  const conversations = path.join(appDataDir, 'conversations');
+  fs.mkdirSync(conversations);
+  const db = new DatabaseSync(path.join(conversations, `${conversationId}.db`));
+  try {
+    db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB)');
+    const gen = db.prepare('INSERT INTO gen_metadata VALUES (?, ?)');
+    const step = db.prepare('INSERT INTO steps VALUES (?, ?)');
+    // An unlanded generation recorded only the execution model mapping.
+    gen.run(-1, fixtureProto([[3, fixtureProto([[60, fixtureProto([[1, 1417]])]])]]));
+    const rows = [
+      ...Array.from({ length: 4 }, () => [1419, 0, 120, 200, 800, 4000, 3]), // Low planner inferred from enum.
+      [1417, 1427, 450, 500, 1500, 5000, 3], // Faster High planner, same enum as executor.
+      ...Array.from({ length: 51 }, () => [1417, 1417, 70, 1000, 2000, 6000, 1]),
+    ];
+    for (const [index, [model, execution, output, input, cached, limit, streamSeconds]] of rows.entries()) {
+      const usage = fixtureProto([[2, input], [3, output], [5, cached]]);
+      const context = fixtureProto([[10, fixtureProto([[1, input + cached], [4, limit]])]]);
+      const chat = fixtureProto([[3, model], [4, usage], [9, context], [11, fixtureProto([[1, 1]])], [12, fixtureProto([[1, streamSeconds]])]]);
+      const config = fixtureProto([[60, fixtureProto([[1, execution]])]]);
+      gen.run(index, fixtureProto([[1, chat], [2, index + 1], [3, config]]));
+      step.run(index + 1, fixtureProto([[1, fixtureProto([[1, 1764996000 + index]])]]));
+    }
+  } finally {
+    db.close();
+  }
+}
+
 test('active Powertools build uses the Lab payload for the dial and retains the subagent summary', async t => {
   if (!fs.existsSync(powertoolsSource)) return t.skip('Powertools source is not staged locally');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-speed-test-'));
@@ -198,6 +260,32 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   assert.deepEqual(result.labSpeed.overall.breakdown.map(model => model.isExternal), [false, true, true]);
   assert.equal(result.labSpeed.models.at(-1).costUsd, null);
   assert.ok(result.labSpeed.models[1].costUsd > 0);
+  const DatabaseSync = process.getBuiltinModule?.('node:sqlite')?.DatabaseSync;
+  await t.test('parses SQLite enum, effort and role into separate context, speeds and caches', { skip: !DatabaseSync }, async () => {
+    const { parseSessionData } = await importLib('session-parser.mjs');
+    const conversationId = 'speed-fixture';
+    writeSpeedFixture(DatabaseSync, dataDir, conversationId);
+    const parsed = parseSessionData(conversationId, { includeSessions: false, appDataDir: dataDir });
+    const { labSpeed } = pricedSession(parsed, rates, {}, '2026-12-05');
+    const { models, recentCalls, activeModelKey, overall } = labSpeed;
+    assert.deepEqual(models.map(model => [model.fullName, model.role, model.speed.tps, model.context.usedTokens, model.context.maxTokens]), [
+      ['Gemini 4 Argon (Low)', 'planner', 40, 1000, 4000],
+      ['Gemini 4 Argon (High)', 'planner', 150, 2000, 5000],
+      ['Gemini 4 Argon (High)', 'executor', 70, 3000, 6000],
+    ]);
+    assert.equal(new Set(models.map(model => model.key)).size, 3);
+    assert.equal(activeModelKey, models[2].key);
+    assert.equal(overall.speed.tps, 70);
+    assert.equal(overall.speed.peakTps, 150);
+    assert.equal(parsed.telemetry.peakTps, 150);
+    assert.equal(recentCalls.length, 50);
+    assert.ok(recentCalls.every(call => call.modelKey === models[2].key));
+    assert.deepEqual(models.slice(0, 2).map(model => model.recentCalls.map(call => [call.idx, call.modelKey, call.cacheHitPercent])), [
+      [4, 3, 2, 1].map(idx => [idx, models[0].key, 80]), [[5, models[1].key, 75]],
+    ]);
+    assert.deepEqual(models[2].recentCalls, recentCalls);
+    assert.equal(models[2].recentCalls.at(-1).idx, 7);
+  });
   const ui = script('native-ui.js');
   const modelTabsStyle = /\.agy-lab-model-tabs\{([^}]+)\}/.exec(ui)?.[1];
   assert.match(modelTabsStyle, /(?:^|;)flex-wrap:wrap(?:;|$)/);

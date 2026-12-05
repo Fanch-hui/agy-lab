@@ -174,6 +174,17 @@ test('CLI update accepts both supported official versions and still reads legacy
   const legacy = { ...release, cliSupportedVersions: null, cliSupportedVersion: '1.5.16' };
   assert.equal(evaluate('0.9.6', '1.5.16', legacy).status, 'update-available');
   assert.equal(evaluate('0.9.6', '1.5.25', legacy).status, 'source-unsupported');
+
+  const current = core.normalizeManifest({
+    labVersion: '0.10.0',
+    cliSupportedVersion: '1.5.16',
+    cliSupportedVersions: ['1.5.16', '1.5.25'],
+    cliRecommendedVersion: ' 1.5.25 ',
+    assets: { [core.CLI_ASSET]: { sha256: 'a'.repeat(64) } },
+  });
+  assert.equal(evaluate('0.9.6', '1.5.16', current).targetAgy, '1.5.16');
+  assert.equal(evaluate('0.9.6', '1.5.25', current).targetAgy, '1.5.25');
+  assert.equal(core.evaluateCliUpdate({ installInfo: {}, release: current }).targetAgy, '1.5.25');
 });
 
 test('fetchLatestRelease falls back to GitHub API and downloadVerifiedFile checks SHA-256', async t => {

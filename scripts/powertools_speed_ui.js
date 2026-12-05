@@ -10,8 +10,15 @@
     return '';
   }
 
-  function timeLabel(timestamp) {
-    return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleTimeString() : '';
+  function timeLabel(timestamp, language) {
+    if (!Number.isFinite(timestamp)) return '';
+    try {
+      return new Date(timestamp).toLocaleTimeString(language || 'zh-CN', {
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+      });
+    } catch {
+      return '';
+    }
   }
 
   function contextSize(context, tokens) {
@@ -77,15 +84,17 @@
   }
 
   function SpeedCard({ speed, all, helpers }) {
-    const { h, R, uiText, tokens, formatLatency } = helpers;
+    const { h, R, uiText, tokens, formatLatency, language } = helpers;
     const [hoveredIndex, setHovered] = R.useState(null);
     const { points, averageY } = chartPoints(speed.history, speed.tps);
     const hovered = points.find(point => point.idx === hoveredIndex);
     const detail = hovered || points.at(-1);
     const estimated = speed.mode === 'effective';
-    const detailMode = estimated ? uiText('端到端估算', 'End-to-end estimate') : uiText('流式', 'Stream');
-    const headline = hovered ? `#${hovered.idx} ${rate(hovered.tps)}` : rate(speed.tps);
-    const meta = hovered ? [all && hovered.model, timeLabel(hovered.timestampMs)].filter(Boolean).join(' · ')
+    const detailMode = estimated ? uiText('整包', 'End-to-end') : uiText('流式', 'Stream');
+    const headlineRate = rate(hovered?.tps ?? speed.tps);
+    const displayRate = estimated && headlineRate !== missing ? `~${headlineRate}` : headlineRate;
+    const headline = hovered ? `#${hovered.idx} ${displayRate}` : displayRate;
+    const meta = hovered ? [all && hovered.model, timeLabel(hovered.timestampMs, language)].filter(Boolean).join(' · ')
       : speed.sampleCount ? uiText(`近 ${speed.sampleCount} 次`, `Last ${speed.sampleCount}`) : '';
     return h('div', { className: 'agy-spark-card', 'data-testid': 'agy-throughput-sparkline' },
       h('div', { className: 'agy-spark-head', 'data-pt-tip': estimated ? detailMode : uiText('输出 Token ÷ 流式时间，不含首字等待', 'Output tokens ÷ streaming time; excludes first-token wait') },
@@ -106,7 +115,7 @@
   }
 
   function CacheRows({ calls, percent, all, helpers }) {
-    const { h, R, uiText, tokens, ChevronIcon } = helpers;
+    const { h, R, uiText, tokens, ChevronIcon, language } = helpers;
     const [expanded, setExpanded] = R.useState(false);
     return h(R.Fragment, null,
       h('button', { type: 'button', className: 'agy-stats-models-toggle', 'data-testid': 'agy-stats-cache-row',
@@ -119,7 +128,7 @@
         ...calls.slice(0, 20).map(call => h('div', { key: call.idx, className: 'agy-stats-model-row text-compact', tabIndex: 0,
           'data-pt-tip': uiText(`新增 ${tokens(call.inputTokens)} · 缓存 ${tokens(call.cacheReadTokens)} · 输出 ${tokens(call.outputTokens)}`,
             `Fresh ${tokens(call.inputTokens)} · Cached ${tokens(call.cacheReadTokens)} · Output ${tokens(call.outputTokens)}`) },
-        h('span', { className: 'truncate text-muted-foreground' }, [timeLabel(call.timestampMs) || `#${call.idx}`, all && call.shortName].filter(Boolean).join(' · ')),
+        h('span', { className: 'truncate text-muted-foreground' }, [timeLabel(call.timestampMs, language) || `#${call.idx}`, all && call.shortName].filter(Boolean).join(' · ')),
         h('span', { className: 'shrink-0' }, percentage(call.cacheHitPercent))))));
   }
 
@@ -188,7 +197,7 @@
     const { models, overall, recentCalls } = liveData.labSpeed;
     const model = models.length >= 2 ? models.find(item => item.key === selected) : null;
     const view = model || overall;
-    const calls = model ? recentCalls.filter(call => call.modelKey === model.key) : recentCalls;
+    const calls = model ? model.recentCalls : recentCalls;
     const external = model ? model.isExternal : models.some(item => item.isExternal);
     return h('div', { className: 'flex flex-col pb-0.5', 'data-testid': 'agy-session-stats' },
       h('div', { className: 'px-2 pt-1.5 pb-1 flex items-center justify-between gap-2 text-compact font-medium text-muted-foreground' },

@@ -121,7 +121,9 @@ async function probeAgyVersion(binary, env = process.env) {
       timeout: 10000,
       windowsHide: true,
     });
-    return stdout.trim() || null;
+    const version = stdout.trim();
+    if (!version) throw new Error('官方 agy 未返回版本号。');
+    return version;
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }
@@ -234,7 +236,9 @@ async function runCliUpdate(args, {
     officialAgy = findOfficialAgy({ requested: options.source, installDir: directory, env, platform });
     localAgyVersion = await probeAgyVersion(officialAgy, env);
   } catch (error) {
-    sourceError = error;
+    sourceError = officialAgy
+      ? new Error(`无法检查官方 agy 的版本。请通过 --source 指定可运行的官方 agy。`, { cause: error })
+      : error;
   }
 
   const includePrerelease = allowsPrerelease(env);
@@ -249,10 +253,18 @@ async function runCliUpdate(args, {
     stdout.write(`当前已是最新版本（AGY Lab CLI v${evaluation.currentLab} · agy ${agyText}）。\n`);
     return 0;
   }
+  if (evaluation.status === 'source-downgrade') {
+    const { currentAgy, localAgyVersion: sourceVersion } = evaluation;
+    const next = options.source
+      ? '如需降级，请手动重装。'
+      : `请通过 --source 指定 agy ${currentAgy} 或更新的受支持版本。`;
+    stderr.write(`更新源 agy ${sourceVersion} 低于已安装的 agy ${currentAgy}。${next}现有副本未改动。\n`);
+    return 1;
+  }
   if (evaluation.status === 'source-unsupported') {
-    const supportedText = evaluation.supportedVersions?.join(' / ') || evaluation.supportedVersion;
+    const supportedText = evaluation.supportedVersions.join(' / ');
     stderr.write(
-      `本机官方 agy ${evaluation.localAgyVersion} 暂未适配（最新 AGY Lab CLI v${release.labVersion} 支持 agy ${supportedText}）。现有副本未改动。\n`,
+      `本机官方 agy ${evaluation.localAgyVersion} 暂未适配（最新 AGY Lab CLI v${release.labVersion} 支持 agy ${supportedText}）。请通过 --source 指定符合要求的官方 agy。现有副本未改动。\n`,
     );
     return 1;
   }
@@ -263,14 +275,12 @@ async function runCliUpdate(args, {
 
   if (options.checkOnly) {
     const current = evaluation.currentLab !== '0.0.0' ? `（当前 v${evaluation.currentLab}）` : '';
-    stdout.write(`发现可用更新：AGY Lab CLI v${evaluation.targetLab}${current}。运行 agy-lab update 升级。\n`);
+    const next = sourceError ? '请通过 --source 指定符合要求的官方 agy 后升级。' : '运行 agy-lab update 升级。';
+    stdout.write(`发现可用更新：AGY Lab CLI v${evaluation.targetLab}${current}。${next}\n`);
     return 0;
   }
 
   if (sourceError) throw sourceError;
-  if (!officialAgy) {
-    officialAgy = findOfficialAgy({ requested: options.source, installDir: directory, env, platform });
-  }
   const pythonCmd = await findPython(platform);
   const sizeText = evaluation.asset.size ? `（${formatBytes(evaluation.asset.size)}）` : '';
   stdout.write(`正在下载 AGY Lab CLI v${evaluation.targetLab}${sizeText}…\n`);

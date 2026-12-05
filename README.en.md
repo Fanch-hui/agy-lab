@@ -316,7 +316,7 @@ In Powertools mode, the composer dial and session card use the same speed calcul
 
 Generation speed divides total output by total streaming time across up to 20 recent qualifying calls, excluding the wait for the first token. An end-to-end estimate is shown only if no streaming samples qualify.
 
-[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) is an Antigravity side-panel extension by the same author that shows context usage, generation speed, cache hits, and usage statistics. Its install script targets the original app; because Lab's data directory is separate, this repository provides `plugins/agy-context-speed.lab.patch` so the extension reads only Lab's own sessions and adds third-party model statistics (current session, this week, and this month usage plus equivalent API cost estimates—not subscription billing). The patch corresponds to upstream commit `d4344b1`:
+[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) is an Antigravity side-panel extension by the same author that shows context usage, generation speed, cache hits, and usage statistics. Its install script targets the original app; because Lab's data directory is separate, this repository provides `plugins/agy-context-speed.lab.patch` so the extension reads only Lab's own sessions and adds third-party model statistics (equivalent API cost estimates, not subscription billing). The current session’s third-party costs appear under **All**; the separate third-party period view shows this week and this month only. The patch corresponds to upstream commit `d4344b1`:
 
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git

@@ -45,7 +45,7 @@ ${badge}      return labCompactBadge;
           liveData,
           labCompactBadge: renderLabCompactBadge(liveData),
           subagentSummary: h(SubagentStatsSummary, { liveData }),
-          helpers: { h, R, t, uiText, tokens, moneyText, formatLatency, duration, row, k0, ChevronIcon }
+          helpers: { h, R, t, uiText, tokens, moneyText, formatLatency, duration, row, k0, ChevronIcon, language: options.language }
         });
       }`, 'Lab stats card');
   return replaceOnce(src, body, components + next, 'SessionStatsDetails');
@@ -64,13 +64,36 @@ const SPEED_CARD_CSS = `      .agy-lab-model-tabs{display:flex;flex-wrap:wrap;al
       .agy-lab-call-list{max-height:10rem;overflow-y:auto;padding-bottom:3px}
 `;
 
+function patchAnalytics(src, replaceOnce) {
+  src = replaceOnce(src, '...(generationOwners && { turnStepIndexStart: generationOwners.get(g) ?? null })',
+    '...(generationOwners && { turnStepIndexStart: generationOwners.get(g) ?? null, modelEnum: g.modelEnum ?? null })',
+    'session request model enum');
+  return replaceOnce(src, '  const knownExecutionEnum = generations.find(g => g.executionModelEnum)?.executionModelEnum || null;',
+    `  const roleEvidence = generationOwners ? (database?.generations || []) : generations;
+  const knownExecutionEnum = roleEvidence.find(g => g.executionModelEnum)?.executionModelEnum || null;`, 'session model role evidence');
+}
+
+function patchContext(src, replaceOnce) {
+  const first = 'const hasProviderUsage = ';
+  src = replaceOnce(src, first, "import { modelIdentity } from './dashboard.mjs';\nimport { labSpeedModelKey } from './lab-speed-session.mjs';\n\n" + first, 'context identity imports');
+  // A failed generation without provider usage can still record the execution role mapping.
+  src = replaceOnce(src, 'roleEvidence.find(g => g.executionModelEnum)', '(generations || []).find(g => g.executionModelEnum)', 'context model role evidence');
+  const oldKey = between(src, '    const modelIdentityKey = ', '\n    const prev = map.get(key);');
+  return replaceOnce(src, oldKey,
+    '    const key = labSpeedModelKey({ model: g.modelName, modelEnum: g.modelEnum, role: inferredRole }, modelIdentity);', 'context model identity');
+}
+
 function patchParser(src, replaceOnce) {
   const dashboardImport = "import { isBufferedTailFlush, modelIdentity, resolveRequestSpeed, robustPeakTps, summarizeTtftValues } from './dashboard.mjs';";
-  src = replaceOnce(src, dashboardImport, "import { summarizeTtftValues } from './dashboard.mjs';\nimport { analyzePureStreamSpeed, isAuxRequest, isBufferedTailFlush } from './lab-speed-core.mjs';", 'parser speed imports');
+  src = replaceOnce(src, dashboardImport, `import { modelIdentity, summarizeTtftValues } from './dashboard.mjs';
+import { analyzePureStreamSpeed, isAuxRequest, isBufferedTailFlush } from './lab-speed-core.mjs';
+import { labSpeedModelKey } from './lab-speed-session.mjs';`, 'parser speed imports');
   const turnTps = between(src, '    let sumOut = 0, sumDur = 0;', '\n    if (compact) {');
   src = replaceOnce(src, turnTps, '    t.tps = analyzePureStreamSpeed(turnGens).tps;', 'turn speed');
   const sessionTps = between(src, '  const isAuxRequest = ', '\n  return {\n    conversationId, sessions, modelName:');
-  src = replaceOnce(src, sessionTps, '  const labSpeedSummary = analyzePureStreamSpeed(requests.filter(r => !isAuxRequest(r)));', 'session speed');
+  src = replaceOnce(src, sessionTps, `  const labSpeedSummary = analyzePureStreamSpeed(requests.filter(r => !isAuxRequest(r)), {
+    peakGroup: request => labSpeedModelKey(request, modelIdentity)
+  });`, 'session speed');
   return replaceOnce(src, `      tps: generationTimeMs > 0 ? Number((timedOutputTokens * 1000 / generationTimeMs).toFixed(1)) : null,
       peakTps,
       latestTps: speeds.at(-1) ?? null, requestCount: requests.length,`, `      tps: labSpeedSummary.tps, peakTps: labSpeedSummary.peakTps,
@@ -81,16 +104,19 @@ function patchParser(src, replaceOnce) {
 function patchHost(src, replaceOnce) {
   const entry = "import { walFileStamp } from './database.mjs';";
   src = replaceOnce(src, entry, `${entry}\nimport { buildLabSpeedSession } from './lab-speed-session.mjs';`, 'host speed imports');
-  src = replaceOnce(src, '  return { ...parsed, turns, costUsd: cost(requests), cacheSavingsUsd, modelBreakdown, settings };',
+  const oldBreakdown = between(src, 'function buildSessionModelBreakdown(', '\n\nexport function pricedSession(');
+  src = replaceOnce(src, oldBreakdown, `function buildSessionModelBreakdown(rows) {
+  if (rows.length <= 1) return [];
+  return rows.map(({ key, fullName, shortName, calls, totalTokens, tps, costUsd }) => ({
+    id: key, modelName: fullName, shortName, requestCount: calls, totalTokens, avgTps: tps, costUsd
+  })).sort((a, b) => b.totalTokens - a.totalTokens || b.requestCount - a.requestCount || a.shortName.localeCompare(b.shortName));
+}`, 'session model breakdown');
+  src = replaceOnce(src, `  const modelBreakdown = buildSessionModelBreakdown(requests, rates, pricingOptions);
+  return { ...parsed, turns, costUsd: cost(requests), cacheSavingsUsd, modelBreakdown, settings };`,
     `  const labSpeed = buildLabSpeedSession(parsed, { estimateCost, shortModelName, modelIdentity, rates, pricingOptions, cacheSavingsUsd });
+  const modelBreakdown = buildSessionModelBreakdown(labSpeed.overall.breakdown);
   return { ...parsed, turns, costUsd: labSpeed.overall.cost.totalUsd ?? (requests.length ? null : 0), cacheSavingsUsd, modelBreakdown, labSpeed, settings };`, 'priced session speed');
-  const breakdown = between(src, '    const weightedDur = entry.streamDur', '\n    return {\n      id: entry.id,');
-  src = replaceOnce(src, breakdown, '    const avgTps = analyzePureStreamSpeed(entry.requests).tps;', 'session model breakdown speed');
-  src = replaceOnce(src, "import { isBufferedTailFlush, modelIdentity } from './dashboard.mjs';", "import { modelIdentity } from './dashboard.mjs';\nimport { analyzePureStreamSpeed } from './lab-speed-core.mjs';", 'host model speed imports');
-  const oldFields = between(src, '        totalTokens: 0,\n        streamOut: 0,', '\n      };\n      groups.set(identity, entry);');
-  src = replaceOnce(src, oldFields, '        totalTokens: 0', 'model timing accumulators');
-  const oldAccumulation = between(src, '    if (outTok > 0) {', '\n  }\n  if (groups.size <= 1) return [];');
-  src = replaceOnce(src, '\n' + oldAccumulation, '', 'model timing accumulation');
+  src = replaceOnce(src, "import { isBufferedTailFlush, modelIdentity } from './dashboard.mjs';", "import { modelIdentity } from './dashboard.mjs';", 'host model speed imports');
   return replaceOnce(src, "'native-sidebar-monitor.js', 'native-ui.js'", "'native-sidebar-monitor.js', 'lab-speed-ui.js', 'native-ui.js'", 'renderer bundle');
 }
 
@@ -122,6 +148,8 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
   const sessionFile = path.join(libDir, 'lab-speed-session.mjs');
   await cp(new URL('./powertools_speed_session.mjs', import.meta.url), sessionFile);
   await patchFile(sessionFile, src => replaceOnce(src, "'./lab_speed_core.mjs'", "'./lab-speed-core.mjs'", 'session adapter core import'));
+  await patchFile(path.join(libDir, 'analytics.mjs'), src => patchAnalytics(src, replaceOnce));
+  await patchFile(path.join(libDir, 'context.mjs'), src => patchContext(src, replaceOnce));
   await patchFile(path.join(libDir, 'session-parser.mjs'), src => patchParser(src, replaceOnce));
   await patchFile(path.join(libDir, 'native-host.mjs'), src => patchHost(src, replaceOnce));
   await patchFile(path.join(libDir, 'native-ui.js'), src => {

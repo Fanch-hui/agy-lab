@@ -2,7 +2,10 @@ import { analyzePureStreamSpeed, isAuxRequest } from './lab_speed_core.mjs';
 
 const RECENT_CALLS = 50;
 const ROLE_ORDER = { planner: 0, executor: 1 };
-const roleOf = ({ role }) => role === 'execution' ? 'executor' : role === 'planner' ? role : null;
+function roleOf({ role }) {
+  if (role === 'execution' || role === 'executor') return 'executor';
+  return role === 'planner' ? role : null;
+}
 const tokenCount = value => Number.isFinite(value) && value > 0 ? value : 0;
 const cachePercent = (input, cached) => input + cached > 0 ? Number((100 * cached / (input + cached)).toFixed(1)) : null;
 
@@ -17,9 +20,16 @@ export function extractExternalSource(label) {
     .replace(/^(ChatGPT 订阅) (?:Ultra Fast|Fast)$/i, '$1');
 }
 
-function speedView(requests) {
+export function labSpeedModelKey(call, modelIdentity) {
+  const label = call.model?.trim();
+  if (!label) return '';
+  const { id, effort } = modelIdentity(label);
+  return JSON.stringify([call.modelEnum ?? null, id || label.toLowerCase(), effort || '', roleOf(call)]);
+}
+
+function speedView(requests, options) {
   // The sample may carry caller-owned data; only send the public history and summary.
-  const { sample, ...summary } = analyzePureStreamSpeed(requests);
+  const { sample, ...summary } = analyzePureStreamSpeed(requests, options);
   return summary;
 }
 
@@ -57,7 +67,7 @@ function summarizeCost(requests, price) {
 function modelGroups(requests, keyOf) {
   const groups = new Map();
   for (const call of requests) {
-    const key = keyOf(call.model);
+    const key = keyOf(call);
     if (!key) continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(call);
@@ -73,7 +83,8 @@ function modelViews(groups, contexts, activeModelKey, helpers) {
     const cost = summarizeCost(calls, price);
     return {
       key, fullName, shortName: shortModelName(fullName), active: key === activeModelKey,
-      role: roleOf(calls.findLast(call => roleOf(call)) ?? last), isExternal: isExternalModelLabel(fullName),
+      role: roleOf(last), isExternal: isExternalModelLabel(fullName),
+      recentCalls: [],
       source: extractExternalSource(fullName), calls: calls.length, speed: speedView(calls),
       totals: countRequestTokens(calls), costUsd: cost.totalUsd, pricedCalls: cost.pricedCalls, unpricedCalls: cost.unpricedCalls,
       context: contexts.get(key) ?? { usedTokens: tokenCount(last.inputTokens) + tokenCount(last.cacheReadTokens) },
@@ -81,22 +92,34 @@ function modelViews(groups, contexts, activeModelKey, helpers) {
   });
   const counts = new Map();
   for (const model of views) counts.set(model.shortName, (counts.get(model.shortName) ?? 0) + 1);
-  for (const model of views) if (counts.get(model.shortName) > 1) model.shortName = model.key;
+  for (const model of views) if (counts.get(model.shortName) > 1) model.shortName = model.fullName;
   return views.sort((a, b) => (ROLE_ORDER[a.role] ?? 2) - (ROLE_ORDER[b.role] ?? 2));
 }
 
-function listRecentCalls(requests, models, keyOf) {
-  const shortNames = new Map(models.map(model => [model.key, model.shortName]));
-  const offset = Math.max(requests.length - RECENT_CALLS, 0);
-  return requests.slice(offset).map((call, index) => {
-    const modelKey = keyOf(call.model);
-    const { timestampMs, inputTokens, cacheReadTokens, outputTokens, tps, tpsMode, ttftMs } = call;
-    return {
-      idx: index + offset + 1, timestampMs, modelKey, shortName: shortNames.get(modelKey) ?? call.model,
-      isExternal: isExternalModelLabel(call.model), inputTokens, cacheReadTokens, outputTokens,
-      cacheHitPercent: cachePercent(tokenCount(inputTokens), tokenCount(cacheReadTokens)), tps, mode: tpsMode, ttftMs,
-    };
-  }).reverse();
+function recentCall(call, idx, modelKey, shortName) {
+  const { timestampMs, inputTokens, cacheReadTokens, outputTokens, tps, tpsMode, ttftMs } = call;
+  return {
+    idx, timestampMs, modelKey, shortName, isExternal: isExternalModelLabel(call.model),
+    inputTokens, cacheReadTokens, outputTokens,
+    cacheHitPercent: cachePercent(tokenCount(inputTokens), tokenCount(cacheReadTokens)), tps, mode: tpsMode, ttftMs,
+  };
+}
+
+function collectRecentCalls(requests, models, keyOf) {
+  const byKey = new Map(models.map(model => [model.key, model]));
+  const recentCalls = [];
+  for (let i = requests.length - 1; i >= 0; i--) {
+    const call = requests[i];
+    const key = keyOf(call);
+    const model = byKey.get(key);
+    const includeOverall = recentCalls.length < RECENT_CALLS;
+    const includeModel = model && model.recentCalls.length < RECENT_CALLS;
+    if (!includeOverall && !includeModel) continue;
+    const row = recentCall(call, i + 1, key, model?.shortName ?? call.model);
+    if (includeOverall) recentCalls.push(row);
+    if (includeModel) model.recentCalls.push(row);
+  }
+  return recentCalls;
 }
 
 function breakdownRow(model) {
@@ -108,16 +131,19 @@ function breakdownRow(model) {
 export function buildLabSpeedSession(parsed, { estimateCost, shortModelName, modelIdentity, rates, pricingOptions, cacheSavingsUsd }) {
   const allRequests = parsed.requests || [];
   const requests = allRequests.filter(call => !isAuxRequest(call));
-  const keyOf = label => label?.trim() ? modelIdentity(label).id || label.trim().toLowerCase() : '';
-  const activeModelKey = keyOf(requests.findLast(call => keyOf(call.model))?.model) || null;
-  const contexts = new Map((parsed.contextWindow?.models || []).map(entry => [keyOf(entry.fullName), entry]));
+  const keyOf = call => labSpeedModelKey(call, modelIdentity);
+  const activeCall = requests.findLast(call => keyOf(call));
+  const activeModelKey = activeCall ? keyOf(activeCall) : null;
+  const contexts = new Map((parsed.contextWindow?.models || []).map(entry => [
+    entry.key || keyOf({ ...entry, model: entry.fullName }), entry,
+  ]));
   const costs = new Map(allRequests.map(call => [call, estimateCost(call, rates, pricingOptions)]));
   const price = call => costs.get(call);
   const models = modelViews(modelGroups(requests, keyOf), contexts, activeModelKey, { shortModelName, price });
   return {
-    activeModelKey, models, recentCalls: listRecentCalls(requests, models, keyOf),
+    activeModelKey, models, recentCalls: collectRecentCalls(requests, models, keyOf),
     overall: {
-      speed: speedView(requests), context: parsed.contextWindow,
+      speed: speedView(requests, { peakGroup: keyOf }), context: parsed.contextWindow,
       totals: { ...countRequestTokens(allRequests), ...parsed.telemetry },
       cost: { ...summarizeCost(allRequests, price), cacheSavingsUsd },
       breakdown: models.map(breakdownRow),

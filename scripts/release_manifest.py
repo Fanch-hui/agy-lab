@@ -22,6 +22,8 @@ from platform_windows import WINDOWS_INPUT_SHA256  # noqa: E402
 
 
 REPO_SLUG = "Fanch-hui/agy-lab"
+# Single-version updaters require this exact version. Keep it until their update path is retired.
+LEGACY_CLI_SUPPORTED_VERSION = "1.5.16"
 
 
 def version_key(value):
@@ -145,8 +147,9 @@ def build_manifest(
             "linux-x64": sorted_versions(LINUX_APP_SHA256.keys()),
         },
         "sshServerVersion": ssh_version or max(LINUX_X64_SERVER_SHA256, key=version_key),
-        "cliSupportedVersion": SUPPORTED_CLI_VERSION,
+        "cliSupportedVersion": LEGACY_CLI_SUPPORTED_VERSION,
         "cliSupportedVersions": sorted_versions(SUPPORTED_CLI_VERSIONS),
+        "cliRecommendedVersion": SUPPORTED_CLI_VERSION,
         "notes": notes.strip(),
         "assets": assets,
     }

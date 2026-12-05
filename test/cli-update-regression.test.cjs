@@ -48,7 +48,11 @@ with zipfile.ZipFile(sys.argv[1], 'w', compression=zipfile.ZIP_DEFLATED) as arch
   return fs.readFileSync(zip);
 }
 
-function makeUpdate(t, portable = false) {
+function agyFixture(version, label) {
+  return `#!/bin/sh\n# ${label}\nprintf '${version}\\n'\n`;
+}
+
+function makeUpdate(t, portable = false, installedVersion = CURRENT.version) {
   const dir = temporaryDirectory(t);
   const directory = path.join(dir, 'installed-cli');
   const dataDir = path.join(dir, 'cli-data');
@@ -56,26 +60,39 @@ function makeUpdate(t, portable = false) {
   const source = path.join(dir, 'official-agy');
   const marker = path.join(directory, 'install.json');
   const launcher = path.join(directory, 'cli-launcher.cjs');
-  const installInfo = { ...CURRENT, portable, ...(!portable && { binDir }) };
+  const executable = path.join(directory, 'bin', 'agy');
+  const installInfo = { ...CURRENT, version: installedVersion, portable, ...(!portable && { binDir }) };
   fs.mkdirSync(directory);
   fs.mkdirSync(binDir);
   const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim();
   fs.symlinkSync(python, path.join(binDir, 'python3'));
-  fs.writeFileSync(source, "#!/bin/sh\nprintf '1.5.16\\n'\n", { mode: 0o755 });
+  fs.writeFileSync(source, agyFixture(CURRENT.version, 'old official executable'), { mode: 0o755 });
   fs.writeFileSync(marker, JSON.stringify(installInfo));
   fs.writeFileSync(launcher, "console.log('old launcher');\n");
+  fs.mkdirSync(path.dirname(executable));
+  fs.writeFileSync(executable, agyFixture(installedVersion, 'installed Lab executable'), { mode: 0o755 });
   const stdout = captureOutput();
+  const stderr = captureOutput();
+  const requests = [];
   return {
-    dir, directory, dataDir, binDir, marker, launcher, installInfo, stdout,
-    run(files, env = { PATH: binDir }) {
+    dir, directory, dataDir, binDir, marker, launcher, executable, installInfo, stdout, stderr, requests,
+    run(files, { args = ['--source', source], env = { PATH: binDir }, beforeDownload } = {}) {
       const bytes = installerZip(dir, files);
       const asset = { url: ZIP_URL, sha256: createHash('sha256').update(bytes).digest('hex') };
-      return runCliUpdate(['--source', source], {
-        directory, dataDir, installInfo, env, stdout, manifestUrl: MANIFEST_URL, apiUrl: null,
-        fetchImpl: transport(new Map([
-          [MANIFEST_URL, { labVersion: TARGET, cliSupportedVersion: CURRENT.version, assets: { [CLI_ASSET]: asset } }],
-          [ZIP_URL, bytes],
-        ])),
+      const fetchFixture = transport(new Map([
+        [MANIFEST_URL, {
+          labVersion: TARGET, cliSupportedVersion: '1.5.16', cliSupportedVersions: ['1.5.16', '1.5.25'],
+          cliRecommendedVersion: '1.5.25', assets: { [CLI_ASSET]: asset },
+        }],
+        [ZIP_URL, bytes],
+      ]));
+      return runCliUpdate(args, {
+        directory, dataDir, installInfo, env, stdout, stderr, manifestUrl: MANIFEST_URL, apiUrl: null,
+        fetchImpl(url) {
+          requests.push(url);
+          if (url === ZIP_URL) beforeDownload?.();
+          return fetchFixture(url);
+        },
       });
     },
   };
@@ -123,7 +140,7 @@ test('CLI update caches refresh and display independently, and disabled checks s
     env: { PATH: '', ...prerelease, ...disabled }, stdout,
   });
   assert.equal(code, 0);
-  assert.match(stdout.text, /0\.11\.0-test\.1/);
+  assert.match(stdout.text, /0\.11\.0-test\.1.*--source/);
   assert.match(cachedUpdateNotice(dataDir, CURRENT, prerelease), /0\.11\.0-test\.1/);
   assert.equal(cachedUpdateNotice(dataDir, CURRENT, stable), null);
   assert.equal(cachedUpdateNotice(dataDir, CURRENT, { ...prerelease, ...disabled }), null);
@@ -137,6 +154,58 @@ test('CLI update caches refresh and display independently, and disabled checks s
   assert.match(cachedUpdateNotice(dataDir, CURRENT, prerelease), /0\.11\.0-test\.1/);
   assert.equal(cachedUpdateNotice(dataDir, CURRENT, disabled), null);
   assert.equal(triggerBackgroundCheck({ ...endpoints, dataDir, env: stable }), null);
+});
+
+function installedFiles({ marker, launcher, executable }) {
+  return [marker, launcher, executable].map(file => fs.readFileSync(file, 'utf8'));
+}
+
+test('CLI with agy 1.5.25 rejects the old PATH source and updates with the official archive source', {
+  skip: skipShellFixture,
+}, async t => {
+  const update = makeUpdate(t, false, '1.5.25');
+  const agy = path.join(update.binDir, 'agy');
+  const antigravity = path.join(update.binDir, 'antigravity');
+  const official25 = agyFixture('1.5.25', 'official archive executable');
+  fs.writeFileSync(agy, agyFixture('1.5.16', 'old PATH executable'), { mode: 0o755 });
+  fs.writeFileSync(antigravity, official25, { mode: 0o755 });
+  const files = realInstallerFiles();
+  const before = installedFiles(update);
+
+  assert.equal(await update.run(files, { args: [] }), 1);
+  assert.deepEqual(update.requests, [MANIFEST_URL]);
+  assert.match(update.stderr.text, /1\.5\.16.*1\.5\.25.*--source/);
+  assert.deepEqual(installedFiles(update), before);
+
+  assert.equal(await update.run(files, { args: ['--source', agy] }), 1);
+  assert.deepEqual(update.requests, [MANIFEST_URL, MANIFEST_URL]);
+  assert.match(update.stderr.text, /如需降级，请手动重装/);
+  assert.deepEqual(installedFiles(update), before);
+
+  assert.equal(await update.run(files, { args: ['--source', antigravity] }), 0);
+  assert.deepEqual(update.requests.slice(-2), [MANIFEST_URL, ZIP_URL]);
+  assert.deepEqual(installedFiles(update).slice(1), ["console.log('new launcher');\n", official25]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(update.marker, 'utf8')), {
+    ...update.installInfo, binDir: fs.realpathSync(update.binDir), labVersion: TARGET, googleLogin: false,
+  });
+});
+
+test('in-place installer rejects an agy source downgraded after the updater probed it', {
+  skip: skipShellFixture,
+}, async t => {
+  const update = makeUpdate(t, false, '1.5.25');
+  const agy = path.join(update.binDir, 'agy');
+  fs.writeFileSync(agy, agyFixture('1.5.25', 'initial PATH executable'), { mode: 0o755 });
+  const before = installedFiles(update);
+  await assert.rejects(update.run(realInstallerFiles(), {
+    args: [],
+    beforeDownload() {
+      fs.writeFileSync(agy, agyFixture('1.5.16', 'replaced PATH executable'));
+    },
+  }), error => /原地更新不能将 agy 1\.5\.25 降为 1\.5\.16.*--source/.test(error.stderr));
+  assert.deepEqual(update.requests, [MANIFEST_URL, ZIP_URL]);
+  assert.deepEqual(installedFiles(update), before);
+  assert.doesNotMatch(update.stdout.text, /已更新至/);
 });
 
 test('CLI updater rejects wrong or invalid package versions before running archive code', {
@@ -189,7 +258,7 @@ test('ordinary CLI update uses its running Node even when PATH finds an outdated
   const env = { PATH: [oldNodeDir, update.binDir].join(path.delimiter) };
   assert.equal(execFileSync(command, { env, encoding: 'utf8' }).trim(), 'old launcher');
 
-  assert.equal(await update.run(realInstallerFiles(), env), 0);
+  assert.equal(await update.run(realInstallerFiles(), { env }), 0);
   assert.equal(execFileSync(command, { env, encoding: 'utf8' }).trim(), 'new launcher');
   assert.equal(JSON.parse(fs.readFileSync(update.marker, 'utf8')).labVersion, TARGET);
   assert.match(update.stdout.text, /已更新至 AGY Lab CLI v0\.10\.0/);
@@ -202,7 +271,7 @@ test('portable CLI update still generates a relocatable entry that finds Node on
   fs.symlinkSync(process.execPath, path.join(update.binDir, 'node'));
   const env = { PATH: [update.binDir, '/usr/bin', '/bin'].join(path.delimiter) };
   const prefixedVersion = `v${TARGET}`;
-  assert.equal(await update.run(realInstallerFiles(prefixedVersion), env), 0);
+  assert.equal(await update.run(realInstallerFiles(prefixedVersion), { env }), 0);
 
   const moved = path.join(update.dir, 'moved-cli');
   fs.renameSync(update.directory, moved);

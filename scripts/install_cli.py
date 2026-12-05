@@ -175,7 +175,15 @@ def read_lab_version():
     return version.strip() if isinstance(version, str) and version.strip() else None
 
 
-def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False, allow_existing=False):
+def require_non_downgrade(version, installed_version):
+    current = tuple(map(int, installed_version.split(".")))
+    incoming = tuple(map(int, version.split(".")))
+    if incoming < current:
+        raise RuntimeError(f"原地更新不能将 agy {installed_version} 降为 {version}。"
+                           "请为 --source 指定同版本或更新的受支持版本；如需降级，请手动重装。")
+
+
+def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False, installed_version=None):
     foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
     foreign = foreign_match is not None
     target, version = foreign_match if foreign else (None, None)
@@ -187,13 +195,17 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     marker = cli_dir / "install.json"
     command = "agy-lab.cmd" if windows else "agy-lab"
     entry = None if portable else bin_dir / command
-    if portable and not allow_existing and cli_dir.exists() and any(cli_dir.iterdir()):
+    if portable and installed_version is None and cli_dir.exists() and any(cli_dir.iterdir()):
         raise RuntimeError(f"构建目录必须为空：{cli_dir}")
     check_existing(cli_dir, entry, source, windows)
     check_node(node)
     # For a foreign target the exact official executable digest identifies the version.
     if not foreign:
         version = check_cli(source)
+    if installed_version is not None:
+        # The official binary can change between the updater's version probe and this install.
+        require_non_downgrade(version, installed_version)
+    if not foreign:
         target = google_login_target(source, version)
     modules = cli_modules(launcher_source)
 
@@ -312,12 +324,16 @@ def main():
             existing = json.loads(marker.read_text(encoding="utf-8"))
             if existing.get("product") != PRODUCT:
                 raise RuntimeError(f"无法更新未知目录：{directory}")
+            installed_version = existing.get("version")
+            if not isinstance(installed_version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", installed_version):
+                raise RuntimeError(f"无法确认已安装的 agy 版本：{marker}")
             portable_update = bool(existing.get("portable")) and not args.bin_dir
             saved_bin = existing.get("binDir")
             target_bin = (
                 args.bin_dir or (Path(saved_bin) if isinstance(saved_bin, str) and saved_bin else default_bin_dir())
             ).expanduser().resolve()
-            entry = install(source, directory, target_bin, node, portable=portable_update, allow_existing=True)
+            entry = install(source, directory, target_bin, node,
+                            portable=portable_update, installed_version=installed_version)
         else:
             directory = (args.output or default_install_dir()).expanduser().resolve()
             entry = install(source, directory, (args.bin_dir or default_bin_dir()).expanduser().resolve(),

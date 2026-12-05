@@ -238,7 +238,7 @@ diff --git agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/
      $('chartArea').setAttribute('d', '');
      $('chartLine').setAttribute('d', '');
      avgLine.setAttribute('visibility', 'hidden');
-@@ -300,277 +309,181 @@ function setupChartHover() {
+@@ -300,277 +309,182 @@ function setupChartHover() {
      const p = nearest.pt;
      const parts = [`${p.tps.toFixed(1)} t/s`, `${fmt(p.outputTokens)} tok`];
      if (p.ttftSeconds != null) parts.push(`首字 ${p.ttftSeconds.toFixed(1)}s`);
@@ -489,6 +489,7 @@ diff --git agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/
 +    key: 'third-party', name: '第三方模型', total: cost.total, calls: cost.totalCalls,
 +    tip: [
 +      `总计 ${fmt(cost.tokens.total)} tok · ${cost.totalCalls} 次调用`,
++      cost.subagentCalls > 0 && `其中子代理 ${cost.subagentCalls} 次调用`,
 +      '金额为等价 API 费用，不代表实际账单。',
 +      cost.unpricedCalls > 0 && `${cost.unpricedCalls} 次未计价，仍计入用量。`,
 +    ],
@@ -663,7 +664,7 @@ diff --git agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/
  }
  
  async function saveWindows(patch) {
-@@ -584,8 +497,9 @@ async function saveWindows(patch) {
+@@ -584,8 +498,9 @@ async function saveWindows(patch) {
    } catch (e) { set('error', `保存时间设置失败：${String(e?.message || e).slice(0, 80)}`); }
  }
  
@@ -675,12 +676,11 @@ diff --git agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/
  const windowsPanel = window.__agyWindowsUI({
    $, set, fmt, usd, shortStart, fullWhen, toDatetimeInput, fmtSpan, saveWindows,
  });
-@@ -602,17 +516,20 @@ async function refresh() {
+@@ -602,17 +517,20 @@ async function refresh() {
      const result = await r.json();
      updateSessions(result.sessions || [], result.auto, result.snapshot?.session);
      render(result);
--    windowsPanel.render(result.windows);
-+    windowsPanel.render(result.windows, lastSnapshot?.thirdParty);
+     windowsPanel.render(result.windows);
 +    tooltip.render();
      set('error', '');
    } catch (e) {
@@ -698,7 +698,7 @@ diff --git agy-context-speed/sidecars/monitor/app.js agy-context-speed/sidecars/
    try {
      const r = await fetch('/api/context-limit/next', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-@@ -621,7 +538,7 @@ const cycleLimit = async () => {
+@@ -621,7 +539,7 @@ const cycleLimit = async () => {
  };
  
  setupChartHover();
@@ -943,7 +943,7 @@ diff --git agy-context-speed/sidecars/monitor/index.html agy-context-speed/sidec
          <button id="toggleWinSettings" class="settings-btn" type="button" data-tip="订阅与周期校准" aria-label="订阅与周期校准" aria-expanded="false">
            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
              <circle cx="8" cy="8" r="2.2"/>
-@@ -151,7 +157,24 @@
+@@ -151,7 +157,23 @@
      <div class="note" id="winNote" hidden></div>
    </section>
  
@@ -951,13 +951,12 @@ diff --git agy-context-speed/sidecars/monitor/index.html agy-context-speed/sidec
 +  <section class="summary" aria-labelledby="thirdPartyHeading">
 +    <div class="sum-bar">
 +      <div id="thirdPartyTabs" class="segmented" role="tablist" aria-label="第三方模型统计周期">
-+        <button id="thirdPartySessionTab" class="seg-tab active" data-third="session" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="true">本会话</button>
-+        <button id="thirdPartyWeekTab" class="seg-tab" data-third="week" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="false" tabindex="-1">本周</button>
++        <button id="thirdPartyWeekTab" class="seg-tab active" data-third="week" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="true">本周</button>
 +        <button id="thirdPartyMonthTab" class="seg-tab" data-third="month" type="button" role="tab" aria-controls="thirdPartyPanel" aria-selected="false" tabindex="-1">本月</button>
 +      </div>
 +      <b tabindex="0" id="thirdPartyCost" class="sum-cost">—</b>
 +    </div>
-+    <div id="thirdPartyPanel" role="tabpanel" aria-labelledby="thirdPartySessionTab">
++    <div id="thirdPartyPanel" role="tabpanel" aria-labelledby="thirdPartyWeekTab">
 +      <div id="thirdPartyModels" class="rank-list"></div>
 +      <div id="thirdPartyNote" class="note" hidden></div>
 +    </div>
@@ -970,10 +969,10 @@ diff --git agy-context-speed/sidecars/monitor/index.html agy-context-speed/sidec
  </html>
 diff --git agy-context-speed/sidecars/monitor/lab-speed-core.mjs agy-context-speed/sidecars/monitor/lab-speed-core.mjs
 new file mode 100644
-index 0000000..4c2191e
+index 0000000..98e3f30
 --- /dev/null
 +++ agy-context-speed/sidecars/monitor/lab-speed-core.mjs
-@@ -0,0 +1,110 @@
+@@ -0,0 +1,122 @@
 +// Shared with the standalone Context & Speed patch; keep that embedded copy in sync.
 +export const SPEED_SAMPLE = 20;
 +export const MIN_STREAM_MS = 500;
@@ -1028,15 +1027,27 @@ index 0000000..4c2191e
 +  return values.length ? quantile(values.sort((a, b) => a - b), 0.5) : null;
 +}
 +
-+function peakTps(pool, sample, streaming) {
-+  const sustained = streaming ? pool.filter(item => item.streamMs >= 3000 && item.out >= 100) : [];
-+  if (!sustained.length) return sample.length ? Math.max(...sample.map(item => item.tps)) : null;
-+  const values = sustained.map(item => item.out * 1000 / item.streamMs).sort((a, b) => a - b);
++function robustPeak(values) {
++  values.sort((a, b) => a - b);
 +  if (values.length < 5) return round(values.at(-1));
 +  const q1 = quantile(values, 0.25);
 +  const q3 = quantile(values, 0.75);
 +  const upperFence = Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
 +  return round(values.findLast(value => value <= upperFence));
++}
++
++function peakTps(pool, sample, streaming, peakGroup) {
++  const sustained = streaming ? pool.filter(item => item.streamMs >= 3000 && item.out >= 100) : [];
++  if (!sustained.length) return sample.length ? Math.max(...sample.map(item => item.tps)) : null;
++  const groups = new Map();
++  for (const item of sustained) {
++    const key = peakGroup?.(item.request);
++    if (!groups.has(key)) groups.set(key, []);
++    groups.get(key).push(item.out * 1000 / item.streamMs);
++  }
++  let peak = null;
++  for (const values of groups.values()) peak = Math.max(peak ?? 0, robustPeak(values));
++  return peak;
 +}
 +
 +function historyPoint({ request, idx, tps, out, ttftMs, usedDurationMs }, mode) {
@@ -1047,7 +1058,7 @@ index 0000000..4c2191e
 +  };
 +}
 +
-+export function analyzePureStreamSpeed(items = []) {
++export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
 +  const calls = items.map(classify).filter(Boolean);
 +  const sustained = calls.filter(item => item.sustainedStream);
 +  const streamed = sustained.length ? sustained : calls.filter(item => item.shortStream);
@@ -1073,7 +1084,7 @@ index 0000000..4c2191e
 +  const ttfts = calls.filter(item => item.ttftMs != null);
 +  const genuine = ttfts.filter(item => !item.bufferedTail);
 +  return {
-+    mode, tps, sample, sampleCount: sample.length, peakTps: peakTps(pool, sample, streaming),
++    mode, tps, sample, sampleCount: sample.length, peakTps: peakTps(pool, sample, streaming, peakGroup),
 +    lastTps: lastTimedMs ? round(last.out * 1000 / lastTimedMs) : null,
 +    lastDurationMs: lastTimedMs ?? (streaming ? last?.effectiveMs ?? last?.streamMs : null) ?? null,
 +    ttftMs: ttfts.at(-1)?.ttftMs ?? null,
@@ -2186,7 +2197,6 @@ index 900de6a..c2877ac 100644
    margin-top: 4px;
    color: var(--cs-muted);
 diff --git agy-context-speed/sidecars/monitor/windows-ui.js agy-context-speed/sidecars/monitor/windows-ui.js
-index 2f9d8ab..a9b4dcd 100644
 --- agy-context-speed/sidecars/monitor/windows-ui.js
 +++ agy-context-speed/sidecars/monitor/windows-ui.js
 @@ -3,6 +3,7 @@
@@ -2197,17 +2207,16 @@ index 2f9d8ab..a9b4dcd 100644
  const MODEL_DOTS = ['dot-blue', 'dot-orange', 'dot-green', 'dot-purple', 'dot-teal'];
  const POOL_DOTS = { gemini: 'dot-blue', claude: 'dot-orange' };
  
-@@ -34,7 +35,8 @@ function createWindowsPanel({
+@@ -34,7 +35,7 @@ function createWindowsPanel({
    let userPickedTab = false;
    let calScope = 'week';
    let lastWindows = null;
 -  let modelsSignature = '';
-+  let thirdScope = 'session';
-+  let sessionThirdParty;
++  let thirdScope = 'week';
    let poolCfgSignature = '';
  
    const poolCostText = (p) => (p.total != null ? usd(p.total) : (p.tokens?.total > 0 ? '—' : '$0.00'));
-@@ -99,7 +101,7 @@ function createWindowsPanel({
+@@ -99,7 +100,7 @@ function createWindowsPanel({
      head.className = 'pool-cfg-head';
      const title = document.createElement('span');
      title.textContent = p.name;
@@ -2216,7 +2225,7 @@ index 2f9d8ab..a9b4dcd 100644
      const actions = document.createElement('div');
      actions.className = 'pool-cfg-actions';
  
-@@ -110,9 +112,9 @@ function createWindowsPanel({
+@@ -110,9 +111,9 @@ function createWindowsPanel({
      resetBtn.type = 'button';
      resetBtn.className = 'mini-btn';
      resetBtn.textContent = '重置';
@@ -2228,7 +2237,7 @@ index 2f9d8ab..a9b4dcd 100644
      actions.append(cycle, resetBtn);
      head.append(title, actions);
  
-@@ -215,93 +217,146 @@ function createWindowsPanel({
+@@ -215,93 +216,145 @@ function createWindowsPanel({
      }
    }
  
@@ -2400,7 +2409,7 @@ index 2f9d8ab..a9b4dcd 100644
 +  }
 +
 +  function renderThirdParty() {
-+    const data = thirdScope === 'session' ? sessionThirdParty : lastWindows?.thirdParty?.[thirdScope];
++    const data = lastWindows?.thirdParty?.[thirdScope];
 +    const models = data?.models || [];
 +    for (const tab of $('thirdPartyTabs').children) {
 +      const selected = tab.dataset.third === thirdScope;
@@ -2414,7 +2423,6 @@ index 2f9d8ab..a9b4dcd 100644
 +    setTip($('thirdPartyCost'), data?.totalCalls > 0 ? [
 +      `总计 ${fmt(data.tokens.total)} tok · ${data.totalCalls} 次调用`,
 +      data.startMs && `起算：${fullWhen(data.startMs)}`,
-+      thirdScope === 'session' && data.subagentCalls > 0 && `其中子代理 ${data.subagentCalls} 次调用`,
 +      '金额按等价 API 费率估算，不代表实际账单。',
 +    ] : '');
 +    const note = models.length ? [
@@ -2426,7 +2434,7 @@ index 2f9d8ab..a9b4dcd 100644
    }
  
    function updateTabTooltips(winData) {
-@@ -315,10 +370,10 @@ function createWindowsPanel({
+@@ -315,10 +368,10 @@ function createWindowsPanel({
          const lines = [`起算：${fullWhen(w.startMs)}`];
          if (w.nextMs) lines.push(`下次重置：${fullWhen(w.nextMs)}`);
          lines.push(`${w.sessionCount || 0} 会话 · ${w.totalCalls || 0} 次`, usage);
@@ -2439,7 +2447,7 @@ index 2f9d8ab..a9b4dcd 100644
        }
      }
    }
-@@ -345,40 +400,9 @@ function createWindowsPanel({
+@@ -345,40 +398,9 @@ function createWindowsPanel({
      const cur = winData[activeWindow];
      if (!cur) return;
      set('winTotalCost', poolCostText(cur));
@@ -2482,7 +2490,7 @@ index 2f9d8ab..a9b4dcd 100644
  
      const note = cur.unpricedCalls > 0
        ? (cur.unrecognizedModels?.length
-@@ -389,7 +413,27 @@ function createWindowsPanel({
+@@ -389,7 +411,27 @@ function createWindowsPanel({
      $('winNote').hidden = !note;
    }
  
@@ -2510,13 +2518,12 @@ index 2f9d8ab..a9b4dcd 100644
      const dayEl = $('monthDay');
      if (!dayEl.options.length) {
        for (let d = 1; d <= 31; d++) dayEl.append(new Option(`${d} 日`, String(d)));
-@@ -432,7 +476,11 @@ function createWindowsPanel({
+@@ -432,7 +474,10 @@ function createWindowsPanel({
    }
  
    bindEvents();
 -  return { render };
-+  return { render(winData, thirdParty) {
-+    sessionThirdParty = thirdParty;
++  return { render(winData) {
 +    render(winData);
 +    renderThirdParty();
 +  } };

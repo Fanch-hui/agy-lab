@@ -241,6 +241,9 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             root = Path(temporary)
             lite = root / "Antigravity-Lab-Installer-Lite.zip"
             full = root / "Antigravity-Lab-Installer.zip"
+            cli = root / "Antigravity-Lab-CLI-Installer.zip"
+            with zipfile.ZipFile(cli, "w") as zf:
+                zf.writestr("Antigravity-Lab-CLI-Installer/package.json", json.dumps({"version": "0.10.0"}))
             with zipfile.ZipFile(lite, "w") as zf:
                 zf.writestr("Antigravity-Lab-Installer/package.json", json.dumps({"version": "0.10.0"}))
                 zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_disabled": True}))
@@ -248,14 +251,17 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 zf.writestr("Antigravity-Lab-Installer/package.json", json.dumps({"version": "0.10.0"}))
                 zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_server_version": "2.38.0"}))
             manifest = release_manifest.build_manifest(
-                [lite, full],
+                [lite, full, cli],
                 lab_version="0.10.0",
                 notes="New updater",
                 zh_compatible=["2.38.0"],
             )
             self.assertEqual(manifest["labVersion"], "0.10.0")
-            self.assertEqual(manifest["cliSupportedVersion"], "1.5.25")
+            # Legacy clients only accept the exact value of cliSupportedVersion, not the version list.
+            self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
             self.assertEqual(manifest["cliSupportedVersions"], ["1.5.16", "1.5.25"])
+            self.assertEqual(manifest["cliRecommendedVersion"], "1.5.25")
+            self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
             self.assertEqual(manifest["zhCompatible"], ["2.38.0"])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])

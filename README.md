@@ -321,7 +321,7 @@ Powertools 模式的输入框码表和会话统计卡共用下面这个插件的
 
 生成速度按最近 20 次合格流式调用的总输出量 ÷ 总流式耗时计算，不含首字等待；没有合格流式样本时，才显示端到端估算。
 
-[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 是同一作者的 Antigravity 侧边面板插件，显示上下文占用、生成速度、缓存命中和用量。它的安装脚本面向原版应用；Lab 的数据目录是独立的，所以本仓库提供一份补丁 `plugins/agy-context-speed.lab.patch`，让插件只读取 Lab 自己的会话，并增加第三方模型的统计（本会话、本周、本月的用量和等价 API 费用估算，不是订阅账单）。补丁对应上游提交 `d4344b1`：
+[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 是同一作者的 Antigravity 侧边面板插件，显示上下文占用、生成速度、缓存命中和用量。它的安装脚本面向原版应用；Lab 的数据目录是独立的，所以本仓库提供一份补丁 `plugins/agy-context-speed.lab.patch`，让插件只读取 Lab 自己的会话，并增加第三方模型的统计（等价 API 费用估算，不是订阅账单）。本会话的第三方费用在「全部」中查看；第三方周期区只展示本周和本月。补丁对应上游提交 `d4344b1`：
 
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git
