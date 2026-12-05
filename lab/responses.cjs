@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeBaseUrl, messagesFor, toolsFor, httpError, postStream, clientHeaders } = require('./provider-wire.cjs');
+const { normalizeBaseUrl, messagesFor, toolsFor, httpError, postStream, clientHeaders, generationSession } = require('./provider-wire.cjs');
 const { consumeProviderStream } = require('./model-provider-error.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError, siwcRequestTier } = require('./siwc.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
@@ -191,7 +191,11 @@ async function generateResponses({ connection, request, signal, onChunk, onPost,
   const openai = !isCompatible(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
   const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
-  const headers = { 'content-type': 'application/json', accept: 'text/event-stream', ...clientHeaders(connection, cache?.session) };
+  const headers = {
+    'content-type': 'application/json',
+    accept: 'text/event-stream',
+    ...clientHeaders(connection, generationSession(connection, cache?.session)),
+  };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const response = await postStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',

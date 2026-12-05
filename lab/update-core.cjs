@@ -117,8 +117,57 @@ function isAllowedReleasePage(rawUrl) {
 }
 
 function combineSignal(signal, timeoutMs) {
+  if (timeoutMs == null) return signal;
   const timeout = AbortSignal.timeout(timeoutMs);
   return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+function tagFromManifestRedirectUrl(rawUrl, { allowLoopback = false } = {}) {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    const isGithub = parsed.protocol === 'https:' && host === 'github.com';
+    const isLoopback = allowLoopback && parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost');
+    if (!isGithub && !isLoopback) return null;
+    const expectedPrefix = `/${REPO_SLUG}/releases/download/`.toLowerCase();
+    if (!parsed.pathname.toLowerCase().startsWith(expectedPrefix)) return null;
+    const parts = parsed.pathname.slice(expectedPrefix.length).split('/');
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+    const tag = decodeURIComponent(parts[0]).trim();
+    return parseVersion(tag) ? tag : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeRedirectTag(tagName) {
+  const labVersion = tagName.replace(/^v/i, '');
+  return {
+    source: 'github-redirect',
+    labVersion,
+    tagName,
+    releaseUrl: `https://github.com/${REPO_SLUG}/releases/tag/${encodeURIComponent(tagName)}`,
+    notes: '',
+    minUpdaterVersion: null,
+    electronVersion: null,
+    supportedAntigravity: null,
+    zhCompatible: null,
+    powertoolsCompatible: null,
+    sshServerVersion: null,
+    cliSupportedVersion: null,
+    oauthConfigUpdatedAt: null,
+    assets: Object.create(null),
+  };
+}
+
+function formatGithubHttpError(prefix, response) {
+  const rateLimited = response.status === 429 || (
+    response.status === 403 && response.headers.get('x-ratelimit-remaining') === '0'
+  );
+  if (rateLimited) {
+    return new Error(`${prefix}（GitHub API 频率受限，HTTP ${response.status}；如使用共享代理节点，请稍后重试或切换节点）。`);
+  }
+  return new Error(`${prefix}（HTTP ${response.status}）。`);
 }
 
 async function fetchWithAllowlist(url, {
@@ -243,7 +292,7 @@ async function fetchLatestPrerelease({
   });
   if (!response.ok) {
     try { await response.body?.cancel?.(); } catch { /* ignore */ }
-    throw new Error(`检查预发布版本失败（HTTP ${response.status}）。`);
+    throw formatGithubHttpError('检查预发布版本失败', response);
   }
   const list = await response.json();
   if (!Array.isArray(list)) throw new Error('GitHub Releases 列表响应无效。');
@@ -285,6 +334,7 @@ async function fetchLatestRelease({
     return fetchLatestPrerelease({ fetchImpl, releasesListUrl, signal, allowLoopback });
   }
   let manifestError;
+  let redirectedTag = null;
   if (manifestUrl) {
     try {
       const { response, url } = await fetchWithAllowlist(manifestUrl, {
@@ -295,7 +345,11 @@ async function fetchLatestRelease({
         return normalizeManifest(parsed, new URL(url).origin);
       }
       try { await response.body?.cancel?.(); } catch { /* ignore */ }
-      if (response.status !== 404) {
+      if (response.status === 404) {
+        // GitHub's /releases/latest/download/update-manifest.json redirects to /releases/download/<tag>/...
+        // even on older releases without a manifest, giving us the latest tag without api.github.com.
+        redirectedTag = tagFromManifestRedirectUrl(url, { allowLoopback });
+      } else {
         manifestError = new Error(`读取更新清单失败（HTTP ${response.status}）。`);
       }
     } catch (error) {
@@ -303,18 +357,29 @@ async function fetchLatestRelease({
       manifestError = error;
     }
   }
-  if (!apiUrl) throw manifestError ?? new Error('无法获取最新版本信息。');
-  const { response } = await fetchWithAllowlist(apiUrl, {
-    fetchImpl,
-    headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
-    signal,
-    allowLoopback,
-  });
-  if (!response.ok) {
-    try { await response.body?.cancel?.(); } catch { /* ignore */ }
-    throw manifestError ?? new Error(`检查更新失败（HTTP ${response.status}）。`);
+  if (!apiUrl) {
+    if (redirectedTag) return normalizeRedirectTag(redirectedTag);
+    throw manifestError ?? new Error('无法获取最新版本信息。');
   }
-  return normalizeGithubRelease(await response.json());
+  let apiResponse;
+  try {
+    ({ response: apiResponse } = await fetchWithAllowlist(apiUrl, {
+      fetchImpl,
+      headers: { accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28' },
+      signal,
+      allowLoopback,
+    }));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    if (redirectedTag) return normalizeRedirectTag(redirectedTag);
+    throw manifestError ?? error;
+  }
+  if (!apiResponse.ok) {
+    try { await apiResponse.body?.cancel?.(); } catch { /* ignore */ }
+    if (redirectedTag) return normalizeRedirectTag(redirectedTag);
+    throw manifestError ?? formatGithubHttpError('检查更新失败', apiResponse);
+  }
+  return normalizeGithubRelease(await apiResponse.json());
 }
 
 async function downloadVerifiedFile(url, destination, {
@@ -330,7 +395,7 @@ async function downloadVerifiedFile(url, destination, {
   if (!expected) throw new Error('更新包缺少有效的 SHA-256 校验值，已拒绝下载。');
   const transferSignal = combineSignal(signal, timeoutMs);
   const { response } = await fetchWithAllowlist(url, {
-    fetchImpl, signal: transferSignal, timeoutMs, allowedHosts, allowLoopback,
+    fetchImpl, signal: transferSignal, timeoutMs: null, allowedHosts, allowLoopback,
   });
   if (!response.ok || !response.body) {
     try { await response.body?.cancel?.(); } catch { /* ignore */ }

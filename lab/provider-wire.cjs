@@ -1,5 +1,6 @@
 'use strict';
 
+const { randomUUID } = require('node:crypto');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
@@ -300,21 +301,47 @@ async function httpError(response, apiKey, formatError) {
 }
 
 const XAI_ORIGIN = 'https://api.x.ai';
+const OPENCODE_HOST = 'opencode.ai';
 // Gateways that pool accounts, such as Magpie, name the caller by the first word of its
 // User-Agent; Node's own ("node") read as an unnamed script.
 const USER_AGENT = 'agy-lab';
 
+function isOpencodeUrl(baseUrl) {
+  if (!baseUrl) return false;
+  try {
+    const url = baseUrl instanceof URL ? baseUrl : new URL(baseUrl);
+    return url.protocol === 'https:' &&
+      (url.hostname === OPENCODE_HOST || url.hostname.endsWith(`.${OPENCODE_HOST}`));
+  } catch {
+    return false;
+  }
+}
+
 // Headers that say who calls and which conversation a call belongs to. `session` is a hash,
 // never the language server's own session ID. The subscription keeps its own client headers.
 // `x-session-id` lets gateways keep a conversation on one account and group its usage;
-// xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`.
+// xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`;
+// OpenCode Go requires `x-opencode-session` on conversation requests for routing and caching.
 function clientHeaders(connection, session) {
   if (connection.authType === 'siwc') return session ? { 'session-id': session } : {};
   const headers = { 'user-agent': USER_AGENT };
   if (!session) return headers;
   headers['x-session-id'] = session;
-  if (new URL(connection.baseUrl).origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
+  const url = new URL(connection.baseUrl);
+  if (url.origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
+  if (isOpencodeUrl(url)) headers['x-opencode-session'] = session;
   return headers;
+}
+
+// OpenCode Go rejects conversation requests without `x-opencode-session` (400 MissingSessionID),
+// so sessionless generation calls (auxiliary turns or local CLI turns without a detected session)
+// fall back to a per-request ID instead of failing.
+function generationSession(connection, session) {
+  if (session) return session;
+  if (connection?.authType !== 'siwc' && isOpencodeUrl(connection?.baseUrl)) {
+    return `agy-lab-${randomUUID()}`;
+  }
+  return undefined;
 }
 
 function responseChunk(parts, finishReason) {
@@ -323,4 +350,7 @@ function responseChunk(parts, finishReason) {
   return { candidates: [candidate] };
 }
 
-module.exports = { normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, httpError, postStream, clientHeaders };
+module.exports = {
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, httpError, postStream,
+  clientHeaders, generationSession,
+};

@@ -252,6 +252,7 @@ function createElectronFetch(net) {
       if (value !== undefined) request.setHeader(key, String(value));
     }
     let settled = false;
+    let onRequestError = null;
     const cleanup = () => signal?.removeEventListener('abort', onAbort);
     const finish = fn => value => {
       if (settled) return;
@@ -272,6 +273,10 @@ function createElectronFetch(net) {
       },
     });
     request.on('redirect', (statusCode, _method, redirectUrl, responseHeaders) => {
+      if (settled) {
+        try { request.abort(); } catch { /* ignore */ }
+        return;
+      }
       if (redirect === 'manual') {
         try { request.abort(); } catch { /* ignore */ }
         finish(resolve)({
@@ -286,6 +291,10 @@ function createElectronFetch(net) {
       request.followRedirect();
     });
     request.on('response', response => {
+      if (settled) {
+        try { request.abort(); } catch { /* ignore */ }
+        return;
+      }
       const status = response.statusCode;
       const wrappedHeaders = makeHeaders(response.headers);
       // Buffer synchronously so data/end emitted before the caller awaits body/json is never lost.
@@ -297,6 +306,7 @@ function createElectronFetch(net) {
       const detachAbort = () => {
         if (streamDone) return;
         streamDone = true;
+        onRequestError = null;
         signal?.removeEventListener('abort', onStreamAbort);
       };
       const failBody = err => {
@@ -312,14 +322,15 @@ function createElectronFetch(net) {
           body.destroy();
         }
       };
+      onRequestError = failBody;
       const onStreamAbort = () => {
         try { request.abort(); } catch { /* ignore */ }
         failBody(signal?.reason || new Error('请求已取消。'));
       };
       body.cancel = () => {
         detachAbort();
-        try { request.abort(); } catch { /* ignore */ }
         if (!body.destroyed) body.destroy();
+        try { request.abort(); } catch { /* ignore */ }
       };
       signal?.addEventListener('abort', onStreamAbort, { once: true });
       response.on('data', chunk => {
@@ -372,7 +383,10 @@ function createElectronFetch(net) {
         }),
       });
     });
-    request.on('error', finish(reject));
+    request.on('error', err => {
+      onRequestError?.(err);
+      finish(reject)(err);
+    });
     request.end();
   });
 }

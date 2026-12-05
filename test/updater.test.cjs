@@ -647,3 +647,133 @@ test('createElectronFetch rejects promptly on premature abort/close, downloadVer
     /不能将 Lab 副本作为更新源/,
   );
 });
+
+test('fetchLatestRelease falls back to manifest redirect tag when GitHub API returns 403 rate limit', async t => {
+  let baseUrl = '';
+  baseUrl = await startServer(t, (req, res) => {
+    if (req.url === '/Fanch-hui/agy-lab/releases/latest/download/update-manifest.json') {
+      res.writeHead(302, { location: `${baseUrl}/Fanch-hui/agy-lab/releases/download/v0.9.6/update-manifest.json` });
+      return res.end();
+    }
+    if (req.url === '/Fanch-hui/agy-lab/releases/download/v0.9.6/update-manifest.json') {
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      return res.end('Not Found');
+    }
+    if (req.url === '/api/latest') {
+      res.writeHead(403, { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' });
+      return res.end(JSON.stringify({ message: 'API rate limit exceeded' }));
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  const release = await core.fetchLatestRelease({
+    manifestUrl: `${baseUrl}/Fanch-hui/agy-lab/releases/latest/download/update-manifest.json`,
+    apiUrl: `${baseUrl}/api/latest`,
+    allowLoopback: true,
+  });
+  assert.equal(release.source, 'github-redirect');
+  assert.equal(release.labVersion, '0.9.6');
+  assert.equal(release.tagName, 'v0.9.6');
+  assert.equal(release.releaseUrl, 'https://github.com/Fanch-hui/agy-lab/releases/tag/v0.9.6');
+
+  const upToDate = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '0.9.6', antigravityVersion: '2.38.0', platform: 'win32', arch: 'x64', zh: false, ssh: false, wsl: false, googleImport: false },
+    release,
+    localSource: { path: 'C:\\Antigravity', version: '2.38.0' },
+  });
+  assert.equal(upToDate.status, 'up-to-date');
+
+  const older = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '0.9.5', antigravityVersion: '2.38.0', platform: 'win32', arch: 'x64', zh: false, ssh: false, wsl: false, googleImport: false },
+    release,
+    localSource: { path: 'C:\\Antigravity', version: '2.38.0' },
+  });
+  assert.equal(older.status, 'asset-missing');
+
+  // Without a release-download redirect, a rate-limited 403 surfaces a clear diagnostic.
+  await assert.rejects(
+    core.fetchLatestRelease({
+      manifestUrl: `${baseUrl}/missing.json`,
+      apiUrl: `${baseUrl}/api/latest`,
+      allowLoopback: true,
+    }),
+    /GitHub API 频率受限，HTTP 403/,
+  );
+});
+
+test('createElectronFetch handles 404+403 sequence without TimeoutError, late responses after abort, and mid-stream request errors', async () => {
+  const { EventEmitter } = require('node:events');
+  const { PassThrough } = require('node:stream');
+  const aborted = [];
+  let callIndex = 0;
+  const fakeNet = {
+    request({ url }) {
+      const idx = ++callIndex;
+      const req = new EventEmitter();
+      req.setHeader = () => {};
+      req.abort = () => aborted.push({ idx, url });
+      req.end = () => {
+        setImmediate(() => {
+          const res = new PassThrough();
+          res.statusCode = idx === 1 ? 404 : 403;
+          res.headers = { 'x-ratelimit-remaining': idx === 2 ? '0' : '60' };
+          req.emit('response', res);
+          res.write(idx === 1 ? 'not found' : '{"message":"rate limit"}');
+        });
+      };
+      return req;
+    },
+  };
+  const electronFetch = swapMod.createElectronFetch(fakeNet);
+  await assert.rejects(
+    core.fetchLatestRelease({
+      fetchImpl: (url, init) => electronFetch(url, { ...init, signal: AbortSignal.timeout(30) }),
+      manifestUrl: 'https://github.com/Fanch-hui/agy-lab/releases/latest/download/update-manifest.json',
+      apiUrl: 'https://api.github.com/repos/Fanch-hui/agy-lab/releases/latest',
+    }),
+    /GitHub API 频率受限，HTTP 403/,
+  );
+  await new Promise(resolve => setTimeout(resolve, 80));
+  assert.equal(aborted.length, 2);
+
+  // Mid-stream error emitted on request (not response) still rejects response.json().
+  const midStreamNet = {
+    request() {
+      const req = new EventEmitter();
+      req.setHeader = () => {};
+      req.abort = () => {};
+      req.end = () => {
+        setImmediate(() => {
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          res.headers = {};
+          req.emit('response', res);
+          setImmediate(() => req.emit('error', new Error('ERR_CONNECTION_RESET')));
+        });
+      };
+      return req;
+    },
+  };
+  const res = await swapMod.createElectronFetch(midStreamNet)('https://github.com/Fanch-hui/agy-lab/releases/latest/download/update-manifest.json');
+  await assert.rejects(() => res.json(), /ERR_CONNECTION_RESET/);
+
+  // Late response event emitted after abort must be aborted cleanly without leaking listeners.
+  let lateAborts = 0;
+  let lateReq;
+  const lateNet = {
+    request() {
+      lateReq = new EventEmitter();
+      lateReq.setHeader = () => {};
+      lateReq.abort = () => { lateAborts += 1; };
+      lateReq.end = () => {};
+      return lateReq;
+    },
+  };
+  const ac = new AbortController();
+  const pending = swapMod.createElectronFetch(lateNet)('https://github.com/Fanch-hui/agy-lab/releases/latest/download/update-manifest.json', { signal: ac.signal });
+  ac.abort(new Error('cancelled'));
+  await assert.rejects(pending, /cancelled/);
+  lateReq.emit('response', new PassThrough());
+  assert.equal(lateAborts, 2);
+});
