@@ -4,6 +4,7 @@
 // from the inner Gemini-format body only: the Cloud Code wrapper (project, labels, user agent)
 // and every incoming header are dropped, and the provider is called with its own credential.
 const { once } = require('node:events');
+const { performance } = require('node:perf_hooks');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
@@ -55,6 +56,11 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
       const outcome = await generate({
         ...options, request,
         onPost: () => { result.postAttempts++; },
+        onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
+          (result.transportFailures ??= []).push({
+            attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
+          });
+        },
         onUsage: (report, written) => {
           usage = report;
           cacheWriteTokens = written;
@@ -178,6 +184,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         await once(response, 'drain', { signal: controller.signal });
       }
     }
+    const startedAt = performance.now();
     try {
       await generateWithOfferedTools(generate, {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
@@ -199,6 +206,8 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         const prefix = geminiRest ? 'data: ' : '';
         response.end(prefix + errorBody(400, message) + '\r\n\r\n');
       }
+    } finally {
+      if (result.transportFailures) result.durationMs = Math.round(performance.now() - startedAt);
     }
     return result;
   }

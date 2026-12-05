@@ -253,6 +253,7 @@ class Inventory {
   externalCall(url, {
     model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
+    durationMs, transportFailures,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
@@ -274,6 +275,7 @@ class Inventory {
       outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
       requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
+      ...(transportFailures?.length ? { durationMs, transportFailures } : {}),
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
     this.logCall(url, call, shape);

@@ -239,7 +239,7 @@ test('places attachments after all parallel tool results and before later messag
 });
 
 test('retries a request that failed before any response, up to five times', async () => {
-  const { postStream } = require('../lab/provider-wire.cjs');
+  const { postStream } = require('../lab/provider-transport.cjs');
   const reset = () => Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('other side closed'), { code: 'ECONNRESET' }) });
   let calls = 0;
   const ok = { ok: true };
@@ -256,14 +256,15 @@ test('retries a request that failed before any response, up to five times', asyn
   assert.equal(calls, 6);
 });
 
-test('does not replay a ChatGPT subscription generation accepted by an upstream that disconnects', async context => {
+test('does not replay a ChatGPT subscription generation whose HTTP response stream disconnects', { timeout: 4000 }, async context => {
   const received = [];
   const server = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     received.push(JSON.parse(Buffer.concat(chunks)));
     if (received.length === 1) {
-      request.socket.destroy();
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write('data: {"type":"response.output_text.delta","delta":"partial"}\n\n');
       return;
     }
     response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -281,19 +282,24 @@ test('does not replay a ChatGPT subscription generation accepted by an upstream 
     return fetchLocally(`http://127.0.0.1:${server.address().port}/responses`, options);
   });
   const { generateResponses } = require('../lab/responses.cjs');
+  const diagnostics = [];
   const outcome = await generateResponses({
     connection: { authType: 'siwc', model: 'gpt-6.2-sol' },
     request: { contents: [{ role: 'user', parts: [{ text: 'Fixture' }] }] },
-    onChunk() {},
+    onChunk() { server.closeAllConnections(); },
+    onTransportFailure: error => diagnostics.push(error),
   }).catch(error => error);
   assert.equal(received.length, 1);
   assert.equal(received[0].model, 'gpt-6.2-sol');
   assert.match(outcome.message, /UND_ERR_SOCKET|ECONNRESET/);
-  assert.match(outcome.message, /未自动重发/);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0].stage, 'response_stream');
+  assert.equal(diagnostics[0].httpStatus, 200);
+  assert.equal(diagnostics[0].retry, undefined);
 });
 
 test('can retry subscription transport failures that occur before the body could be sent', async () => {
-  const { postStream } = require('../lab/provider-wire.cjs');
+  const { postStream } = require('../lab/provider-transport.cjs');
   const failures = [
     { code: 'EAI_AGAIN', syscall: 'getaddrinfo' },
     { code: 'ECONNREFUSED', syscall: 'connect' },
@@ -316,7 +322,7 @@ test('can retry subscription transport failures that occur before the body could
 });
 
 test('retries a subscription request whose connection closes during the TLS handshake', async context => {
-  const { postStream } = require('../lab/provider-wire.cjs');
+  const { postStream } = require('../lab/provider-transport.cjs');
   let connections = 0;
   const server = net.createServer(socket => {
     connections += 1;
@@ -333,18 +339,18 @@ test('retries a subscription request whose connection closes during the TLS hand
 });
 
 test('does not retry a request the caller cancelled', async () => {
-  const { postStream } = require('../lab/provider-wire.cjs');
+  const { postStream } = require('../lab/provider-transport.cjs');
   const controller = new AbortController();
   controller.abort();
   let calls = 0;
   await assert.rejects(postStream('https://example.test', { signal: controller.signal }, {
-    delay: 0, fetch: async () => { calls += 1; throw new DOMException('aborted', 'AbortError'); },
-  }));
-  assert.equal(calls, 1);
+    delay: 0, fetch: async () => { calls += 1; },
+  }), { name: 'AbortError' });
+  assert.equal(calls, 0);
 });
 
 test('cancelling during the retry delay ends the request immediately', { timeout: 2000 }, async () => {
-  const { postStream } = require('../lab/provider-wire.cjs');
+  const { postStream } = require('../lab/provider-transport.cjs');
   const controller = new AbortController();
   let calls = 0;
   const request = postStream('https://example.test', { signal: controller.signal }, {

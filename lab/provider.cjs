@@ -4,9 +4,9 @@ const { randomUUID } = require('node:crypto');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
 const {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, httpError, postStream, clientHeaders, generationSession,
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, requestProviderStream, clientHeaders, generationSession,
 } = require('./provider-wire.cjs');
-const { consumeProviderStream, withProviderDetails } = require('./model-provider-error.cjs');
+const { withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 
@@ -80,7 +80,7 @@ function toolParts(calls) {
 }
 
 async function generate(options) {
-  const { connection, request, signal, onChunk, onPost, onUsage, reasoningEffort, cache } = options;
+  const { connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, reasoningEffort, cache } = options;
   if (usesResponses(connection, request, reasoningEffort)) {
     return generateResponses(options);
   }
@@ -92,12 +92,10 @@ async function generate(options) {
     ...clientHeaders(connection, generationSession(connection, cache?.session)),
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
-  const response = await postStream(url, {
+  return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { onPost });
-  if (!response.ok) throw await httpError(response, connection.apiKey);
-  return consumeProviderStream(response, signal, connection.apiKey,
-    () => readCompletions(response, onChunk, onUsage, connection.apiKey));
+  }, { apiKey: connection.apiKey, onPost, onTransportFailure },
+  response => readCompletions(response, onChunk, onUsage, connection.apiKey));
 }
 
 async function readCompletions(response, onChunk, onUsage, apiKey) {

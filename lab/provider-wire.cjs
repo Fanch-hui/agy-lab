@@ -1,7 +1,8 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { setTimeout: sleep } = require('node:timers/promises');
+const { performance } = require('node:perf_hooks');
+const { postStream, reportTransportFailure } = require('./provider-transport.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
 
@@ -199,51 +200,6 @@ function toolsFor(request) {
   return declarations;
 }
 
-const CONNECT_RETRIES = 5;
-const CONNECT_RETRY_DELAY_MS = 1000;
-
-// The network error under undici's generic "fetch failed", e.g. "ECONNRESET: other side closed".
-function networkCause(error) {
-  const cause = error?.cause;
-  if (!cause) return '';
-  const code = cause.code || cause.name;
-  return [code, cause.message].filter(Boolean).filter((part, index, parts) => parts.indexOf(part) === index).join(': ');
-}
-
-// Node reports a connection closed during the TLS handshake as a plain ECONNRESET; only the message
-// tells it from a reset after the request was sent. "read ECONNRESET" stays ambiguous.
-const TLS_HANDSHAKE_CLOSED = 'Client network socket disconnected before secure TLS connection was established';
-
-function failedBeforeSending(cause) {
-  return cause.syscall === 'getaddrinfo' || cause.syscall === 'connect' || cause.code === 'UND_ERR_CONNECT_TIMEOUT'
-    || cause.message === TLS_HANDSHAKE_CLOSED;
-}
-
-// Retry connection failures with doubling delays only until the first HTTP response arrives.
-async function postStream(url, init, { fetch: send = fetch, delay = CONNECT_RETRY_DELAY_MS, avoidReplay = false, onPost } = {}) {
-  for (let attempt = 1; ; attempt += 1) {
-    onPost?.();
-    try {
-      return await send(url, init);
-    } catch (error) {
-      // Network failures carry a system or undici error code (ECONNRESET, ENOTFOUND,
-      // UND_ERR_SOCKET…); a refused redirect or bad URL has none and is never transient.
-      if (init.signal?.aborted || !(error instanceof TypeError) || typeof error.cause?.code !== 'string') throw error;
-      const cause = networkCause(error);
-      const message = cause ? `${error.message} (${cause})` : error.message;
-      // A reset or lost response may leave a generation running on the subscription server.
-      if (avoidReplay && !failedBeforeSending(error.cause)) {
-        throw new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
-      }
-      if (attempt > CONNECT_RETRIES) {
-        throw new Error(`${message}，已自动重试 ${CONNECT_RETRIES} 次`, { cause: error });
-      }
-      console.error(`[agy-lab] Model request failed before a response${cause ? ` (${cause})` : ''}; retry ${attempt}/${CONNECT_RETRIES}.`);
-      await sleep(delay * 2 ** (attempt - 1), undefined, { signal: init.signal });
-    }
-  }
-}
-
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 
 async function shortErrorBody(body) {
@@ -300,6 +256,26 @@ async function httpError(response, apiKey, formatError) {
   return withProviderDetails(error, response, problem, apiKey);
 }
 
+async function requestProviderStream(url, init, { apiKey, formatError, onTransportFailure, ...transport }, consume) {
+  const response = await postStream(url, init, { ...transport, onTransportFailure });
+  const started = performance.now();
+  if (!response.ok) {
+    const error = await httpError(response, apiKey, formatError);
+    if (!init.signal?.aborted) reportTransportFailure(onTransportFailure, {
+      stage: 'http_response', started, httpStatus: response.status,
+    });
+    throw error;
+  }
+  try {
+    if (!response.body) throw new Error('The model provider returned an empty response · format=empty · end=EOF');
+    return await consume(response);
+  } catch (error) {
+    if (init.signal?.aborted) throw error;
+    reportTransportFailure(onTransportFailure, { stage: 'response_stream', started, error, httpStatus: response.status });
+    throw withProviderDetails(error, response, undefined, apiKey);
+  }
+}
+
 const XAI_ORIGIN = 'https://api.x.ai';
 const OPENCODE_HOST = 'opencode.ai';
 // Gateways that pool accounts, such as Magpie, name the caller by the first word of its
@@ -351,6 +327,6 @@ function responseChunk(parts, finishReason) {
 }
 
 module.exports = {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, httpError, postStream,
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, requestProviderStream,
   clientHeaders, generationSession,
 };
