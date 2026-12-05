@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, read_lab_version  # noqa: E402
+from bundle_base import DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, assert_ui_exclusive, read_lab_version  # noqa: E402
 from bundled_resources import bundled_server  # noqa: E402
 from install import bundled_powertools, bundled_zh, publish, source_version  # noqa: E402
 from installer_dependencies import cache_linux_server, cached_linux_server, prepare_dependencies  # noqa: E402
@@ -34,7 +34,8 @@ def resolve_linux_server(version, requested, cache_dir):
 
 
 def update_build(
-    source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, linux_server=None, json_progress=False,
+    source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, wsl=None,
+    linux_server=None, json_progress=False,
 ):
     assert_ui_exclusive(zh, powertools)
     source = Path(source).expanduser().resolve()
@@ -63,8 +64,17 @@ def update_build(
         if powertools_dir is None:
             raise RuntimeError("当前更新包未内置 Agy Powertools 资源。")
 
+    windows = sys.platform == "win32"
+    if wsl and not windows:
+        raise RuntimeError("WSL 功能只能在 Windows 上构建。")
+    # Old updaters did not pass a separate WSL flag. Keep their default for full packages.
+    include_wsl = windows and (ssh if wsl is None else wsl)
+    has_wsl_helpers = include_wsl and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES)
+    if wsl and not has_wsl_helpers:
+        raise RuntimeError("当前更新包未内置 WSL 助手，不能保留已安装版本的 WSL 功能。")
+
     resolved_server = None
-    if ssh and sys.platform != "linux":
+    if (ssh or include_wsl) and sys.platform != "linux":
         resolved_server = resolve_linux_server(version, linux_server, cache_dir)
         if resolved_server is None:
             raise RuntimeError(
@@ -99,6 +109,8 @@ def update_build(
             command.extend(["--linux-server", str(resolved_server)])
         if not ssh:
             command.append("--no-ssh")
+        if windows and wsl is False and resolved_server is not None:
+            command.append("--no-wsl-helpers")
         completed = subprocess.run(
             command, env=build_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
@@ -122,6 +134,7 @@ def update_build(
         "zh": zh_dir is not None,
         "powertools": powertools_dir is not None,
         "ssh": ssh,
+        "wsl": has_wsl_helpers,
     }
     emit(json_progress, "done", "新版本已就绪。", **result)
     return result
@@ -144,9 +157,11 @@ def main():
     parser.add_argument("--powertools", dest="powertools", action="store_true", help="Enable bundled Agy Powertools UI")
     parser.add_argument("--no-powertools", dest="powertools", action="store_false", help="Disable Agy Powertools UI")
     parser.set_defaults(powertools=False)
-    parser.add_argument("--ssh", dest="ssh", action="store_true", help="Enable SSH / WSL support")
-    parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="Disable SSH / WSL support")
-    parser.set_defaults(ssh=True)
+    parser.add_argument("--ssh", dest="ssh", action="store_true", help="Enable SSH support")
+    parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="Disable SSH support")
+    parser.add_argument("--wsl", dest="wsl", action="store_true", help="Preserve Windows WSL support")
+    parser.add_argument("--no-wsl", dest="wsl", action="store_false", help="Build without Windows WSL helpers")
+    parser.set_defaults(ssh=True, wsl=None)
     parser.add_argument("--linux-server", type=Path, help="Optional Linux x64 language server path")
     parser.add_argument("--json-progress", action="store_true", help="Emit structured JSON lines on stdout")
     args = parser.parse_args()
@@ -158,6 +173,7 @@ def main():
             zh=args.zh,
             powertools=args.powertools,
             ssh=args.ssh,
+            wsl=args.wsl,
             linux_server=args.linux_server,
             json_progress=args.json_progress,
         )

@@ -242,8 +242,10 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             lite = root / "Antigravity-Lab-Installer-Lite.zip"
             full = root / "Antigravity-Lab-Installer.zip"
             with zipfile.ZipFile(lite, "w") as zf:
+                zf.writestr("Antigravity-Lab-Installer/package.json", json.dumps({"version": "0.10.0"}))
                 zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_disabled": True}))
             with zipfile.ZipFile(full, "w") as zf:
+                zf.writestr("Antigravity-Lab-Installer/package.json", json.dumps({"version": "0.10.0"}))
                 zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_server_version": "2.38.0"}))
             manifest = release_manifest.build_manifest(
                 [lite, full],
@@ -288,6 +290,47 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual(result["antigravityVersion"], "2.38.0")
             self.assertTrue((staged / "rebuilt").is_file())
             self.assertIn("--no-ssh", commands[0])
+
+    def test_windows_update_preserves_wsl_helpers_independently_of_ssh(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            lab = root / "bundle" / "lab"
+            source.mkdir()
+            lab.mkdir(parents=True)
+            for name in bundle_base.WSL_HELPER_FILES:
+                (lab / name).touch()
+            server = root / "language_server-linux-x64"
+            commands = []
+
+            def fake_run(cmd, **_kwargs):
+                commands.append(cmd)
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch.object(update_build.sys, "platform", "win32"), \
+                 patch.object(update_build, "PROJECT_ROOT", lab.parent), \
+                 patch.object(update_build, "source_version", return_value="2.38.0"), \
+                 patch.object(update_build, "resolve_linux_server", return_value=server) as resolve_server, \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build.subprocess, "run", side_effect=fake_run):
+                wsl_only = update_build.update_build(source, root / "cache", root / "wsl", ssh=False, wsl=True)
+                ssh_only = update_build.update_build(source, root / "cache", root / "ssh", ssh=True, wsl=False)
+                (lab / bundle_base.WSL_HELPER_FILES[0]).unlink()
+                with self.assertRaisesRegex(RuntimeError, "未内置 WSL 助手"):
+                    update_build.update_build(source, root / "cache", root / "missing", ssh=False, wsl=True)
+
+            self.assertEqual(resolve_server.call_count, 2)
+            for command in commands:
+                self.assertEqual(command[command.index("--linux-server") + 1], str(server))
+            self.assertIn("--no-ssh", commands[0])
+            self.assertNotIn("--no-wsl-helpers", commands[0])
+            self.assertNotIn("--no-ssh", commands[1])
+            self.assertIn("--no-wsl-helpers", commands[1])
+            self.assertEqual((wsl_only["ssh"], wsl_only["wsl"]), (False, True))
+            self.assertEqual((ssh_only["ssh"], ssh_only["wsl"]), (True, False))
+            self.assertTrue((root / "wsl").is_dir())
+            self.assertFalse((root / "missing").exists())
 
     def test_update_build_surfaces_real_stderr_from_failed_build_app(self):
         with tempfile.TemporaryDirectory() as temporary:

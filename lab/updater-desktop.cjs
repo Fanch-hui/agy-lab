@@ -4,12 +4,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const {
-  downloadVerifiedFile,
   evaluateDesktopUpdate,
   fetchLatestRelease,
 } = require('./update-core.cjs');
 const {
-  DISPLAY_NAME,
   canWriteTarget,
   detectTargetPath,
   ensurePython,
@@ -36,12 +34,11 @@ const {
   launchSwapHelper,
   prepareSwapPlan,
   removeIfExists,
-  resolveProxyEnv,
   runUpdateBuild,
   stageSwapHelper,
   updaterDir,
-  wrapGoogleOAuthForBuild,
 } = require('./updater-swap.cjs');
+const { createDesktopBuildRunner } = require('./updater-build.cjs');
 const {
   UpdateState,
   createNativeDialogs,
@@ -93,20 +90,23 @@ function createDesktopUpdater(deps) {
   let initialized = false;
   let headlessMode = false;
   let periodicTimer = null;
-  let checkPromise = null;
-  let busyPromise = null;
+  let activeOperation = null;
+  let cancelPrompt = null;
+  let pendingOfficialUpgrade = null;
   let activeController = null;
   let latestEvaluation = null;
   let readyBuild = null;
   let installingUpdate = false;
 
   const cacheDirectory = () => path.join(getUserData(), 'updater-cache');
+  const canLaunchOfficial = platform === 'darwin';
+  const prepareBuild = createDesktopBuildRunner({
+    platform, labDir, fetchImpl, allowLoopback, pythonEnsurer, zipExtractor, resolveProxy, buildRunner, targetWriteCheck,
+  });
   const officialWatcher = createOfficialSourceWatcher({
     platform,
     sourceInspector,
-    sourceFinder,
     sourceFingerprint,
-    getSavedSourcePath: () => readUpdaterPrefs(getUserData()).sourcePath,
     intervalMs: watchIntervalMs,
     timeoutMs: watchTimeoutMs,
     settleChecks: watchSettleChecks,
@@ -130,28 +130,78 @@ function createDesktopUpdater(deps) {
     return { ...evaluation, buildInfo, localSource };
   }
 
+  function emitAvailable(evaluation) {
+    emitState({
+      type: UpdateState.Downloaded,
+      update: { version: displayTargetVersion(evaluation, { includeOfficialUpgrade: true }) },
+    });
+  }
+
+  function dispatchPendingOfficialUpgrade() {
+    if (!pendingOfficialUpgrade || activeOperation || cancelPrompt) return;
+    const { inspected, evaluation } = pendingOfficialUpgrade;
+    pendingOfficialUpgrade = null;
+    void runOperation(() => handleOfficialUpgraded(inspected, evaluation), { isManual: true });
+  }
+
+  function requestBuildCancellation() {
+    if (cancelPrompt) return cancelPrompt;
+    const controller = activeController;
+    cancelPrompt = Promise.resolve().then(async () => {
+      if (await dialogs.promptCancelInProgress(hostGetLastState())) controller.abort();
+    }).catch(error => {
+      console.error('[agy-lab:updater] 无法确认是否取消更新:', error.message);
+    }).finally(() => {
+      cancelPrompt = null;
+      dispatchPendingOfficialUpgrade();
+    });
+    return cancelPrompt;
+  }
+
+  function runOperation(run, { isManual = false, cancelBuild = isManual, isBackgroundCheck = false } = {}) {
+    if (headlessMode) return;
+    if (activeOperation || cancelPrompt) {
+      if (cancelBuild && activeController) return requestBuildCancellation();
+      if (isManual && activeOperation?.isBackgroundCheck) {
+        activeOperation.manual ||= activeOperation.promise.then(() => runOperation(run, { isManual, cancelBuild }));
+        return activeOperation.manual;
+      }
+      return activeOperation?.promise || cancelPrompt;
+    }
+    const operation = { isBackgroundCheck };
+    activeOperation = operation;
+    operation.promise = Promise.resolve().then(run).catch(async error => {
+      console.error('[agy-lab:updater] 更新操作失败:', error.message);
+      if (isManual) {
+        try { await dialogs.showCheckError(error.message); }
+        catch (dialogError) { console.error('[agy-lab:updater] 无法显示更新错误:', dialogError.message); }
+      }
+    }).finally(() => {
+      activeOperation = null;
+      dispatchPendingOfficialUpgrade();
+    });
+    return operation.promise;
+  }
+
   async function launchOfficialWithFeedback(sourcePath) {
+    if (!canLaunchOfficial) return;
     try {
       await officialLauncher(sourcePath, platform);
-      return true;
     } catch (error) {
       console.error('[agy-lab:updater] 无法打开原版 Antigravity:', error.message);
-      if (!headlessMode) {
-        await dialogs.showWarning('无法打开原版 Antigravity', '请手动打开原版 Antigravity 完成更新。', error.message);
-      }
-      return false;
+      await dialogs.showWarning('无法打开原版 Antigravity', '请手动打开原版 Antigravity 完成更新，Lab 会继续等待。', `${sourcePath}\n${error.message}`);
     }
   }
 
   async function handleWaitingPrompt() {
     const watch = officialWatcher.getState();
-    if (!watch || headlessMode) return;
-    const action = await dialogs.promptWaitingOfficialUpdate(watch);
+    if (!watch) return;
+    const action = await dialogs.promptWaitingOfficialUpdate(watch, { canLaunchOfficial });
+    if (!officialWatcher.isActive()) return;
     if (action === 'relaunch') {
       await launchOfficialWithFeedback(watch.sourcePath);
     } else if (action === 'stop') {
-      officialWatcher.stop();
-      syncMenuState();
+      stopOfficialWatch();
     }
   }
 
@@ -178,49 +228,38 @@ function createDesktopUpdater(deps) {
   }
 
   async function handleOfficialUpgraded(inspected, prevEvaluation) {
-    if (headlessMode || busyPromise || readyBuild) {
-      syncMenuState();
-      return;
-    }
     const refreshed = evaluateWithSource(prevEvaluation.release, inspected);
     latestEvaluation = refreshed;
     if (refreshed.status === 'update-available') {
-      emitState({
-        type: UpdateState.Downloaded,
-        update: { version: displayTargetVersion(refreshed, { includeOfficialUpgrade: true }) },
-      });
-      await applyUpdate({ skipConfirm: true });
+      emitAvailable(refreshed);
+      await applyEvaluation({ skipConfirm: true });
       return;
     }
     await reportUnavailableEvaluation(refreshed);
   }
 
   async function startOfficialUpgradeFlow(evaluation) {
-    if (!await resolveValidTarget(evaluation.release)) return false;
-    if (!await launchOfficialWithFeedback(evaluation.localSource.path)) return false;
+    if (!await resolveValidTarget(evaluation.release)) return;
+    const sourcePath = evaluation.localSource.path;
     officialWatcher.start({
-      sourcePath: evaluation.localSource.path,
+      sourcePath,
       initialVersion: evaluation.localSource.version,
       targetAg: evaluation.latestSupportedAg,
       evaluation,
-      onDetected: handleOfficialUpgraded,
+      onDetected: (inspected, watchedEvaluation) => {
+        // A poll may finish inside the currently running manual check. Relay only after it releases the operation.
+        pendingOfficialUpgrade = { inspected, evaluation: watchedEvaluation };
+        dispatchPendingOfficialUpgrade();
+      },
       onTimeout: () => syncMenuState(),
     });
     syncMenuState();
-    return true;
+    await launchOfficialWithFeedback(sourcePath);
   }
 
-  async function performCheck({ isManual = false } = {}) {
+  async function performCheck({ isManual }) {
     if (readyBuild) {
-      if (isManual && !headlessMode && await dialogs.promptReadyRestart(readyBuild.displayVersion)) {
-        await quitAndInstall();
-      }
-      return latestEvaluation;
-    }
-    if (busyPromise) {
-      if (isManual && !headlessMode && await dialogs.promptCancelInProgress(hostGetLastState())) {
-        activeController?.abort();
-      }
+      if (isManual && await dialogs.promptReadyRestart(readyBuild.displayVersion)) await installReadyBuild();
       return latestEvaluation;
     }
     if (officialWatcher.isActive()) {
@@ -229,26 +268,15 @@ function createDesktopUpdater(deps) {
       if (!detected && officialWatcher.isActive()) await handleWaitingPrompt();
       return latestEvaluation;
     }
-    if (checkPromise) {
-      await checkPromise;
-      if (isManual) return performCheck({ isManual: true });
-      return latestEvaluation;
-    }
-    const run = runCheck({ isManual });
-    checkPromise = run;
-    try {
-      return await run;
-    } finally {
-      if (checkPromise === run) checkPromise = null;
-    }
+    return runCheck({ isManual });
   }
 
   async function runCheck({ isManual, allowSourcePickRetry = true }) {
-    const userData = getUserData();
-    const prefs = readUpdaterPrefs(userData);
     const prev = hostGetLastState();
-    emitState({ type: UpdateState.CheckingForUpdates });
     try {
+      const userData = getUserData();
+      const prefs = readUpdaterPrefs(userData);
+      emitState({ type: UpdateState.CheckingForUpdates });
       const includePrerelease = process.env.AGY_LAB_UPDATE_PRERELEASE === '1' || Boolean(prefs.includePrerelease);
       const release = await fetchLatestRelease({
         fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
@@ -258,11 +286,8 @@ function createDesktopUpdater(deps) {
       latestEvaluation = evaluation;
 
       if (evaluation.status === 'update-available') {
-        emitState({
-          type: UpdateState.Downloaded,
-          update: { version: displayTargetVersion(evaluation, { includeOfficialUpgrade: true }) },
-        });
-        if (isManual) await applyUpdate();
+        emitAvailable(evaluation);
+        if (isManual) await applyEvaluation();
         return latestEvaluation;
       }
 
@@ -270,7 +295,7 @@ function createDesktopUpdater(deps) {
       if (!isManual || headlessMode) return latestEvaluation;
       if (evaluation.status === 'up-to-date') {
         if (evaluation.officialUpdateAvailable && localSource?.path) {
-          const choice = await dialogs.promptOfficialUpgrade(evaluation);
+          const choice = await dialogs.promptOfficialUpgrade(evaluation, { canLaunchOfficial });
           if (choice === 'launch-official') await startOfficialUpgradeFlow(evaluation);
         } else {
           await dialogs.showUpToDate(evaluation.buildInfo);
@@ -303,50 +328,40 @@ function createDesktopUpdater(deps) {
     }
   }
 
-  async function applyUpdate({ forceEnglish = false, skipConfirm = false } = {}) {
-    if (headlessMode) return;
-    if (readyBuild) {
-      if (await dialogs.promptReadyRestart(readyBuild.displayVersion)) await quitAndInstall();
-      return;
-    }
-    if (busyPromise) {
-      if (await dialogs.promptCancelInProgress(hostGetLastState())) activeController?.abort();
-      return;
-    }
-    if (officialWatcher.isActive()) {
-      await performCheck({ isManual: true });
-      return;
-    }
-    if (!latestEvaluation || latestEvaluation.status !== 'update-available') {
-      await performCheck({ isManual: true });
-      return;
-    }
+  function applyUpdate(options) {
+    return runOperation(() => performApply(options), { isManual: true });
+  }
 
+  async function performApply(options) {
+    if (readyBuild || officialWatcher.isActive() || latestEvaluation?.status !== 'update-available') {
+      return performCheck({ isManual: true });
+    }
+    return applyEvaluation(options);
+  }
+
+  async function applyEvaluation({ forceEnglish = false, skipConfirm = false } = {}) {
     if (!forceEnglish && !skipConfirm && latestEvaluation.officialUpdateAvailable) {
-      const prefs = readUpdaterPrefs(getUserData());
-      const freshSource = await sourceFinder({ savedSourcePath: prefs.sourcePath, platform });
-      if (freshSource && freshSource.version !== latestEvaluation.localSource?.version) {
+      const sourcePath = latestEvaluation.localSource.path;
+      const freshSource = await sourceInspector(sourcePath, platform);
+      if (freshSource?.path === sourcePath && freshSource.version !== latestEvaluation.localSource.version) {
         latestEvaluation = evaluateWithSource(latestEvaluation.release, freshSource);
         if (latestEvaluation.status !== 'update-available') {
           await reportUnavailableEvaluation(latestEvaluation);
           return;
         }
-        emitState({
-          type: UpdateState.Downloaded,
-          update: { version: displayTargetVersion(latestEvaluation, { includeOfficialUpgrade: true }) },
-        });
+        emitAvailable(latestEvaluation);
       }
     }
 
     const evaluation = latestEvaluation;
-    const { buildInfo, localSource, release } = evaluation;
+    const { buildInfo, release } = evaluation;
     const target = await resolveValidTarget(release);
     if (!target) return;
 
     let confirmed = Boolean(forceEnglish || skipConfirm);
     if (!forceEnglish && evaluation.officialUpdateAvailable) {
       if (!skipConfirm || !evaluation.canUpdateLabOnly) {
-        const choice = await dialogs.promptOfficialUpgrade(evaluation);
+        const choice = await dialogs.promptOfficialUpgrade(evaluation, { canLaunchOfficial });
         if (choice === 'launch-official') {
           await startOfficialUpgradeFlow(evaluation);
           return;
@@ -381,117 +396,66 @@ function createDesktopUpdater(deps) {
       }
     }
 
-    let result;
-    busyPromise = runDownloadAndBuild({ evaluation, target, localSource, buildInfo, useZh, usePowertools });
-    try {
-      result = await busyPromise;
-    } finally {
-      busyPromise = null;
-    }
-    if (result?.retryEnglish) {
-      await applyUpdate({ forceEnglish: true });
-    }
+    const retryEnglish = await runDownloadAndBuild({ evaluation, target, useZh, usePowertools });
+    if (retryEnglish) await applyEvaluation({ forceEnglish: true });
   }
 
-  async function runDownloadAndBuild({ evaluation, target, localSource, buildInfo, useZh, usePowertools }) {
-    const userData = getUserData();
-    const workBase = path.join(updaterDir(userData), 'work');
-    const cacheDir = cacheDirectory();
-    const logPath = path.join(updaterDir(userData), 'build.log');
-    fs.mkdirSync(workBase, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
-
+  async function runDownloadAndBuild({ evaluation, target, useZh, usePowertools }) {
     const controller = new AbortController();
-    activeController = controller;
-    const workDir = fs.mkdtempSync(path.join(workBase, `v${evaluation.targetLab}-`));
-    const logStream = fs.createWriteStream(logPath, { flags: 'w', mode: 0o600 });
-    const writableTarget = targetWriteCheck(target.path);
-    const stagingParent = writableTarget ? path.dirname(target.path) : path.join(updaterDir(userData), 'manual-staged');
-    fs.mkdirSync(stagingParent, { recursive: true });
-    const stagingRoot = fs.mkdtempSync(path.join(stagingParent, '.agy-lab-staging-'));
-    const stagedPath = path.join(stagingRoot, DISPLAY_NAME + (platform === 'darwin' ? '.app' : ''));
     const versionLabel = displayTargetVersion(evaluation);
-    let retryEnglish = false;
-
+    let logPath, staged;
     try {
+      activeController = controller;
       emitState({ type: UpdateState.Downloading, update: { version: versionLabel } });
-      const zipPath = path.join(workDir, evaluation.asset.name);
-      await downloadVerifiedFile(evaluation.asset.url, zipPath, {
-        expectedSha256: evaluation.asset.sha256,
-        fetchImpl,
-        signal: controller.signal,
-        allowLoopback,
-      });
-
-      emitState({ type: UpdateState.Updating, update: { version: versionLabel } });
-      const pythonCmd = await pythonEnsurer({ cacheDir, platform, fetchImpl, signal: controller.signal, allowLoopback });
-      const extracted = await zipExtractor(pythonCmd, zipPath, path.join(workDir, 'src'));
-      const buildScript = path.join(extracted, 'scripts', 'update_build.py');
-      if (!fs.existsSync(buildScript)) {
-        throw new Error('下载的更新包缺少 scripts/update_build.py，请从 GitHub Release 手动更新。');
+      try {
+        staged = await prepareBuild({
+          evaluation, target, useZh, usePowertools, controller,
+          userData: getUserData(), cacheDir: cacheDirectory(),
+          onLogOpened: file => { logPath = file; },
+          onBuilding: () => emitState({ type: UpdateState.Updating, update: { version: versionLabel } }),
+        });
+      } finally {
+        activeController = null;
       }
-
-      const proxyEnv = await resolveProxyEnv(resolveProxy, ['https://github.com', 'https://registry.npmjs.org', 'https://nodejs.org']);
-      const oauthTempFile = buildInfo.googleImport ? wrapGoogleOAuthForBuild(labDir, workDir) : null;
-      const buildEnv = {
-        ...process.env,
-        PYTHONUTF8: '1',
-        PYTHONIOENCODING: 'utf-8',
-        ...proxyEnv,
-        ...(oauthTempFile ? { AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE: oauthTempFile } : {}),
-      };
-      const buildArgs = [
-        '--source', localSource.path,
-        '--cache-dir', cacheDir,
-        '--output-staged', stagedPath,
-        useZh ? '--zh' : '--no-zh',
-        usePowertools ? '--powertools' : '--no-powertools',
-        buildInfo.ssh ? '--ssh' : '--no-ssh',
-        '--json-progress',
-      ];
-      await buildRunner(pythonCmd, buildScript, buildArgs, buildEnv, logStream, { signal: controller.signal });
-
-      if (!writableTarget) {
+      if (!staged.writableTarget) {
         emitState({ type: UpdateState.Idle });
-        await dialogs.showManualStaged(versionLabel, target.path, stagedPath);
-        return;
+        await dialogs.showManualStaged(versionLabel, target.path, staged.stagedPath);
+        return false;
       }
 
       readyBuild = {
+        ...staged,
         targetPath: target.path,
         relaunchPath: target.relaunch,
-        stagedPath,
-        stagingRoot,
-        pythonCmd,
         fromVersion: evaluation.currentLab,
         toVersion: evaluation.targetLab,
         displayVersion: versionLabel,
       };
       emitState({ type: UpdateState.Ready, update: { version: versionLabel } });
+      return false;
     } catch (error) {
-      removeIfExists(stagingRoot);
-      emitState({
-        type: UpdateState.Downloaded,
-        update: { version: displayTargetVersion(evaluation, { includeOfficialUpgrade: true }) },
-      });
-      if (controller.signal.aborted) return;
-      if (useZh && /not compatible with the Chinese UI/i.test(error.message)) {
-        retryEnglish = await dialogs.promptZhIncompatible(evaluation);
-      } else if (usePowertools && /not compatible with Agy Powertools/i.test(error.message)) {
-        retryEnglish = await dialogs.promptPowertoolsIncompatible(evaluation);
-      } else {
-        console.error('[agy-lab:updater] 更新失败:', error.message);
-        if (!headlessMode) await dialogs.showBuildError(error.message, logPath);
-      }
-    } finally {
       activeController = null;
-      logStream.end();
-      removeIfExists(workDir);
+      readyBuild = null;
+      if (staged) removeIfExists(staged.stagingRoot);
+      emitAvailable(evaluation);
+      if (controller.signal.reason?.name === 'AbortError') return false;
+      if (useZh && /not compatible with the Chinese UI/i.test(error.message)) {
+        return dialogs.promptZhIncompatible(evaluation);
+      }
+      if (usePowertools && /not compatible with Agy Powertools/i.test(error.message)) {
+        return dialogs.promptPowertoolsIncompatible(evaluation);
+      }
+      console.error('[agy-lab:updater] 更新失败:', error.message);
+      await dialogs.showBuildError(error.message, logPath);
+      return false;
     }
-    return { retryEnglish };
   }
 
-  async function quitAndInstall() {
+  function quitAndInstall() {
+    return runOperation(installReadyBuild);
+  }
+
+  async function installReadyBuild() {
     if (headlessMode || !readyBuild || installingUpdate) return;
     installingUpdate = true;
     const planInput = readyBuild;
@@ -526,8 +490,8 @@ function createDesktopUpdater(deps) {
 
   function startPeriodicChecks() {
     if (periodicTimer) return;
-    void performCheck({ isManual: false });
-    periodicTimer = setInterval(() => void performCheck({ isManual: false }), checkIntervalMs);
+    void checkForUpdates();
+    periodicTimer = setInterval(() => void checkForUpdates(), checkIntervalMs);
     periodicTimer.unref?.();
   }
 
@@ -539,12 +503,14 @@ function createDesktopUpdater(deps) {
 
   function stopOfficialWatch() {
     officialWatcher.stop();
+    pendingOfficialUpgrade = null;
     syncMenuState();
   }
 
   function dispose() {
     stopPeriodicChecks();
     officialWatcher.stop();
+    pendingOfficialUpgrade = null;
   }
 
   function reportPreviousSwapResult() {
@@ -585,20 +551,12 @@ function createDesktopUpdater(deps) {
   }
 
   function checkForUpdates(isManual = false) {
-    if (headlessMode) return;
-    return performCheck({ isManual: Boolean(isManual) });
+    if (!isManual && (readyBuild || officialWatcher.isActive())) return Promise.resolve(latestEvaluation);
+    return runOperation(() => performCheck({ isManual }), { isManual, isBackgroundCheck: !isManual });
   }
 
   function handleMenuClick() {
-    if (readyBuild) return void quitAndInstall();
-    if (busyPromise) {
-      return void dialogs.promptCancelInProgress(hostGetLastState()).then(cancel => {
-        if (cancel) activeController?.abort();
-      });
-    }
-    if (officialWatcher.isActive()) return void performCheck({ isManual: true });
-    if (latestEvaluation?.status === 'update-available') return void applyUpdate();
-    return void performCheck({ isManual: true });
+    void runOperation(() => (readyBuild ? installReadyBuild() : performApply()), { isManual: true });
   }
 
   function getHostUpdateStatus() {
@@ -619,7 +577,7 @@ function createDesktopUpdater(deps) {
 
   function applyHostUpdate() {
     if (officialWatcher.isActive()) {
-      void performCheck({ isManual: true });
+      void checkForUpdates(true);
       return true;
     }
     const state = hostGetLastState();
@@ -627,12 +585,11 @@ function createDesktopUpdater(deps) {
       void quitAndInstall();
       return true;
     }
-    if (state?.type === UpdateState.Downloaded) {
+    if (state?.type === UpdateState.Downloaded || state?.type === UpdateState.CheckingForUpdates) {
       void applyUpdate();
       return true;
     }
-    if (state?.type === UpdateState.Downloading || state?.type === UpdateState.Updating
-        || state?.type === UpdateState.CheckingForUpdates) {
+    if (state?.type === UpdateState.Downloading || state?.type === UpdateState.Updating) {
       return true;
     }
     checkForUpdates(false);

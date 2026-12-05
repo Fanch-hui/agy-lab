@@ -5,12 +5,17 @@ let rawFs = fs;
 try { rawFs = require('original-fs'); } catch { /* plain Node runtime */ }
 const os = require('node:os');
 const path = require('node:path');
-const { execFile, spawn } = require('node:child_process');
+const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { downloadVerifiedFile, extractZipSafely } = require('./update-core.cjs');
 
 const execFileAsync = promisify(execFile);
 const DISPLAY_NAME = 'Antigravity Lab';
+// Keep this in sync with the macOS input signature requirement in scripts/bundle_base.py.
+const OFFICIAL_MAC_REQUIREMENT = '=identifier "com.google.antigravity" and anchor apple generic '
+  + 'and certificate 1[field.1.2.840.113635.100.6.2.6] '
+  + 'and certificate leaf[field.1.2.840.113635.100.6.1.13] '
+  + 'and certificate leaf[subject.OU] = EQHXZ8M8AV';
 const WIN_PYTHON_VERSION = '3.13.17';
 const WIN_PYTHON_URL = `https://www.python.org/ftp/python/${WIN_PYTHON_VERSION}/python-${WIN_PYTHON_VERSION}-embeddable-amd64.zip`;
 const WIN_PYTHON_SHA256 = '0ba1ee4bfcbdc3a559d27e2e9ce76d04a7839947a23f46375872c755c0d463b8';
@@ -84,7 +89,7 @@ function detectTargetPath({ platform = process.platform, appPath, execPath = pro
   return { path: dir, translocated: false, relaunch: binary };
 }
 
-function readAsarPackageVersion(asarFile) {
+function readAsarJson(asarFile, segments) {
   let fd;
   try {
     fd = rawFs.openSync(asarFile, 'r');
@@ -96,14 +101,13 @@ function readAsarPackageVersion(asarFile) {
     const headerBuf = Buffer.alloc(headerLength);
     if (rawFs.readSync(fd, headerBuf, 0, headerLength, 16) !== headerLength) return null;
     const header = JSON.parse(headerBuf.toString('utf8'));
-    const entry = header?.files?.['package.json'];
-    if (!entry || !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > 1024 * 1024) return null;
+    const entry = segments.reduce((parent, name) => parent?.files?.[name], header);
+    if (!entry || entry.unpacked || !Number.isSafeInteger(entry.size) || entry.size <= 0 || entry.size > 1024 * 1024) return null;
     const offset = Number(entry.offset);
     if (!Number.isSafeInteger(offset) || offset < 0) return null;
     const pkgBuf = Buffer.alloc(entry.size);
     if (rawFs.readSync(fd, pkgBuf, 0, entry.size, dataOffset + offset) !== entry.size) return null;
-    const version = JSON.parse(pkgBuf.toString('utf8'))?.version;
-    return typeof version === 'string' && version.trim() ? version.trim() : null;
+    return JSON.parse(pkgBuf.toString('utf8'));
   } catch {
     return null;
   } finally {
@@ -111,6 +115,17 @@ function readAsarPackageVersion(asarFile) {
       try { rawFs.closeSync(fd); } catch { /* ignore */ }
     }
   }
+}
+
+function readAsarPackageVersion(asarFile) {
+  const version = readAsarJson(asarFile, ['package.json'])?.version;
+  return typeof version === 'string' && version.trim() ? version.trim() : null;
+}
+
+function readStagedBuildInfo(stagedPath, platform) {
+  const resources = platform === 'darwin' ? ['Contents', 'Resources'] : ['resources'];
+  const asar = path.join(stagedPath, ...resources, 'app.asar');
+  return readAsarJson(asar, ['dist', 'lab', 'build-info.json']);
 }
 
 function parseXmlPlistValue(xml, key) {
@@ -230,46 +245,18 @@ function fingerprintOfficialSource(sourcePath, platform = process.platform, expe
   return `${asarVersion}|${exeTok}|${asarTok}|${serverTok}|${statToken(unpacked, true)}`;
 }
 
-const LINUX_LOADER_ENV_KEYS = new Set([
-  'APPIMAGE', 'APPDIR', 'OWD', 'ARGV0', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS',
-]);
-
-function cleanOfficialEnv(env = process.env, platform = process.platform) {
-  const next = {};
-  for (const [key, value] of Object.entries(env)) {
-    const upper = platform === 'win32' ? key.toUpperCase() : key;
-    if (upper === 'ELECTRON_RUN_AS_NODE' || upper === 'CLOUD_CODE_URL' || upper.startsWith('AGY_LAB_')) continue;
-    if (platform === 'linux' && LINUX_LOADER_ENV_KEYS.has(key)) continue;
-    next[key] = value;
+async function launchOfficialSource(sourcePath, platform = process.platform, { run = execFileAsync } = {}) {
+  // The installed Windows and Linux programs are not consistently publisher-signed.
+  if (platform !== 'darwin') throw new Error('请手动打开原版 Antigravity 完成更新。');
+  const resolved = fs.realpathSync(sourcePath);
+  const inspected = await inspectOfficialSource(resolved, platform);
+  if (!inspected) throw new Error('无法定位有效的原版 Antigravity 应用。');
+  try {
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', '-R', OFFICIAL_MAC_REQUIREMENT, inspected.path], { timeout: 60000 });
+  } catch (error) {
+    throw new Error('无法验证该应用的 Google 发行者签名。', { cause: error });
   }
-  return next;
-}
-
-async function launchOfficialSource(sourcePath, platform = process.platform) {
-  const inspected = await inspectOfficialSource(sourcePath, platform);
-  if (!inspected) {
-    throw new Error('无法定位有效的原版 Antigravity 应用。');
-  }
-  if (platform === 'darwin') {
-    await execFileAsync('open', [inspected.path], { timeout: 15000 });
-    return inspected;
-  }
-  const exe = path.join(inspected.path, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
-  await new Promise((resolve, reject) => {
-    const child = spawn(exe, [], {
-      // Avoid holding an open handle on Windows' official install dir while NSIS upgrades it.
-      cwd: platform === 'win32' ? os.tmpdir() : inspected.path,
-      env: cleanOfficialEnv(process.env, platform),
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.once('error', reject);
-    child.once('spawn', () => {
-      child.unref();
-      resolve();
-    });
-  });
-  return inspected;
+  await run('/usr/bin/open', [inspected.path], { timeout: 15000 });
 }
 
 function findCachedLinuxServer(cacheDir, agVersion) {
@@ -402,7 +389,6 @@ function writeUpdaterPrefs(userData, patch) {
 module.exports = {
   DISPLAY_NAME,
   canWriteTarget,
-  cleanOfficialEnv,
   detectTargetPath,
   ensurePython,
   extractZipSafely,
@@ -414,6 +400,7 @@ module.exports = {
   launchOfficialSource,
   readAsarPackageVersion,
   readBuildInfo,
+  readStagedBuildInfo,
   readUpdaterPrefs,
   sourceCandidates,
   writeUpdaterPrefs,

@@ -151,6 +151,8 @@ python3 scripts/package_installer.py --no-ssh --output dist/installers/Antigravi
 python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-Lab-CLI-Installer.zip
 ```
 
+Release packages accept only Powertools sources with a registered digest. Desktop packages in the same release must all include or all omit Powertools. Local builds can still use a checkout of your choice with `--powertools <directory>`.
+
 ## Local Build
 
 Requires Python 3.9+, Node.js 22.12+, and `@electron/asar`. Building on macOS also requires Xcode Command Line Tools.
@@ -292,7 +294,7 @@ git clone https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertoo
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-At build time, AGY Lab adapts Powertools to run over an in-process Electron IPC bridge without opening any CDP debugging port, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside AGY Lab's own profile directory so original `~/.gemini/antigravity`, `~/.codex`, and keychains are never touched. To avoid server-side detection risk and feature overlap, build-time bundling disables and strips outgoing protocol overrides (stage-update / efficient-IO prompt injection, `checkpointConfig` context-limit overrides, and side-question fork workarounds), background cloud quota polling and forced refreshes, multi-account keychain switching, no-TUN proxy relaunch, direct launchers, standalone self-updater, auto-allow DOM clicking, plaintext custom AI providers, multi-device usage sync, and external subagent MCP—retaining pure local UI and telemetry enhancements. The built-in updater preserves the Powertools variant across upgrades.
+At build time, AGY Lab adapts Powertools to run over an in-process Electron IPC bridge without opening any CDP debugging port, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside AGY Lab's own profile directory so original `~/.gemini/antigravity`, `~/.codex`, and keychains are never touched. To avoid server-side detection risk and feature overlap, build-time bundling disables and strips outgoing protocol overrides (stage-update / efficient-IO prompt injection, `checkpointConfig` context-limit overrides, and side-question fork workarounds), background cloud quota polling and forced refreshes, multi-account keychain switching, no-TUN proxy relaunch, direct launchers, standalone self-updater, auto-allow DOM clicking, plaintext custom AI providers, multi-device usage sync, and external subagent MCP, keeping UI and telemetry enhancements local. Online translation of reasoning, steps, and command summaries is disabled; local UI localization is unchanged. The built-in updater preserves the Powertools variant across upgrades.
 
 ### Optional: Context & Usage Panel
 

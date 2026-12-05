@@ -178,7 +178,7 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       if (response === 1) openRelease(evaluation.release.releaseUrl);
       return response === 0;
     },
-    async promptOfficialUpgrade(evaluation) {
+    async promptOfficialUpgrade(evaluation, { canLaunchOfficial = true } = {}) {
       const latestAg = evaluation.latestSupportedAg;
       const localAg = evaluation.localAntigravityVersion || evaluation.currentAg || '未知';
       const isLabNewer = Boolean(evaluation.targetLab && compareVersions(evaluation.targetLab, evaluation.currentLab) > 0);
@@ -188,66 +188,58 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       const summary = isLabNewer ? formatReleaseSummary(evaluation.release?.notes) : '';
       let guidance;
       if (evaluation.canUpdateLabOnly) {
-        guidance = `目标版本：AGY Lab v${evaluation.targetLab}（当前 v${evaluation.currentLab}）\n点击「打开原版 Antigravity 更新」后，在原版中完成更新，Lab 会在后台自动检测版本变化并接力构建新版本。`;
+        guidance = `目标版本：AGY Lab v${evaluation.targetLab}（当前 v${evaluation.currentLab}）`;
       } else if (evaluation.sourceSupported === false) {
-        guidance = `新版 AGY Lab v${evaluation.targetLab} 已不再支持原版 ${localAg}，需先升级原版至 ${latestAg}。\n点击「打开原版 Antigravity 更新」后，Lab 会在后台自动检测原版完成更新并接力构建。`;
+        guidance = `新版 AGY Lab v${evaluation.targetLab} 已不再支持原版 ${localAg}，需先升级原版至 ${latestAg}。`;
       } else if (evaluation.sshServerMismatch) {
         const sshVer = evaluation.release?.sshServerVersion || latestAg;
-        guidance = `当前版本启用了 SSH/WSL，发布包内置语言服务为 ${sshVer}，需先升级原版至 ${latestAg}。\n点击「打开原版 Antigravity 更新」后，Lab 会在后台自动检测原版完成更新并接力构建。`;
-      } else {
-        guidance = '点击「打开原版 Antigravity 更新」后，在原版中完成更新，Lab 会在后台自动检测版本变化并接力重建。';
+        guidance = `当前版本启用了 SSH/WSL，发布包内置语言服务为 ${sshVer}，需先升级原版至 ${latestAg}。`;
       }
+      const action = canLaunchOfficial ? '打开原版 Antigravity 更新' : '我将手动更新原版';
+      const instructions = canLaunchOfficial
+        ? '请在原版中完成更新，Lab 检测到更新后会自动构建新版本。'
+        : `请自行打开你信任的原版 Antigravity 并完成更新。Lab 只监控以下安装：\n${evaluation.localSource?.path || ''}`;
       const uiCompatWarning = evaluation.latestAgZhIncompatible
         ? `注意：新版中文补丁暂未适配 Antigravity ${latestAg}，升级原版后将只能以英文界面构建。`
         : (evaluation.latestAgPowertoolsIncompatible
           ? `注意：新版 Agy Powertools 暂未适配 Antigravity ${latestAg}，升级原版后将只能以英文界面构建。`
           : '');
-      const detail = [guidance, uiCompatWarning, summary ? `\n${summary}` : ''].filter(Boolean).join('\n');
-      if (evaluation.canUpdateLabOnly) {
-        const { response } = await show({
-          type: 'info',
-          title: '更新 Antigravity Lab',
-          message,
-          detail,
-          buttons: ['打开原版 Antigravity 更新', '暂不升级原版，仅更新 Lab', '稍后'],
-          defaultId: 0,
-          cancelId: 2,
-        });
-        if (response === 0) return 'launch-official';
-        if (response === 1) return 'lab-only';
-        return 'cancel';
-      }
+      const detail = [guidance, instructions, uiCompatWarning, summary ? `\n${summary}` : ''].filter(Boolean).join('\n');
+      const buttons = evaluation.canUpdateLabOnly ? [action, '暂不升级原版，仅更新 Lab', '稍后'] : [action, '稍后'];
       const { response } = await show({
         type: 'info',
         title: '更新 Antigravity Lab',
         message,
         detail,
-        buttons: ['打开原版 Antigravity 更新', '稍后'],
+        buttons,
         defaultId: 0,
-        cancelId: 1,
+        cancelId: buttons.length - 1,
       });
-      return response === 0 ? 'launch-official' : 'cancel';
+      if (response === 0) return 'launch-official';
+      if (response === 1 && evaluation.canUpdateLabOnly) return 'lab-only';
+      return 'cancel';
     },
-    async promptWaitingOfficialUpdate(watchState) {
+    async promptWaitingOfficialUpdate(watchState, { canLaunchOfficial = true } = {}) {
       const current = watchState.observedVersion || watchState.initialVersion || '未知';
       const settling = Boolean(
-        watchState.observedVersion && watchState.initialVersion &&
-        compareVersions(watchState.observedVersion, watchState.initialVersion) > 0,
+        watchState.observedVersion && watchState.targetAg &&
+        compareVersions(watchState.observedVersion, watchState.targetAg) >= 0,
       );
       const detail = settling
         ? `已检测到本机原版更新至 ${current}，正在确认文件写入稳定，稍后会自动接力构建新版本。`
-        : `当前检测到本机原版为 ${current}。请在原版应用中完成更新，Lab 检测到版本变化后会自动接力构建新版本。`;
+        : `当前检测到本机原版为 ${current}。请在原版应用中完成更新，Lab 检测到目标版本后会自动构建新版本。\n${watchState.sourcePath || ''}`;
+      const buttons = canLaunchOfficial ? ['继续等待', '再次打开原版', '停止等待'] : ['继续等待', '停止等待'];
       const { response } = await show({
         type: 'info',
         title: '正在等待原版更新',
         message: `正在等待本机原版 Antigravity 更新至 ${watchState.targetAg}`,
         detail,
-        buttons: ['继续等待', '再次打开原版', '停止等待'],
+        buttons,
         defaultId: 0,
         cancelId: 0,
       });
-      if (response === 1) return 'relaunch';
-      if (response === 2) return 'stop';
+      if (canLaunchOfficial && response === 1) return 'relaunch';
+      if (response === buttons.length - 1) return 'stop';
       return 'continue';
     },
     async promptZhIncompatible(evaluation) {
@@ -294,9 +286,9 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
         title: '更新未完成',
         message: '下载或构建新版本时出错，当前应用未受影响',
         detail: message,
-        buttons: ['查看日志', '关闭'],
-        defaultId: 1,
-        cancelId: 1,
+        buttons: logPath ? ['查看日志', '关闭'] : ['关闭'],
+        defaultId: logPath ? 1 : 0,
+        cancelId: logPath ? 1 : 0,
       });
       if (response === 0 && logPath) shell.showItemInFolder(logPath);
     },

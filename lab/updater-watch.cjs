@@ -2,7 +2,6 @@
 
 const { compareVersions } = require('./update-core.cjs');
 const {
-  findLocalSource,
   fingerprintOfficialSource,
   inspectOfficialSource,
 } = require('./updater-source.cjs');
@@ -14,9 +13,7 @@ const OFFICIAL_WATCH_SETTLE_CHECKS = 2;
 function createOfficialSourceWatcher({
   platform = process.platform,
   sourceInspector = inspectOfficialSource,
-  sourceFinder = findLocalSource,
   sourceFingerprint = fingerprintOfficialSource,
-  getSavedSourcePath = () => null,
   intervalMs = OFFICIAL_WATCH_INTERVAL_MS,
   timeoutMs = OFFICIAL_WATCH_TIMEOUT_MS,
   settleChecks = OFFICIAL_WATCH_SETTLE_CHECKS,
@@ -57,8 +54,8 @@ function createOfficialSourceWatcher({
   }
 
   function scheduleNext(token) {
-    clearTimer();
     if (token !== watchToken || !active) return;
+    clearTimer();
     timer = setTimeout(() => {
       timer = null;
       void pollOnce(token);
@@ -75,34 +72,23 @@ function createOfficialSourceWatcher({
       return { detected: false, timedOut: true };
     }
 
-    let inspected = null;
+    const sourcePath = active.sourcePath;
+    let inspected;
     try {
-      inspected = await sourceInspector(active.sourcePath, platform);
-      if (!inspected) {
-        inspected = await sourceFinder({ savedSourcePath: getSavedSourcePath(), platform });
-      }
-    } catch {
-      inspected = null;
+      inspected = await sourceInspector(sourcePath, platform);
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('[agy-lab:updater] 检查原版安装失败:', error.message);
     }
     if (token !== watchToken || !active) return { detected: false, timedOut: false };
 
-    if (!inspected || !inspected.version) {
-      active.lastFingerprint = null;
-      active.stableCount = 0;
-      scheduleNext(token);
-      return { detected: false, timedOut: false };
+    let fp = null;
+    if (inspected?.path === sourcePath && inspected.version) {
+      active.observedVersion = inspected.version;
+      const reachedTarget = !active.targetAg || compareVersions(inspected.version, active.targetAg) >= 0;
+      if (reachedTarget && compareVersions(inspected.version, active.initialVersion) > 0) {
+        fp = sourceFingerprint(sourcePath, platform, inspected.version);
+      }
     }
-
-    active.sourcePath = inspected.path;
-    active.observedVersion = inspected.version;
-    if (compareVersions(inspected.version, active.initialVersion) <= 0) {
-      active.lastFingerprint = null;
-      active.stableCount = 0;
-      scheduleNext(token);
-      return { detected: false, timedOut: false };
-    }
-
-    const fp = sourceFingerprint(inspected.path, platform, inspected.version);
     if (!fp) {
       active.lastFingerprint = null;
       active.stableCount = 0;
@@ -133,13 +119,16 @@ function createOfficialSourceWatcher({
   }
 
   function pollOnce(token = watchToken) {
-    if (inFlight) return inFlight;
-    const run = runPoll(token);
-    inFlight = run;
-    run.finally(() => {
-      if (inFlight === run) inFlight = null;
+    if (inFlight?.token === token) return inFlight.promise;
+    const promise = runPoll(token).catch(error => {
+      console.error('[agy-lab:updater] 监控原版升级失败:', error.message);
+      scheduleNext(token);
+      return { detected: false, timedOut: false };
+    }).finally(() => {
+      if (inFlight?.token === token) inFlight = null;
     });
-    return run;
+    inFlight = { token, promise };
+    return promise;
   }
 
   function start({ sourcePath, initialVersion, targetAg, evaluation, onDetected, onTimeout }) {

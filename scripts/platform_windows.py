@@ -176,7 +176,10 @@ def read_app_version(app_root):
     return package.get("version")
 
 
-def build(source, archive, checksums, output, installer=None, zh_project=None, linux_server=None, ssh=True, powertools_project=None):
+def build(
+    source, archive, checksums, output, installer=None, zh_project=None, linux_server=None, ssh=True,
+    powertools_project=None, *, wsl_helpers=True,
+):
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     source = source.resolve(strict=True)
     archive = archive.resolve(strict=True)
@@ -238,7 +241,8 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, l
         (resources / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
 
-        install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh, wsl_nat=linux_server is not None)
+        wsl_nat = wsl_helpers and linux_server is not None
+        install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh, wsl_nat=wsl_nat)
         if linux_server is not None:
             bundle_linux_server(linux_server, version, resources, app_root)
         package_file = app_root / "package.json"
@@ -265,7 +269,7 @@ def build(source, archive, checksums, output, installer=None, zh_project=None, l
             zh=zh_project is not None,
             powertools=powertools_project is not None,
             ssh=ssh,
-            wsl=linux_server is not None and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES),
+            wsl=wsl_nat and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES),
             google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
         )
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
@@ -291,6 +295,8 @@ def main():
         help="official Linux x64 language server of the same version; enables WSL workspaces and SSH hosts",
     )
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
+    parser.add_argument("--no-wsl-helpers", dest="wsl_helpers", action="store_false",
+                        help="do not include WSL integration helpers when bundling a server for SSH")
     arguments = parser.parse_args()
     build(
         arguments.source,
@@ -302,6 +308,7 @@ def main():
         arguments.linux_server,
         arguments.ssh,
         arguments.powertools,
+        wsl_helpers=arguments.wsl_helpers,
     )
 
 

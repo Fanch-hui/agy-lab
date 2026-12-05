@@ -1,28 +1,14 @@
 // Bundle and adapt WhiteBr1ck/agy-powertools (MIT) into an isolated, zero-protocol-tampering
 // AGY Lab build. Usage: node powertools_bundle.mjs <powertools-project> <renderer-main.js> <output-dir>
 import { createHash } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REMOVED_LIB_FILES, STUBBED_LIB_MODULES } from './powertools_stubs.mjs';
 import { adaptExternalModelBackend, adaptExternalModelFrontend } from './powertools_models.mjs';
 
-const REQUIRED_SOURCE_FILES = [
-  'package.json',
-  'LICENSE',
-  'lib/native-host.mjs',
-  'lib/native-cache.mjs',
-  'lib/native-bindings.js',
-  'lib/native-client.js',
-  'lib/native-i18n.js',
-  'lib/native-panels.js',
-  'lib/native-ui.js',
-  'lib/paths.mjs',
-  'lib/proxy.mjs',
-  'lib/session-parser.mjs',
-  'lib/settings.mjs',
-];
+const REQUIRED_SOURCE_FILES = JSON.parse(readFileSync(new URL('./powertools-required.json', import.meta.url), 'utf8'));
 
 // Core structural signatures checked by lib/native-bindings.js at runtime.
 // Failing at build time catches Antigravity renderer breaks early, matching zh_bundle.mjs.
@@ -70,6 +56,8 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   syncSshHosts: '',
   syncPrivacyMode: false,
   syncSharedQuotaPool: false,
+  betaThinkingTranslate: false,
+  betaActivityTranslate: false,
   betaSidebarTitleTranslate: false,
   betaComposerPredict: false,
   betaThinkingEngine: 'free',
@@ -240,6 +228,9 @@ async function adaptBackendModules(libDir) {
         else if (labMode && request.method === 'codexQuota.read') {
           reply = { codexQuota: null, labManaged: true };
         }
+        else if (labMode && ['beta.ensureLoaded', 'beta.translateThinking', 'beta.translateBatch', 'beta.abortTranslate', 'beta.clearTranslateCache'].includes(request.method)) {
+          reply = { ok: false, code: 'disabled', labManaged: true, error: 'AGY Lab 不向外部服务发送会话内容用于翻译' };
+        }
         else if (labMode && ['beta.providersList', 'beta.providerSave', 'beta.providerDelete', 'beta.aiListModels', 'beta.aiTest', 'beta.predictIntent', 'beta.abortPredict'].includes(request.method)) {
           reply = request.method === 'beta.providersList'
             ? { ok: true, providers: [], labManaged: true }
@@ -319,7 +310,7 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       "    const SETTINGS_CATS=['general','beams','features','accounts','system','beta'];",
-      "    const SETTINGS_CATS=globalThis.__agyLabManaged?['general','beams','features','system','beta']:['general','beams','features','accounts','system','beta'];",
+      "    const SETTINGS_CATS=globalThis.__agyLabManaged?['general','beams','features','system']:['general','beams','features','accounts','system','beta'];",
       'native-panels.js SETTINGS_CATS',
     );
     src = replaceOnce(
@@ -330,20 +321,20 @@ async function adaptFrontendModules(libDir) {
     );
     src = replaceOnce(
       src,
+      "        ['beta',text('高级功能','Advanced')]",
+      "        ...(globalThis.__agyLabManaged?[]:[['beta',text('高级功能','Advanced')]])",
+      'native-panels.js settingsCategories advanced tab',
+    );
+    src = replaceOnce(
+      src,
       "                options.overviewQuota&&h('div',{key:'overviewCodexQuota',className:'pt-bubble-panel'},subToggle('overviewCodexQuota',codexQuotaLabel,codexQuotaDescription))",
       "                !globalThis.__agyLabManaged&&options.overviewQuota&&h('div',{key:'overviewCodexQuota',className:'pt-bubble-panel'},subToggle('overviewCodexQuota',codexQuotaLabel,codexQuotaDescription))",
       'native-panels.js hide overviewCodexQuota',
     );
     src = replaceOnce(
       src,
-      "                  options.betaThinkingTranslate&&h('div',{key:'betaThinkingOptions',className:'pt-bubble-panel','data-testid':'agy-setting-row-betaThinkingOptions'},\n                    h('div',{className:'pt-bubble-head pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('翻译引擎','Translation engine'))),",
-      "                  options.betaThinkingTranslate&&h('div',{key:'betaThinkingOptions',className:'pt-bubble-panel','data-testid':'agy-setting-row-betaThinkingOptions'},\n                    !globalThis.__agyLabManaged&&h('div',{className:'pt-bubble-head pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('翻译引擎','Translation engine'))),",
-      'native-panels.js hide betaThinkingEngine selector',
-    );
-    src = replaceOnce(
-      src,
       '      for(const sec of sections){\n        if(!trimmedQuery&&sec.category!==activeCat)continue;',
-      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync','beta-assist','beta-ai-model']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota','betaSidebarTitleTranslate']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&labHiddenSections.has(sec.id))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
+      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&(sec.category==='beta'||labHiddenSections.has(sec.id)))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
       'native-panels.js hide conflicting sections',
     );
     src = replaceOnce(
@@ -372,17 +363,11 @@ async function adaptFrontendModules(libDir) {
     );
     src = replaceOnce(
       src,
-      "                    h('div',{className:'pt-bubble-head pt-beam-subrow pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('显示方式','Display mode'))),",
-      "                    h('div',{className:globalThis.__agyLabManaged?'pt-bubble-head pt-sub-toggle-row':'pt-bubble-head pt-beam-subrow pt-sub-toggle-row'},\n                      h('div',{className:'pt-bubble-meta'},h('div',{className:'pt-bubble-title'},text('显示方式','Display mode'))),",
-      'native-panels.js betaThinkingDisplay top row styling',
-    );
-    src = replaceOnce(
-      src,
       '      const aboutSearchTerms=[',
       "      const aboutSearchTerms=globalThis.__agyLabManaged?[text('关于','About'),'About','Agy Powertools','MIT']:[",
       'native-panels.js aboutSearchTerms',
     );
-    return replaceOnce(
+    src = replaceOnce(
       src,
       '    function About(){\n      useData();',
       `    function About(){
@@ -400,31 +385,37 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       "        const targetPath=cssPath||'~/.gemini/antigravity/plugin_data/agy-powertools/custom.css';",
-      "        const targetPath=cssPath||(globalThis.__agyLabManaged?'custom.css (AGY Lab powertools data folder)':'~/.gemini/antigravity/plugin_data/agy-powertools/custom.css');",
+      "        const targetPath=cssPath||text('AGY Lab 数据目录中的 powertools/custom.css','powertools/custom.css in the AGY Lab data folder');",
       'native-panels.js customCss targetPath fallback',
     );
     src = replaceOnce(
       src,
-      "            'Reference guide (stable DOM selectors & recipes): ~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',",
-      "            ...(globalThis.__agyLabManaged?[]:['Reference guide (stable DOM selectors & recipes): ~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md']),",
+      "            'Reference guide (stable DOM selectors & recipes): ~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',\n",
+      '',
       'native-panels.js customCss en prompt guide',
     );
     src = replaceOnce(
       src,
-      "          '选择器速查与参考文档：~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',",
-      "          ...(globalThis.__agyLabManaged?[]:['选择器速查与参考文档：~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md']),",
+      "          '选择器速查与参考文档：~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',\n",
+      '',
       'native-panels.js customCss zh prompt guide',
     );
     return replaceOnce(
       src,
       "            text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 Powertools 数据目录中的 custom.css，或通过 Sidecar 关闭恢复。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete custom.css in the Powertools data folder, or disable via Sidecar.')))",
-      "            globalThis.__agyLabManaged?text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 AGY Lab 数据目录 powertools/custom.css 后自动恢复。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete powertools/custom.css in the AGY Lab data folder to recover.'):text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 Powertools 数据目录中的 custom.css，或通过 Sidecar 关闭恢复。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete custom.css in the Powertools data folder, or disable via Sidecar.')))",
+      "            text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 AGY Lab 数据目录中的 powertools/custom.css。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete powertools/custom.css in the AGY Lab data folder.')))",
       'native-panels.js customCss safety hint',
     );
   });
 
   // Zero background Google quota polling, never pass forceRefresh:true, skip conflict startup RPCs.
   await patchFile(path.join(libDir, 'native-ui.js'), src => {
+    src = replaceOnce(
+      src,
+      '    function syncBetaAi() {',
+      '    function syncBetaAi() {\n      if (globalThis.__agyLabManaged) return;',
+      'native-ui.js disable cloud-backed beta features',
+    );
     src = replaceOnce(
       src,
       '    function needsBackgroundQuotaSync() {',

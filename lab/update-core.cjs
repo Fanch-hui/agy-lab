@@ -32,6 +32,7 @@ const CLI_ASSET = 'Antigravity-Lab-CLI-Installer.zip';
 const HEX_SHA256 = /^[0-9a-f]{64}$/;
 const DEFAULT_TIMEOUT_MS = 20000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
 const USER_AGENT = 'agy-lab-updater';
 
 function parseVersion(value) {
@@ -76,6 +77,27 @@ function compareVersions(left, right) {
     if (diff !== 0) return diff > 0 ? 1 : -1;
   }
   return comparePrerelease(a.prerelease, b.prerelease);
+}
+
+function sameLabVersion(left, right) {
+  return Boolean(parseVersion(left) && parseVersion(right) &&
+    left.trim().replace(/^v/i, '') === right.trim().replace(/^v/i, ''));
+}
+
+function verifyExtractedLabVersion(directory, expected) {
+  let actual;
+  try {
+    const file = path.join(directory, 'package.json');
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > MAX_PACKAGE_JSON_BYTES) throw new Error('Invalid package.json');
+    actual = JSON.parse(fs.readFileSync(file, 'utf8'))?.version;
+    if (!parseVersion(actual)) throw new Error('Invalid package.json version');
+  } catch (cause) {
+    throw new Error('更新包缺少有效的版本信息（package.json）。', { cause });
+  }
+  if (!sameLabVersion(actual, expected)) {
+    throw new Error(`更新包的实际 AGY Lab 版本为 ${actual}，与已确认的 ${expected} 不一致。`);
+  }
 }
 
 function normalizeSha256(value) {
@@ -542,7 +564,8 @@ function evaluateDesktopUpdate({
     !release.powertoolsCompatible.includes(sourceVersion),
   );
   const sshServerMismatch = Boolean(
-    sourceSupported && buildInfo.ssh && buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
+    sourceSupported && (buildInfo.ssh || (buildInfo.platform === 'win32' && buildInfo.wsl)) &&
+    buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
     release.sshServerVersion && sourceVersion && release.sshServerVersion !== sourceVersion,
   );
   const canUpdateLabOnly = Boolean(sourceSupported && !sshServerMismatch);
@@ -673,5 +696,7 @@ module.exports = {
   normalizeManifest,
   normalizeSha256,
   parseVersion,
+  sameLabVersion,
   selectDesktopAsset,
+  verifyExtractedLabVersion,
 };

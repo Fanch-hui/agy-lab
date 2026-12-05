@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -26,17 +27,38 @@ def make_powertools_fixture(root: Path, version="2.19.15"):
     (root / "docs").mkdir(parents=True, exist_ok=True)
     (root / "package.json").write_text(json.dumps({"name": "agy-powertools", "version": version}), encoding="utf-8")
     (root / "LICENSE").write_text("MIT License\n", encoding="utf-8")
-    for rel in (
-        "lib/native-host.mjs",
-        "lib/native-ui.js",
-        "lib/native-panels.js",
-        "lib/native-i18n.js",
-        "lib/native-bindings.js",
-        "lib/native-client.js",
-    ):
+    for rel in bundled_resources.POWERTOOLS_REQUIRED - {"package.json", "LICENSE"}:
         (root / rel).write_text(f"// {rel}\n", encoding="utf-8")
     (root / "docs" / "CUSTOM_CSS.md").write_text("# CSS\n", encoding="utf-8")
     return root
+
+
+INSTALLER_PREFIX = "Antigravity-Lab-Installer/"
+
+
+def fixture_powertools_payload(project):
+    return {item.relative_to(project).as_posix(): item.read_bytes()
+            for item in project.rglob("*") if item.is_file()}
+
+
+def fixture_release_pin(project):
+    payload = fixture_powertools_payload(project)
+    names = b"".join(f"{name}\0".encode() for name in sorted(payload))
+    files = b"".join(f"{name}\0".encode() + hashlib.sha256(payload[name]).digest() for name in sorted(payload))
+    return patch.dict(bundled_resources.POWERTOOLS_RELEASE_SHA256, {
+        "2.19.15": (hashlib.sha256(names).hexdigest(), hashlib.sha256(files).hexdigest()),
+    }, clear=True)
+
+
+def write_release_zip(path, version="0.10.0-test.1", *, powertools=None, installed_version="2.19.15"):
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr(INSTALLER_PREFIX + "package.json", json.dumps({"version": version}))
+        manifest = {"ssh_disabled": True}
+        if powertools:
+            manifest["powertools_version"] = installed_version
+            for name, contents in fixture_powertools_payload(powertools).items():
+                archive.writestr(INSTALLER_PREFIX + "bundled/powertools/" + name, contents)
+        archive.writestr(INSTALLER_PREFIX + "bundled/manifest.json", json.dumps(manifest))
 
 
 class PowertoolsIntegrationTest(unittest.TestCase):
@@ -108,18 +130,45 @@ class PowertoolsIntegrationTest(unittest.TestCase):
     def test_bundled_resources_and_package_installer_embed_powertools(self):
         pt = make_powertools_fixture(self.root / "agy-powertools", version="2.19.15")
         self.assertTrue(bundled_resources.has_powertools_files(pt))
-        self.assertEqual(bundled_resources.powertools_version(pt), "2.19.15")
         with patch.dict(os.environ, {bundled_resources.POWERTOOLS_PROJECT_ENV: str(pt)}):
             self.assertEqual(bundled_resources.find_powertools_project(), pt)
 
+        def source_archive(args, **_kwargs):
+            with zipfile.ZipFile(args[args.index("-o") + 1], "w") as archive:
+                archive.writestr(INSTALLER_PREFIX + "package.json", '{"version":"0.10.0"}')
+                requirements = bundled_resources.POWERTOOLS_REQUIREMENTS_PATH
+                archive.write(requirements, INSTALLER_PREFIX + "scripts/" + requirements.name)
+
         output = self.root / "installer.zip"
-        package_installer.package_installer(output, ssh=False, powertools_project=pt)
-        with zipfile.ZipFile(output) as zf:
-            names = set(zf.namelist())
-            self.assertIn("Antigravity-Lab-Installer/bundled/powertools/LICENSE", names)
-            self.assertIn("Antigravity-Lab-Installer/bundled/powertools/lib/native-host.mjs", names)
-            manifest = json.loads(zf.read("Antigravity-Lab-Installer/bundled/manifest.json").decode("utf-8"))
-            self.assertEqual(manifest["powertools_version"], "2.19.15")
+        with fixture_release_pin(pt), patch.object(package_installer.subprocess, "run", side_effect=source_archive):
+            package_installer.package_installer(output, ssh=False, powertools_project=pt)
+            manifest = release_manifest.build_manifest([output], lab_version="0.10.0")
+        self.assertEqual(manifest["powertoolsVersion"], "2.19.15")
+        with zipfile.ZipFile(output) as archive:
+            prefix = INSTALLER_PREFIX + "bundled/powertools/"
+            self.assertEqual({name.removeprefix(prefix): archive.read(name)
+                              for name in archive.namelist() if name.startswith(prefix)},
+                             fixture_powertools_payload(pt))
+
+    def test_packager_rejects_missing_added_or_modified_powertools_files(self):
+        pt = make_powertools_fixture(self.root / "agy-powertools")
+        output = self.root / "installer.zip"
+        required_file = pt / "lib" / "native-cache.mjs"
+        original = required_file.read_bytes()
+        unexpected_file = pt / "lib" / "unknown.mjs"
+        with fixture_release_pin(pt):
+            required_file.unlink()
+            with self.assertRaisesRegex(RuntimeError, "native-cache\\.mjs"):
+                package_installer.package_installer(output, ssh=False, powertools_project=pt)
+            required_file.write_bytes(original)
+            unexpected_file.write_bytes(b"// Unreviewed source")
+            with self.assertRaisesRegex(RuntimeError, "文件清单"):
+                package_installer.package_installer(output, ssh=False, powertools_project=pt)
+            unexpected_file.unlink()
+            required_file.write_bytes(b"// Modified content")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                package_installer.package_installer(output, ssh=False, powertools_project=pt)
+        self.assertFalse(output.exists())
 
     def test_install_interactive_choice_and_cli_resolution(self):
         zh = self.root / bundled_resources.ZH_ROOT
@@ -153,7 +202,7 @@ class PowertoolsIntegrationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "二选一"):
                 install.resolve_ui_selection(args_both)
 
-    def test_update_build_and_release_manifest_preserve_powertools(self):
+    def test_update_build_preserves_powertools(self):
         pt = make_powertools_fixture(self.root / bundled_resources.POWERTOOLS_ROOT)
         source = self.root / "official"
         source.mkdir()
@@ -182,22 +231,67 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         self.assertIn(str(pt), commands[0])
         self.assertNotIn("--zh", commands[0])
 
+    def test_release_requires_same_powertools_availability_across_desktop_variants(self):
+        pt = make_powertools_fixture(self.root / "agy-powertools")
+        full = self.root / "Antigravity-Lab-Installer.zip"
         lite = self.root / "Antigravity-Lab-Installer-Lite.zip"
-        with zipfile.ZipFile(lite, "w") as zf:
-            zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_disabled": True}))
-        manifest = release_manifest.build_manifest(
-            [lite],
-            lab_version="0.10.0",
-            powertools_compatible=["2.38.0"],
-        )
+        google = self.root / "Antigravity-Lab-Installer-Google-Import.zip"
+        cli = self.root / "Antigravity-Lab-CLI-Installer.zip"
+        write_release_zip(full, powertools=pt)
+        write_release_zip(lite, powertools=pt)
+        write_release_zip(google)
+        write_release_zip(cli)
+        with fixture_release_pin(pt):
+            with self.assertRaisesRegex(RuntimeError, "全部关闭 Powertools"):
+                release_manifest.build_manifest([full, lite, google, cli], lab_version="0.10.0-test.1")
+            write_release_zip(google, powertools=pt)
+            manifest = release_manifest.build_manifest(
+                [full, lite, google, cli], lab_version="0.10.0-test.1", powertools_compatible=["2.38.0"],
+            )
         self.assertEqual(manifest["powertoolsCompatible"], ["2.38.0"])
+        self.assertEqual(manifest["powertoolsVersion"], "2.19.15")
+        write_release_zip(lite)
+        manifest = release_manifest.build_manifest([lite], lab_version="0.10.0-test.1")
+        self.assertEqual(manifest["powertoolsCompatible"], [])
+        with self.assertRaisesRegex(RuntimeError, "不能声明兼容版本"):
+            release_manifest.build_manifest([lite], lab_version="0.10.0-test.1", powertools_compatible=["2.38.0"])
 
-        # Release ZIP without bundled/powertools auto-marks powertoolsCompatible: []
-        no_pt_zip = self.root / "no-pt.zip"
-        with zipfile.ZipFile(no_pt_zip, "w") as zf:
-            zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_disabled": True}))
-        no_pt_manifest = release_manifest.build_manifest([no_pt_zip], lab_version="0.9.7")
-        self.assertEqual(no_pt_manifest["powertoolsCompatible"], [])
+    def test_release_rejects_incorrect_powertools_metadata_or_payload(self):
+        pt = make_powertools_fixture(self.root / "agy-powertools")
+        zip_path = self.root / "Antigravity-Lab-Installer-Lite.zip"
+        with fixture_release_pin(pt):
+            write_release_zip(zip_path, powertools=pt, installed_version="2.19.14")
+            with self.assertRaisesRegex(RuntimeError, "清单版本与实际资源不一致"):
+                release_manifest.build_manifest([zip_path], lab_version="0.10.0-test.1")
+            (pt / "lib" / "native-cache.mjs").write_bytes(b"// Unexpected content")
+            write_release_zip(zip_path, powertools=pt)
+            with self.assertRaisesRegex(RuntimeError, "SHA-256"):
+                release_manifest.build_manifest([zip_path], lab_version="0.10.0-test.1")
+
+    def test_release_rejects_wrong_tag_or_zip_versions(self):
+        lite = self.root / "Antigravity-Lab-Installer-Lite.zip"
+        cli = self.root / "Antigravity-Lab-CLI-Installer.zip"
+        write_release_zip(lite)
+        write_release_zip(cli, version="0.10.0-test.0")
+        manifest = release_manifest.build_manifest([lite], lab_version="0.10.0-test.1", tag_name="v0.10.0-test.1")
+        self.assertEqual(manifest["labVersion"], "0.10.0-test.1")
+        with self.assertRaisesRegex(RuntimeError, "发布标签.*不一致"):
+            release_manifest.build_manifest([lite], lab_version="0.10.0-test.1", tag_name="v0.10.0")
+        with self.assertRaisesRegex(RuntimeError, "CLI-Installer.zip.*ZIP 内 Lab 版本.*不一致"):
+            release_manifest.build_manifest([lite, cli], lab_version="0.10.0-test.1")
+        write_release_zip(lite, version="0.10.0-test.01")
+        with self.assertRaisesRegex(RuntimeError, "ZIP 内 Lab 版本.*不一致"):
+            release_manifest.build_manifest([lite], lab_version="0.10.0-test.1")
+
+    def test_release_does_not_ignore_unreadable_or_unversioned_installers(self):
+        zip_path = self.root / "Antigravity-Lab-Installer-Lite.zip"
+        zip_path.write_bytes(b"not a ZIP")
+        with self.assertRaisesRegex(RuntimeError, "无法验证发布资产"):
+            release_manifest.build_manifest([zip_path], lab_version="0.10.0-test.1")
+        with zipfile.ZipFile(zip_path, "w") as archive:
+            archive.writestr(INSTALLER_PREFIX + "bundled/manifest.json", "{}")
+        with self.assertRaisesRegex(RuntimeError, "根目录的 package.json"):
+            release_manifest.build_manifest([zip_path], lab_version="0.10.0-test.1")
 
     def test_ask_ui_choice_propagates_keyboard_interrupt(self):
         with patch("sys.stdin.isatty", return_value=True), \

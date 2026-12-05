@@ -1,5 +1,6 @@
 """Locate the SSH server, Chinese UI, and Agy Powertools resources bundled inside the installer ZIP."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,16 +14,16 @@ ZH_ROOT = BUNDLED_ROOT / "zh"
 POWERTOOLS_ROOT = BUNDLED_ROOT / "powertools"
 MANIFEST = BUNDLED_ROOT / "manifest.json"
 ZH_SUBDIRS = ("src", "runtime", "locales")
-POWERTOOLS_REQUIRED = (
-    "package.json",
-    "LICENSE",
-    "lib/native-host.mjs",
-    "lib/native-ui.js",
-    "lib/native-panels.js",
-    "lib/native-i18n.js",
-    "lib/native-bindings.js",
-    "lib/native-client.js",
-)
+POWERTOOLS_REQUIREMENTS_PATH = Path(__file__).with_name("powertools-required.json")
+POWERTOOLS_REQUIRED = frozenset(json.loads(POWERTOOLS_REQUIREMENTS_PATH.read_text(encoding="utf-8")))
+# WhiteBr1ck/agy-powertools 2.19.15, reviewed local release snapshot. Pin both the
+# file names (before reading unknown additions) and the exact bytes that go in the ZIP.
+POWERTOOLS_RELEASE_SHA256 = {
+    "2.19.15": (
+        "78617148070b1eea240a8df5797ead2862e5462c92eecd9c21201c92520a014f",
+        "b62b06dff7bbe5684077c44b2a66bb0f4bf556ae02c67b7a1fd1de29bdaab464",
+    ),
+}
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"
 ZH_PROJECT_ENV = "AGY_LAB_ZH_PROJECT"
 POWERTOOLS_PROJECT_ENV = "AGY_LAB_POWERTOOLS_PROJECT"
@@ -91,29 +92,60 @@ def find_powertools_project():
     return None
 
 
-def powertools_version(project):
+def powertools_source_paths(project):
+    """Enumerate only the upstream source files distributed in the installer."""
+    lib = project / "lib"
+    for path in (lib, project / "docs"):
+        reject_powertools_symlink(path, project)
+    candidates = list(lib.rglob("*"))
+    candidates.extend(project / name for name in (
+        "package.json", "project.json", "LICENSE", "docs/CUSTOM_CSS.md", "docs/SYNC_AGENT.md",
+    ))
+    for path in candidates:
+        if path.name == ".DS_Store":
+            continue
+        reject_powertools_symlink(path, project)
+        if path.is_file():
+            yield path.relative_to(project).as_posix()
+
+
+def reject_powertools_symlink(path, project):
+    if path.is_symlink():
+        raise RuntimeError(f"Agy Powertools 发布资源不能包含符号链接：{path.relative_to(project)}")
+
+
+def powertools_inventory_sha256(names):
+    return hashlib.sha256(b"".join(name.encode("utf-8") + b"\0" for name in sorted(names))).hexdigest()
+
+
+def powertools_payload_sha256(payload):
+    digest = hashlib.sha256()
+    for name, contents in sorted(payload.items()):
+        digest.update(name.encode("utf-8") + b"\0")
+        digest.update(hashlib.sha256(contents).digest())
+    return digest.hexdigest()
+
+
+def verified_powertools_payload(names, read_file):
+    """Return the version and vetted bytes from a source tree or an installer ZIP."""
+    missing = POWERTOOLS_REQUIRED.difference(names)
+    if missing:
+        raise RuntimeError(f"Agy Powertools 缺少构建必需文件：{', '.join(sorted(missing))}")
+    package = read_file("package.json")
     try:
-        data = json.loads((project / "package.json").read_text(encoding="utf-8"))
-        version = data.get("version")
-        return version.strip() if isinstance(version, str) and version.strip() else None
-    except (OSError, UnicodeError, ValueError):
-        return None
-
-
-def powertools_files(project):
-    """Yield (source, archive path) for the Agy Powertools runtime files."""
-    lib_dir = project / "lib"
-    for path in sorted(lib_dir.rglob("*")):
-        if path.is_file() and path.name != ".DS_Store":
-            yield path, POWERTOOLS_ROOT / "lib" / path.relative_to(lib_dir)
-    for name in ("package.json", "project.json", "LICENSE"):
-        path = project / name
-        if path.is_file():
-            yield path, POWERTOOLS_ROOT / name
-    for doc_name in ("CUSTOM_CSS.md", "SYNC_AGENT.md"):
-        path = project / "docs" / doc_name
-        if path.is_file():
-            yield path, POWERTOOLS_ROOT / "docs" / doc_name
+        data = json.loads(package)
+    except ValueError as error:
+        raise RuntimeError("Agy Powertools package.json 无效。") from error
+    version = data.get("version") if isinstance(data, dict) else None
+    pin = POWERTOOLS_RELEASE_SHA256.get(version) if isinstance(version, str) else None
+    if pin is None:
+        raise RuntimeError("Agy Powertools 版本未登记，无法打包发布。")
+    if powertools_inventory_sha256(names) != pin[0]:
+        raise RuntimeError("Agy Powertools 发布资源文件清单与已审查来源不一致。")
+    payload = {name: package if name == "package.json" else read_file(name) for name in names}
+    if powertools_payload_sha256(payload) != pin[1]:
+        raise RuntimeError("Agy Powertools 发布资源 SHA-256 与已审查来源不一致。")
+    return version, payload
 
 
 def read_manifest():

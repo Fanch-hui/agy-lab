@@ -13,10 +13,11 @@ const {
   extractZipSafely,
   fetchLatestRelease,
   formatBytes,
+  sameLabVersion,
+  verifyExtractedLabVersion,
 } = require('./update-core.cjs');
 
 const execFileAsync = promisify(execFile);
-const CHECK_CACHE_FILE = 'update-check.json';
 const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const BG_CHECK_TIMEOUT_MS = 4000;
 const UPDATE_HELP = `用法：agy-lab update [--check] [--source <官方 agy 路径>]
@@ -26,20 +27,29 @@ const UPDATE_HELP = `用法：agy-lab update [--check] [--source <官方 agy 路
   --source <路径>    指定官方 agy 可执行文件（默认从 PATH 查找）
 `;
 
-function readCache(dataDir) {
+function allowsPrerelease(env) {
+  return env.AGY_LAB_UPDATE_PRERELEASE === '1';
+}
+
+function cachePath(dataDir, includePrerelease) {
+  const channel = includePrerelease ? 'prerelease' : 'stable';
+  return path.join(dataDir, `update-check-${channel}.json`);
+}
+
+function readCache(dataDir, includePrerelease) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(dataDir, CHECK_CACHE_FILE), 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : null;
+    return JSON.parse(fs.readFileSync(cachePath(dataDir, includePrerelease), 'utf8'));
   } catch {
     return null;
   }
 }
 
-function writeCache(dataDir, payload) {
+function writeCache(dataDir, includePrerelease, release) {
   try {
     fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-    const file = path.join(dataDir, CHECK_CACHE_FILE);
+    const file = cachePath(dataDir, includePrerelease);
     const temp = `${file}.${process.pid}.tmp`;
+    const payload = { checkedAt: Date.now(), latestVersion: release.labVersion };
     fs.writeFileSync(temp, JSON.stringify(payload, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(temp, file);
   } catch { /* ignore cache write errors */ }
@@ -156,10 +166,10 @@ function parseUpdateArgs(args) {
   return { checkOnly, source, help };
 }
 
-function cachedUpdateNotice(dataDir, installInfo) {
+function cachedUpdateNotice(dataDir, installInfo, env = process.env) {
   const current = installInfo?.labVersion;
-  if (!current) return null;
-  const cached = readCache(dataDir);
+  if (!current || env.AGY_LAB_DISABLE_UPDATE_CHECK === '1') return null;
+  const cached = readCache(dataDir, allowsPrerelease(env));
   if (!cached || typeof cached.latestVersion !== 'string') return null;
   if (compareVersions(cached.latestVersion, current) <= 0) return null;
   return `发现 AGY Lab CLI 新版本 v${cached.latestVersion}（当前 v${current}）。运行 agy-lab update 升级。`;
@@ -169,26 +179,32 @@ function triggerBackgroundCheck({
   dataDir, env = process.env, fetchImpl = fetch, manifestUrl, apiUrl, releasesListUrl, allowLoopback = false,
 }) {
   if (env.AGY_LAB_DISABLE_UPDATE_CHECK === '1') return null;
-  const cached = readCache(dataDir);
+  const includePrerelease = allowsPrerelease(env);
+  const cached = readCache(dataDir, includePrerelease);
   if (cached && Number.isFinite(cached.checkedAt) && Date.now() - cached.checkedAt < CHECK_INTERVAL_MS) {
     return null;
   }
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(BG_CHECK_TIMEOUT_MS)]);
-  const includePrerelease = env.AGY_LAB_UPDATE_PRERELEASE === '1';
   const promise = fetchLatestRelease({
     fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, signal, allowLoopback,
   })
-    .then(release => {
-      writeCache(dataDir, {
-        checkedAt: Date.now(),
-        latestVersion: release.labVersion,
-        cliSupportedVersion: release.cliSupportedVersion,
-        releaseUrl: release.releaseUrl,
-      });
-    })
+    .then(release => writeCache(dataDir, includePrerelease, release))
     .catch(() => {});
   return { promise, abort: () => controller.abort() };
+}
+
+function verifyInstalledLabVersion(directory, expected) {
+  let actual;
+  try {
+    const marker = fs.readFileSync(path.join(directory, 'install.json'), 'utf8');
+    actual = JSON.parse(marker)?.labVersion;
+  } catch (error) {
+    throw new Error(`无法确认已安装的 AGY Lab CLI 版本 v${expected}。`, { cause: error });
+  }
+  if (!sameLabVersion(actual, expected)) {
+    throw new Error(`CLI 安装记录未更新至 v${expected}，当前版本：${actual || '未知'}。`);
+  }
 }
 
 async function runCliUpdate(args, {
@@ -221,16 +237,11 @@ async function runCliUpdate(args, {
     sourceError = error;
   }
 
-  const includePrerelease = env.AGY_LAB_UPDATE_PRERELEASE === '1';
+  const includePrerelease = allowsPrerelease(env);
   const release = await fetchLatestRelease({
     fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
   });
-  writeCache(dataDir, {
-    checkedAt: Date.now(),
-    latestVersion: release.labVersion,
-    cliSupportedVersion: release.cliSupportedVersion,
-    releaseUrl: release.releaseUrl,
-  });
+  writeCache(dataDir, includePrerelease, release);
 
   const evaluation = evaluateCliUpdate({ installInfo, release, localAgyVersion });
   if (evaluation.status === 'up-to-date') {
@@ -273,6 +284,7 @@ async function runCliUpdate(args, {
       allowLoopback,
     });
     const extracted = await extractZipSafely(pythonCmd, zipPath, path.join(workDir, 'src'), 60000);
+    verifyExtractedLabVersion(extracted, evaluation.targetLab);
     const installScript = path.join(extracted, 'scripts', 'install_cli.py');
     if (!fs.existsSync(installScript)) {
       throw new Error('更新包缺少 scripts/install_cli.py，请从 GitHub Release 手动更新。');
@@ -283,18 +295,15 @@ async function runCliUpdate(args, {
       installScript,
       '--source', officialAgy,
       '--update-dir', directory,
+      // A portable entry still chooses Node from PATH; an installed entry pins its executable.
+      ...(installInfo.portable ? [] : ['--node', process.execPath]),
     ], {
       env: { ...env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
       timeout: 120000,
       windowsHide: true,
     });
+    verifyInstalledLabVersion(directory, evaluation.targetLab);
     if (result.stdout) stdout.write(result.stdout);
-    writeCache(dataDir, {
-      checkedAt: Date.now(),
-      latestVersion: evaluation.targetLab,
-      cliSupportedVersion: release.cliSupportedVersion,
-      releaseUrl: release.releaseUrl,
-    });
     stdout.write(`已更新至 AGY Lab CLI v${evaluation.targetLab}。\n`);
     return 0;
   } finally {
@@ -303,7 +312,6 @@ async function runCliUpdate(args, {
 }
 
 module.exports = {
-  CHECK_CACHE_FILE,
   cachedUpdateNotice,
   findOfficialAgy,
   parseUpdateArgs,

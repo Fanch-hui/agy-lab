@@ -11,6 +11,7 @@ export const REMOVED_LIB_FILES = [
   'external-compaction.mjs',
   'worker-process.mjs',
   'model-context.mjs',
+  'native-beta-ai.js',
 ];
 
 export const STUBBED_LIB_MODULES = Object.freeze({
@@ -131,10 +132,10 @@ export async function testConnection() {
   return { ok: false, latencyMs: 0, model: '', code: 'lab-disabled', error: '自定义 AI 供应商已由 AGY Lab 原生管理替代' };
 }
 export async function completeText() {
-  throw new Error('自定义 AI 模型翻译已停用，请使用免费翻译引擎');
+  throw new Error('AGY Lab 不向外部服务发送会话内容用于翻译');
 }
 export async function streamText() {
-  throw new Error('自定义 AI 模型翻译已停用，请使用免费翻译引擎');
+  throw new Error('AGY Lab 不向外部服务发送会话内容用于翻译');
 }
 `,
   'ai-providers-store.mjs': `export function createAiProvidersStore() {
@@ -152,6 +153,10 @@ export async function streamText() {
     predict: async () => ({ ok: false, suggestion: '', skipped: true, code: 'lab-disabled' }),
     clear() {},
   };
+}
+`,
+  'translator.mjs': `export function createThinkingTranslator() {
+  return { purgeCache() {} };
 }
 `,
   'conversation-title-translator.mjs': `export function createConversationTitleAutoRenamer() {

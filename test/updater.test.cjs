@@ -26,11 +26,11 @@ function sha256(buf) {
   return crypto.createHash('sha256').update(buf).digest('hex');
 }
 
-function createMinimalAsar(pkgJson) {
-  const payload = Buffer.from(JSON.stringify(pkgJson), 'utf8');
-  const header = Buffer.from(JSON.stringify({
-    files: { 'package.json': { size: payload.length, offset: '0' } },
-  }), 'utf8');
+function createMinimalAsar(json, internalPath = 'package.json') {
+  const payload = Buffer.from(JSON.stringify(json), 'utf8');
+  let entry = { size: payload.length, offset: '0' };
+  for (const name of internalPath.split('/').reverse()) entry = { files: { [name]: entry } };
+  const header = Buffer.from(JSON.stringify(entry), 'utf8');
   const pad = (4 - (header.length % 4)) % 4;
   const paddedHeader = Buffer.concat([header, Buffer.alloc(pad)]);
   const prefix = Buffer.alloc(16);
@@ -299,6 +299,7 @@ test('desktop updater state machine drives native states from check through down
 
   const zipPath = path.join(dir, 'release.zip');
   createZipWithPython(zipPath, {
+    'Antigravity-Lab-Installer/package.json': JSON.stringify({ version: '0.10.0' }),
     'Antigravity-Lab-Installer/scripts/update_build.py': '#!/usr/bin/env python3\nprint("stub")\n',
   });
   const zipBytes = fs.readFileSync(zipPath);
@@ -356,9 +357,11 @@ test('desktop updater state machine drives native states from check through down
     targetWriteCheck: () => true,
     buildRunner: async (_py, _script, args) => {
       const stagedArg = args[args.indexOf('--output-staged') + 1];
-      fs.mkdirSync(stagedArg, { recursive: true });
-      fs.writeFileSync(path.join(stagedArg, 'marker'), '0.10.0');
-      return { staged: stagedArg, labVersion: '0.10.0', antigravityVersion: '2.38.0' };
+      const resources = path.join(stagedArg, process.platform === 'darwin' ? 'Contents/Resources' : 'resources');
+      fs.mkdirSync(resources, { recursive: true });
+      const info = { labVersion: '0.10.0', antigravityVersion: '2.38.0', zh: false, powertools: false, ssh: false, wsl: false };
+      fs.writeFileSync(path.join(resources, 'app.asar'), createMinimalAsar(info, 'dist/lab/build-info.json'));
+      return { staged: stagedArg, ...info };
     },
     swapLauncher: payload => { launchedSwap = payload; },
     dialogs: {

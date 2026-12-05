@@ -3,11 +3,9 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { once } = require('node:events');
 const test = require('node:test');
 
 const core = require('../lab/update-core.cjs');
@@ -53,12 +51,15 @@ with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
 `, zipPath, JSON.stringify(Object.entries(files))]);
 }
 
-async function startServer(t, handler) {
-  const server = http.createServer(handler);
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  return `http://127.0.0.1:${server.address().port}`;
+async function writeStagedBuild(stagedPath, platform, info) {
+  const content = path.join(path.dirname(stagedPath), 'fixture-content');
+  const lab = path.join(content, 'dist', 'lab');
+  fs.mkdirSync(lab, { recursive: true });
+  fs.writeFileSync(path.join(lab, 'build-info.json'), JSON.stringify(info));
+  const resources = platform === 'darwin' ? ['Contents', 'Resources'] : ['resources'];
+  const { createPackage } = await import('@electron/asar');
+  await createPackage(content, path.join(stagedPath, ...resources, 'app.asar'));
+  fs.rmSync(content, { recursive: true });
 }
 
 async function waitFor(predicate, timeoutMs = 2000) {
@@ -139,7 +140,7 @@ test('evaluateDesktopUpdate classifies official Antigravity upgrade scenarios an
   assert.equal(sameLab.latestAgPowertoolsIncompatible, true);
 });
 
-test('fingerprintOfficialSource rejects half-copied version mismatches and cleanOfficialEnv strips Lab vars', t => {
+test('fingerprinting rejects half-copied bundles; launch requires a verified publisher', async t => {
   const dir = makeTempDir(t);
   const macApp = path.join(dir, 'Antigravity.app');
   fs.mkdirSync(path.join(macApp, 'Contents', 'Resources'), { recursive: true });
@@ -162,35 +163,34 @@ test('fingerprintOfficialSource rejects half-copied version mismatches and clean
   const fp = sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0');
   assert.ok(fp && fp.startsWith('2.38.0|'));
 
-  const cleaned = sourceMod.cleanOfficialEnv({
-    PATH: '/usr/bin',
-    HOME: '/Users/tester',
-    ELECTRON_RUN_AS_NODE: '1',
-    CLOUD_CODE_URL: 'http://127.0.0.1:9999',
-    AGY_LAB_UPDATE_PRERELEASE: '1',
-  }, 'darwin');
-  assert.deepEqual(cleaned, { PATH: '/usr/bin', HOME: '/Users/tester' });
-
-  const cleanedWin = sourceMod.cleanOfficialEnv({
-    Path: 'C:\\Windows',
-    electron_run_as_node: '1',
-    agy_lab_home: 'C:\\lab',
-  }, 'win32');
-  assert.deepEqual(cleanedWin, { Path: 'C:\\Windows' });
-
-  const cleanedLinux = sourceMod.cleanOfficialEnv({
-    PATH: '/usr/bin',
-    APPIMAGE: '/tmp/lab.AppImage',
-    LD_LIBRARY_PATH: '/tmp/lib',
-    NODE_OPTIONS: '--max-old-space-size=4096',
-  }, 'linux');
-  assert.deepEqual(cleanedLinux, { PATH: '/usr/bin' });
+  const calls = [];
+  const rejected = async (command, args) => {
+    calls.push({ command, args });
+    throw new Error('invalid signature');
+  };
+  await assert.rejects(sourceMod.launchOfficialSource(macApp, 'darwin', { run: rejected }), /Google 发行者签名/);
+  assert.deepEqual(calls.map(call => call.command), ['/usr/bin/codesign']);
+  const { args } = calls[0];
+  assert.deepEqual(args.slice(0, 4), ['--verify', '--deep', '--strict', '-R']);
+  assert.match(args[4], /identifier "com.google.antigravity" and anchor apple generic/);
+  assert.match(args[4], /subject\.OU\] = EQHXZ8M8AV/);
+  assert.equal(args.at(-1), fs.realpathSync(macApp));
+  calls.length = 0;
+  for (const platform of ['win32', 'linux']) {
+    await assert.rejects(sourceMod.launchOfficialSource(macApp, platform, { run: rejected }), /手动打开/);
+  }
+  assert.deepEqual(calls, []);
+  await sourceMod.launchOfficialSource(macApp, 'darwin', { run: async (command, args) => calls.push({ command, args }) });
+  assert.deepEqual(calls.map(call => call.command), ['/usr/bin/codesign', '/usr/bin/open']);
+  assert.deepEqual(calls.at(-1).args, [fs.realpathSync(macApp)]);
 });
 
 test('createOfficialSourceWatcher waits for settled version upgrade, tolerates mid-swap null, and handles timeout', async () => {
   const sequence = [
     { path: '/Applications/Antigravity.app', version: '2.37.0', fp: '2.37.0|1' },
     null, // mid-swap disappearance
+    { path: '/Backup/Antigravity.app', version: '2.38.0', fp: '2.38.0|other' },
+    { path: '/Applications/Antigravity.app', version: '2.37.1', fp: '2.37.1|intermediate' },
     { path: '/Applications/Antigravity.app', version: '2.38.0', fp: '2.38.0|copying' },
     { path: '/Applications/Antigravity.app', version: '2.38.0', fp: '2.38.0|final' },
     { path: '/Applications/Antigravity.app', version: '2.38.0', fp: '2.38.0|final' },
@@ -198,18 +198,24 @@ test('createOfficialSourceWatcher waits for settled version upgrade, tolerates m
   let idx = 0;
   let current = sequence[0];
   let detected = null;
+  let fallbackCalls = 0;
+  const candidates = [];
 
   const watcher = createOfficialSourceWatcher({
     platform: 'darwin',
     intervalMs: 10,
     timeoutMs: 5000,
     settleChecks: 2,
-    sourceInspector: async () => {
+    sourceInspector: async candidate => {
+      candidates.push(candidate);
       current = sequence[Math.min(idx, sequence.length - 1)];
       idx += 1;
       return current ? { path: current.path, version: current.version } : null;
     },
-    sourceFinder: async () => null,
+    sourceFinder: async () => {
+      fallbackCalls += 1;
+      return { path: '/Backup/Antigravity.app', version: '2.38.0' };
+    },
     sourceFingerprint: () => current?.fp ?? null,
   });
 
@@ -224,7 +230,10 @@ test('createOfficialSourceWatcher waits for settled version upgrade, tolerates m
   await waitFor(() => detected !== null);
   assert.equal(watcher.isActive(), false);
   assert.equal(detected.inspected.version, '2.38.0');
-  assert.equal(idx, 5); // required 2 consecutive matching 'final' fingerprints
+  assert.equal(detected.inspected.path, '/Applications/Antigravity.app');
+  assert.deepEqual([...new Set(candidates)], ['/Applications/Antigravity.app']);
+  assert.equal(fallbackCalls, 0);
+  assert.equal(idx, 7); // Only matching fingerprints at the confirmed path and target count.
 
   // Timeout stops watcher cleanly
   let fakeNow = 1000;
@@ -236,7 +245,6 @@ test('createOfficialSourceWatcher waits for settled version upgrade, tolerates m
     settleChecks: 1,
     now: () => fakeNow,
     sourceInspector: async () => ({ path: '/Applications/Antigravity.app', version: '2.37.0' }),
-    sourceFinder: async () => null,
     sourceFingerprint: () => '2.37.0|1',
   });
   timeoutWatcher.start({
@@ -297,6 +305,11 @@ test('createNativeDialogs renders guided official upgrade copy, lab-only visibil
   assert.equal(sshBlockedChoice, 'launch-official');
   assert.deepEqual(calls.at(-1).buttons, ['打开原版 Antigravity 更新', '稍后']);
   assert.match(calls.at(-1).detail, /SSH\/WSL/);
+  await dialogs.promptOfficialUpgrade({
+    currentLab: '0.9.6', targetLab: '0.10.0', latestSupportedAg: '2.38.0', localSource: { path: 'C:\\Antigravity' },
+  }, { canLaunchOfficial: false });
+  assert.deepEqual(calls.at(-1).buttons, ['我将手动更新原版', '稍后']);
+  assert.match(calls.at(-1).detail, /C:\\Antigravity/);
 
   nextResponse = 2;
   const stopWaiting = await dialogs.promptWaitingOfficialUpdate({
@@ -305,6 +318,9 @@ test('createNativeDialogs renders guided official upgrade copy, lab-only visibil
     targetAg: '2.38.0',
   });
   assert.equal(stopWaiting, 'stop');
+  nextResponse = 1;
+  assert.equal(await dialogs.promptWaitingOfficialUpdate({ targetAg: '2.38.0' }, { canLaunchOfficial: false }), 'stop');
+  assert.deepEqual(calls.at(-1).buttons, ['继续等待', '停止等待']);
   assert.deepEqual(uiMod.menuLabelFor({ type: UpdateState.Downloaded }, { waitingTargetAg: '2.38.0' }), {
     label: '等待原版升级 (2.38.0)…',
     enabled: true,
@@ -317,55 +333,54 @@ async function createTestHarness(t, {
   releaseLab = '0.10.0',
   supportedAg = ['2.37.0', '2.38.0'],
   ssh = false,
+  wsl = false,
+  platform = 'darwin',
+  zipVersion = releaseLab,
   initialSourceVersion = '2.37.0',
 } = {}) {
   const dir = makeTempDir(t);
   const labDir = path.join(dir, 'lab');
   const userData = path.join(dir, 'userData');
-  const targetApp = path.join(dir, 'apps', process.platform === 'darwin' ? 'Antigravity Lab.app' : 'Antigravity Lab');
+  const targetApp = path.join(dir, 'apps', platform === 'darwin' ? 'Antigravity Lab.app' : 'Antigravity Lab');
   fs.mkdirSync(labDir, { recursive: true });
   fs.mkdirSync(userData, { recursive: true });
   fs.mkdirSync(targetApp, { recursive: true });
   fs.writeFileSync(path.join(labDir, 'build-info.json'), JSON.stringify({
     labVersion: currentLab,
     antigravityVersion: currentAg,
-    platform: process.platform,
+    platform,
     arch: process.arch,
     zh: false,
     powertools: false,
     ssh,
-    wsl: false,
+    wsl,
     googleImport: false,
   }));
 
   const zipPath = path.join(dir, 'release.zip');
   createZipWithPython(zipPath, {
+    'Antigravity-Lab-Installer/package.json': JSON.stringify({ version: zipVersion }),
     'Antigravity-Lab-Installer/scripts/update_build.py': '#!/usr/bin/env python3\nprint("stub")\n',
   });
   const zipBytes = fs.readFileSync(zipPath);
   const zipSha = sha256(zipBytes);
 
-  let baseUrl = '';
-  baseUrl = await startServer(t, (req, res) => {
-    if (req.url === '/manifest.json') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      return res.end(JSON.stringify({
-        labVersion: releaseLab,
-        supportedAntigravity: { [`${process.platform}-${process.arch}`]: supportedAg },
-        sshServerVersion: supportedAg.at(-1),
-        assets: {
-          [core.DESKTOP_ASSETS.lite]: { name: core.DESKTOP_ASSETS.lite, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/lite.zip` },
-          [core.DESKTOP_ASSETS.full]: { name: core.DESKTOP_ASSETS.full, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/lite.zip` },
-        },
-      }));
-    }
-    if (req.url === '/lite.zip') {
-      res.writeHead(200, { 'content-length': String(zipBytes.length) });
-      return res.end(zipBytes);
-    }
-    res.writeHead(404);
-    res.end();
-  });
+  const baseUrl = 'https://github.com';
+  const manifest = {
+    labVersion: releaseLab,
+    supportedAntigravity: { [`${platform}-${process.arch}`]: supportedAg },
+    sshServerVersion: supportedAg.at(-1),
+    assets: Object.fromEntries([core.DESKTOP_ASSETS.lite, core.DESKTOP_ASSETS.full].map(name => [name, {
+      name, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/${name}`,
+    }])),
+  };
+  const fetchCalls = [];
+  const fetchImpl = async url => {
+    fetchCalls.push(url);
+    if (url.endsWith('/manifest.json')) return Response.json(manifest);
+    if (Object.values(manifest.assets).some(asset => asset.url === url)) return new Response(zipBytes);
+    return new Response(null, { status: 404 });
+  };
 
   const officialPath = path.join(dir, 'OfficialAntigravity');
   const sourceState = { version: initialSourceVersion, fp: `${initialSourceVersion}|1` };
@@ -375,17 +390,16 @@ async function createTestHarness(t, {
   const buildCalls = [];
   let lastState = { type: UpdateState.Idle };
 
-  const makeUpdater = dialogs => {
+  const makeUpdater = (dialogs, { alterReport = info => info, alterStagedInfo = info => info, ...overrides } = {}) => {
     const updater = createDesktopUpdater({
       labDir,
-      platform: process.platform,
+      platform,
       getUserData: () => userData,
       getAppPath: () => path.join(targetApp, 'Contents', 'Resources', 'app.asar'),
       getExecPath: () => path.join(targetApp, 'Antigravity Lab'),
       quitApp: () => {},
-      fetchImpl: fetch,
+      fetchImpl,
       syncMenu: item => menuUpdates.push(item),
-      allowLoopback: true,
       manifestUrl: `${baseUrl}/manifest.json`,
       apiUrl: null,
       initialDelayMs: 60000,
@@ -399,11 +413,16 @@ async function createTestHarness(t, {
       targetWriteCheck: () => true,
       buildRunner: async (_py, _script, args) => {
         buildCalls.push({ args, builtWithVersion: sourceState.version });
-        const stagedArg = args[args.indexOf('--output-staged') + 1];
-        fs.mkdirSync(stagedArg, { recursive: true });
-        return { staged: stagedArg, labVersion: releaseLab, antigravityVersion: sourceState.version };
+        const staged = args[args.indexOf('--output-staged') + 1];
+        const info = {
+          labVersion: releaseLab, antigravityVersion: sourceState.version,
+          zh: args.includes('--zh'), powertools: args.includes('--powertools'), ssh: args.includes('--ssh'), wsl: args.includes('--wsl'),
+        };
+        await writeStagedBuild(staged, platform, alterStagedInfo(info));
+        return alterReport({ staged, ...info });
       },
       dialogs,
+      ...overrides,
     });
     updater.initAutoUpdater(false, { getSetting: async () => false }, {
       broadcastState: s => { lastState = s; states.push(s); },
@@ -413,7 +432,7 @@ async function createTestHarness(t, {
     return updater;
   };
 
-  return { buildCalls, launchedPaths, makeUpdater, menuUpdates, officialPath, sourceState, states };
+  return { buildCalls, fetchCalls, fetchImpl, launchedPaths, makeUpdater, menuUpdates, officialPath, sourceState, states, targetApp, userData };
 }
 
 test('desktop updater launches official app, watches version upgrade, and auto-relays build to Ready', async t => {
@@ -469,7 +488,7 @@ test('desktop updater supports lab-only update without launching official app wh
     promptConfirmUpdate: async () => { confirmCalls += 1; return true; },
     showBuildError: async msg => { throw new Error(`Unexpected build error: ${msg}`); },
     showWarning: async (_title, msg) => { throw new Error(`Unexpected warning: ${msg}`); },
-  });
+  }, { alterReport: ({ wsl: _legacyMissingWsl, ...report }) => report });
 
   await updater.checkForUpdates(false);
   await updater.applyUpdate();
@@ -477,8 +496,152 @@ test('desktop updater supports lab-only update without launching official app wh
   assert.equal(confirmCalls, 0);
   assert.equal(h.buildCalls.length, 1);
   assert.equal(h.buildCalls[0].builtWithVersion, '2.37.0');
+  assert.ok(!h.buildCalls[0].args.some(arg => ['--wsl', '--no-wsl'].includes(arg)));
   assert.equal(h.states.at(-1).type, UpdateState.Ready);
   assert.equal(h.states.at(-1).update.version, 'v0.10.0');
+});
+
+test('desktop arbitrates confirmation and background checks across menu and host entry points', async t => {
+  const h = await createTestHarness(t, { supportedAg: ['2.37.0'] });
+  const entered = Promise.withResolvers();
+  const confirmation = Promise.withResolvers();
+  const built = Promise.withResolvers();
+  const continueBuild = Promise.withResolvers();
+  let prompts = 0;
+  const updater = h.makeUpdater({
+    promptConfirmUpdate: () => { prompts += 1; entered.resolve(); return confirmation.promise; },
+  }, {
+    alterReport: async info => { built.resolve(); await continueBuild.promise; return info; },
+  });
+  await updater.checkForUpdates(false);
+  const first = updater.applyUpdate();
+  await entered.promise;
+  updater.handleMenuClick();
+  assert.equal(updater.applyHostUpdate(), true);
+  const second = updater.applyUpdate();
+  confirmation.resolve(true);
+  await built.promise;
+  const background = updater.checkForUpdates(false);
+  assert.equal(h.states.at(-1).type, UpdateState.Updating);
+  continueBuild.resolve();
+  await Promise.all([first, second, background]);
+  assert.equal(h.states.at(-1).type, UpdateState.Ready);
+  assert.equal(h.buildCalls.length, 1);
+  assert.equal(h.fetchCalls.filter(url => url.endsWith('/manifest.json')).length, 1);
+  assert.equal(prompts, 1);
+});
+
+test('manual apply during a background check queues one confirmation after the check', async t => {
+  const h = await createTestHarness(t, { supportedAg: ['2.37.0'] });
+  const activeCheck = Promise.withResolvers();
+  const finishCheck = Promise.withResolvers();
+  let prompts = 0;
+  const updater = h.makeUpdater({
+    promptConfirmUpdate: async () => { prompts += 1; return false; },
+  }, {
+    fetchImpl: async url => {
+      activeCheck.resolve();
+      await finishCheck.promise;
+      return h.fetchImpl(url);
+    },
+  });
+  const check = updater.checkForUpdates();
+  await activeCheck.promise;
+  assert.equal(h.states.at(-1).type, UpdateState.CheckingForUpdates);
+  updater.handleMenuClick();
+  updater.applyHostUpdate();
+  const apply = updater.applyUpdate();
+  assert.equal(prompts, 0);
+  finishCheck.resolve();
+  await Promise.all([check, apply]);
+  assert.equal(prompts, 1);
+  assert.equal(h.fetchCalls.length, 1);
+  assert.equal(h.states.at(-1).type, UpdateState.Downloaded);
+});
+
+test('Windows WSL-only update waits for manual official upgrade and retains WSL without SSH', async t => {
+  const h = await createTestHarness(t, { platform: 'win32', wsl: true });
+  const updater = h.makeUpdater({
+    promptOfficialUpgrade: async (ev, options) => {
+      assert.equal(ev.canUpdateLabOnly, false);
+      assert.equal(options.canLaunchOfficial, false);
+      return 'launch-official';
+    },
+  }, { watchIntervalMs: 60000, watchSettleChecks: 1 });
+  await updater.checkForUpdates(false);
+  await updater.applyUpdate();
+  assert.deepEqual(h.launchedPaths, []);
+  assert.equal(h.menuUpdates.at(-1).label, '等待原版升级 (2.38.0)…');
+  h.sourceState.version = '2.38.0';
+  h.sourceState.fp = '2.38.0|settled';
+  await updater.checkForUpdates(true);
+  await waitFor(() => h.states.at(-1).type === UpdateState.Ready);
+  assert.equal(h.buildCalls.length, 1);
+  assert.ok(h.buildCalls[0].args.includes('--wsl'));
+  assert.ok(h.buildCalls[0].args.includes('--no-ssh'));
+  assert.ok(h.fetchCalls.some(url => url.endsWith(`/${core.DESKTOP_ASSETS.full}`)));
+});
+
+test('desktop refuses invalid ZIP, a changed source version, or mismatched staged metadata', async t => {
+  const cases = [
+    { name: 'wrong ZIP version', harness: { zipVersion: '0.9.8' }, error: /实际 AGY Lab 版本为 0\.9\.8/, builds: 0 },
+    { name: 'version changed after approval', version: '2.38.0', error: /构建程序返回的版本/, builds: 1 },
+    { name: 'wrong reported path', alterReport: info => ({ ...info, staged: path.dirname(info.staged) }), error: /指定的暂存路径/, builds: 1 },
+    { name: 'wrong staged capability', alterStagedInfo: info => ({ ...info, wsl: true }), error: /暂存应用的 wsl 功能/, builds: 1 },
+  ];
+  for (const { name, harness, version, alterReport, alterStagedInfo, error, builds } of cases) {
+    await t.test(name, async t => {
+      const h = await createTestHarness(t, { supportedAg: ['2.37.0'], ...harness });
+      const errors = [];
+      let manualStaged = false;
+      const updater = h.makeUpdater({
+        promptConfirmUpdate: async () => {
+          if (version) h.sourceState.version = version;
+          return true;
+        },
+        showBuildError: async message => { errors.push(message); },
+        showManualStaged: async () => { manualStaged = true; },
+      }, { alterReport, alterStagedInfo, targetWriteCheck: () => false });
+      await updater.checkForUpdates(false);
+      await updater.applyUpdate();
+      assert.equal(errors.length, 1);
+      assert.match(errors[0], error);
+      assert.equal(h.buildCalls.length, builds);
+      assert.equal(h.states.at(-1).type, UpdateState.Downloaded);
+      assert.equal(manualStaged, false);
+      assert.deepEqual(fs.readdirSync(path.join(h.userData, 'updater', 'manual-staged')), []);
+    });
+  }
+});
+
+test('desktop handles log setup and stream errors without leaving an active or staged build', async t => {
+  const h = await createTestHarness(t, { supportedAg: ['2.37.0'] });
+  const logPath = path.join(h.userData, 'updater', 'build.log');
+  fs.mkdirSync(logPath, { recursive: true });
+  const errors = [];
+  const updater = h.makeUpdater({
+    promptConfirmUpdate: async () => true,
+    showBuildError: async (message, log) => { errors.push({ message, log }); },
+  }, {
+    buildRunner: async (_py, _script, _args, _env, stream, { signal }) => {
+      const stopped = Promise.withResolvers();
+      signal.addEventListener('abort', () => stopped.reject(signal.reason), { once: true });
+      stream.destroy(new Error('test log write error'));
+      return stopped.promise;
+    },
+  });
+  await updater.checkForUpdates(false);
+  await updater.applyUpdate();
+  assert.equal(h.states.at(-1).type, UpdateState.Downloaded);
+  assert.equal(errors[0].log, undefined);
+  assert.match(errors[0].message, /EISDIR|EACCES/);
+  fs.rmdirSync(logPath);
+  await updater.applyUpdate();
+  assert.equal(errors[1].log, logPath);
+  assert.match(errors[1].message, /test log write error/);
+  assert.equal(h.states.at(-1).type, UpdateState.Downloaded);
+  assert.deepEqual(fs.readdirSync(path.join(h.userData, 'updater', 'work')), []);
+  assert.deepEqual(fs.readdirSync(path.dirname(h.targetApp)), [path.basename(h.targetApp)]);
 });
 
 test('desktop updater handles official app upgrading past latest supported version safely', async t => {

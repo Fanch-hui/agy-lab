@@ -213,12 +213,18 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /'contextRing','composerQuota'/);
   assert.match(panelsSrc, /stageUpdates/);
   assert.match(panelsSrc, /MIT 许可/);
+  assert.match(panelsSrc, /globalThis\.__agyLabManaged&&\(sec\.category==='beta'\|\|labHiddenSections\.has\(sec\.id\)\)\)continue/);
+  const recoveryCopy = /'data-testid':'agy-custom-css-safety-hint'\},\s*text\(([^\n]+)\)/.exec(panelsSrc)?.[1];
+  assert.match(recoveryCopy, /AGY Lab 数据目录中的 powertools\/custom\.css/);
+  assert.match(recoveryCopy, /powertools\/custom\.css in the AGY Lab data folder/);
+  assert.doesNotMatch(recoveryCopy, /Sidecar|~\/\.gemini/);
 
   // Verify zero-protocol-tampering & zero-background-polling guards in renderer scripts.
   const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
   assert.match(clientSrc, /function configureRequest\(base\) \{\n\s*if\(globalThis\.__agyLabManaged\)return base;/);
   assert.match(clientSrc, /if \(globalThis\.__agyLabManaged\) allowSideQuestionFallback = false;/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
+  assert.match(uiSrc, /function syncBetaAi\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return;/);
   assert.match(uiSrc, /function needsBackgroundQuotaSync\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return false;/);
   assert.match(uiSrc, /!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}/);
   assert.match(uiSrc, /ContextDetails, \{ data, extrasOnly: true \}/);
@@ -230,10 +236,10 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   }
 
   // Verify high-risk dead modules were removed or replaced with tiny zero-risk stubs.
-  for (const removed of ['mac-switch-worker.mjs', 'sidecar-ui.mjs', 'package.mjs', 'runtime-control.mjs', 'external-compaction.mjs', 'worker-process.mjs', 'model-context.mjs']) {
+  for (const removed of ['mac-switch-worker.mjs', 'sidecar-ui.mjs', 'package.mjs', 'runtime-control.mjs', 'external-compaction.mjs', 'worker-process.mjs', 'model-context.mjs', 'native-beta-ai.js']) {
     assert.equal(fs.existsSync(path.join(bundledDir, 'lib', removed)), false, `${removed} must be stripped`);
   }
-  for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs', 'codex-bridge.mjs', 'ai-providers-store.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs']) {
+  for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs', 'codex-bridge.mjs', 'ai-providers-store.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs', 'translator.mjs']) {
     const content = fs.readFileSync(path.join(bundledDir, 'lib', stubbed), 'utf8');
     assert.ok(content.length < 1500, `${stubbed} must be a minimal stub, got ${content.length} bytes`);
   }
@@ -241,10 +247,14 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'relaunch-worker.mjs'), 'utf8'), /taskkill|spawn/i);
   assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'codex-bridge.mjs'), 'utf8'), /\.codex/);
   assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'native-auto-allow.mjs'), 'utf8'), /querySelector/);
+  const { createThinkingTranslator } = await import(pathToFileURL(path.join(bundledDir, 'lib', 'translator.mjs')).href);
+  assert.deepEqual(Object.keys(createThinkingTranslator()), ['purgeCache']);
 
-  // Create isolated AGY Lab userData and ensure global state is cleaned up afterwards.
+  // Simulate a Lab profile from before the content translation feature was disabled.
   const userData = path.join(dir, 'AGY Lab');
-  fs.mkdirSync(userData, { recursive: true });
+  const labSettingsFile = path.join(userData, 'powertools', 'settings.json');
+  fs.mkdirSync(path.dirname(labSettingsFile), { recursive: true });
+  fs.writeFileSync(labSettingsFile, JSON.stringify({ betaThinkingTranslate: true, betaActivityTranslate: true }));
   const prevPaths = globalThis.__agyLabPowertoolsPaths;
   t.after(() => {
     if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
@@ -297,6 +307,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   }
   assert.ok(injectedSource.includes('globalThis.__agyLabManaged=true'), 'injected script must set __agyLabManaged=true');
   assert.match(injectedSource, /"language":"zh-CN"/, 'system locale zh-Hans-CN must default Powertools UI to zh-CN');
+  assert.match(injectedSource, /globalThis\.__agyI18n=/, 'local UI localization remains bundled');
+  assert.match(injectedSource, /"betaThinkingTranslate":false/);
+  assert.match(injectedSource, /"betaActivityTranslate":false/);
 
   let seq = 0;
   const callRpc = async (method, payload = {}) => {
@@ -335,6 +348,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       syncEnabled: true,
       syncDir: '/tmp/sync',
       syncSshHosts: 'my-server',
+      betaThinkingTranslate: true,
+      betaActivityTranslate: true,
       betaSidebarTitleTranslate: true,
       betaComposerPredict: true,
       betaThinkingEngine: 'ai',
@@ -347,7 +362,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled',
     'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates', 'bundledRules',
     'externalSubagents', 'stageUpdates', 'efficientIO', 'autoAllow', 'contextRing', 'composerQuota',
-    'overviewCodexQuota', 'syncEnabled', 'betaSidebarTitleTranslate', 'betaComposerPredict',
+    'overviewCodexQuota', 'syncEnabled', 'betaThinkingTranslate', 'betaActivityTranslate',
+    'betaSidebarTitleTranslate', 'betaComposerPredict',
   ]) {
     assert.equal(saved[key], false, `${key} must remain disabled in AGY Lab`);
   }
@@ -359,8 +375,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(saved.betaAiModel, '');
 
   // Settings must be persisted inside AGY Lab's userData/powertools (outside plugin_data/, which language_server prunes).
-  const labSettingsFile = path.join(userData, 'powertools', 'settings.json');
-  assert.ok(fs.existsSync(labSettingsFile), 'settings.json must be written inside Lab userData/powertools');
+  const persistedSettings = JSON.parse(fs.readFileSync(labSettingsFile, 'utf8'));
+  assert.equal(persistedSettings.betaThinkingTranslate, false);
+  assert.equal(persistedSettings.betaActivityTranslate, false);
   assert.equal(fs.existsSync(path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools')), false);
 
   // Conflicting RPC families must be safely blocked or Lab-managed.
@@ -405,6 +422,17 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(predictRes.ok, false);
   assert.equal(predictRes.labManaged, true);
 
+  for (const [method, payload] of [
+    ['beta.ensureLoaded'], ['beta.translateThinking', { text: 'synthetic thought' }],
+    ['beta.translateBatch', { items: ['synthetic command summary'] }],
+    ['beta.abortTranslate'], ['beta.clearTranslateCache'],
+  ]) {
+    const reply = await callRpc(method, payload);
+    assert.equal(reply.ok, false, method);
+    assert.equal(reply.code, 'disabled', method);
+    assert.equal(reply.labManaged, true, method);
+  }
+
   const syncRes = await callRpc('sync.status');
   assert.equal(syncRes.ok, false);
   assert.equal(syncRes.enabled, false);
@@ -417,7 +445,20 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   // Custom CSS persists strictly inside Lab's dataDir.
   const cssRes = await callRpc('customCss.set', { css: 'body { color: inherit; }' });
   assert.equal(cssRes.ok, true);
-  assert.ok(cssRes.path.startsWith(path.join(userData, 'powertools')));
+  assert.equal(cssRes.path, path.join(userData, 'powertools', 'custom.css'));
+
+  // Execute just the pure prompt builder from the injected bundle, not the renderer UI.
+  const promptBuilder = /const buildAiCssPrompt=\(\)=>\{[\s\S]+?(?=\n\s*const copyText=)/.exec(injectedSource)?.[0];
+  assert.ok(promptBuilder, 'injected bundle must contain the CSS prompt builder');
+  for (const lang of ['en', 'zh-CN', 'zh-TW']) {
+    for (const cssPath of ['', cssRes.path]) {
+      const prompt = vm.runInNewContext(`${promptBuilder}\nbuildAiCssPrompt()`, {
+        cssPath, lang, text: (zh, en) => lang === 'en' ? en : zh,
+      });
+      assert.ok(prompt.includes(cssPath || 'powertools/custom.css'), lang);
+      assert.doesNotMatch(prompt, /~\/\.gemini|CUSTOM_CSS_AGENT\.md|Sidecar/, lang);
+    }
+  }
 
   // Injected nativeSource bundle must parse cleanly as a single browser script (no colliding globals across IIFE modules).
   assert.doesNotThrow(() => new vm.Script(injectedSource, { filename: 'nativeSource.js' }));

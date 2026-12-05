@@ -4,7 +4,7 @@ const fs = require('node:fs');
 let rawFs = fs;
 try { rawFs = require('original-fs'); } catch { /* plain Node runtime */ }
 const path = require('node:path');
-const { execFileSync, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 const { PassThrough } = require('node:stream');
 
 const RESULT_FILE = 'last-result.json';
@@ -168,21 +168,42 @@ function wrapGoogleOAuthForBuild(labDir, tempDir) {
   return file;
 }
 
+async function stopBuildTree(child, windows) {
+  if (!child.pid) return;
+  if (windows) {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    await new Promise((resolve, reject) => {
+      execFile(taskkill, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
+        if (error && child.exitCode === null && child.signalCode === null) reject(error);
+        else resolve();
+      });
+    });
+    return;
+  }
+  // The private process group also owns the build's npm, compiler and packaging children.
+  try {
+    process.kill(-child.pid, 'SIGKILL');
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+
 function runUpdateBuild(pythonCmd, scriptPath, args, env, logStream, { signal, onStage } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
+    const windows = process.platform === 'win32';
     const child = spawn(pythonCmd.command, [...pythonCmd.args, scriptPath, ...args], {
       env,
+      detached: !windows,
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
+    let stopped;
     const abort = () => {
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      stopped = stopBuildTree(child, windows).catch(cause =>
+        new Error('无法终止全部更新构建进程。', { cause }));
     };
-    if (signal?.aborted) {
-      abort();
-      reject(signal.reason || new Error('更新已取消。'));
-      return;
-    }
     signal?.addEventListener('abort', abort, { once: true });
 
     let buffer = '';
@@ -215,9 +236,9 @@ function runUpdateBuild(pythonCmd, scriptPath, args, env, logStream, { signal, o
       signal?.removeEventListener('abort', abort);
       reject(error);
     });
-    child.once('close', code => {
+    child.once('close', async code => {
       signal?.removeEventListener('abort', abort);
-      if (signal?.aborted) reject(signal.reason || new Error('更新已取消。'));
+      if (signal?.aborted) reject((await stopped) || signal.reason);
       else if (code === 0 && donePayload) resolve(donePayload);
       else reject(new Error(errorMessage || stderrTail.trim() || `更新构建失败（退出码 ${code}）。`));
     });

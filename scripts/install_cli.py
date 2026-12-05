@@ -284,6 +284,7 @@ def main():
     interrupt_on_termination()
     parser = argparse.ArgumentParser(description="安装独立的 agy-lab 终端命令")
     parser.add_argument("--source", type=Path, help="官方 agy 可执行文件；默认从 PATH 查找")
+    parser.add_argument("--node", type=Path, help="Node.js 可执行文件；默认从 PATH 查找")
     parser.add_argument("--bin-dir", type=Path, help="agy-lab 命令存放目录")
     parser.add_argument("--output", type=Path, help="构建到空目录；该目录可复制到有 Node.js 22 的同平台机器")
     parser.add_argument("--update-dir", type=Path, help="原地更新已安装的 agy-lab CLI 目录")
@@ -291,7 +292,7 @@ def main():
     try:
         source = find_executable(args.source, "agy").resolve()
         # The command keeps the path as found: package managers replace the versioned target.
-        node = find_executable(None, "node")
+        node = find_executable(args.node, "node")
         if sum(bool(flag) for flag in (args.output, args.update_dir)) > 1:
             raise RuntimeError("--output 与 --update-dir 不能同时指定。")
         if args.output and args.bin_dir:
