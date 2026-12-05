@@ -73,6 +73,8 @@ def update_build(
 
     emit(json_progress, "prepare_deps", "正在准备构建依赖（复用本机缓存）…")
     archive, checksums, build_env = prepare_dependencies(source, cache_dir=cache_dir, persistent_asar=True)
+    build_env["PYTHONUTF8"] = "1"
+    build_env["PYTHONIOENCODING"] = "utf-8"
 
     dist = PROJECT_ROOT / "dist"
     dist.mkdir(exist_ok=True)
@@ -97,7 +99,9 @@ def update_build(
             command.extend(["--linux-server", str(resolved_server)])
         if not ssh:
             command.append("--no-ssh")
-        completed = subprocess.run(command, env=build_env, capture_output=True, text=True)
+        completed = subprocess.run(
+            command, env=build_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
         if completed.stdout:
             sys.stderr.write(completed.stdout)
         if completed.stderr:
@@ -124,6 +128,12 @@ def update_build(
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
     parser = argparse.ArgumentParser(description="Build an updated AGY Lab into a staging path.")
     parser.add_argument("--source", type=Path, required=True, help="Official Antigravity directory")
     parser.add_argument("--cache-dir", type=Path, required=True, help="Persistent updater cache directory")

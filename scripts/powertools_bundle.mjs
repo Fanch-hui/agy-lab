@@ -1,6 +1,7 @@
 // Bundle and adapt WhiteBr1ck/agy-powertools (MIT) into an isolated, zero-protocol-tampering
 // AGY Lab build. Usage: node powertools_bundle.mjs <powertools-project> <renderer-main.js> <output-dir>
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -88,7 +89,7 @@ function replaceOnce(source, expected, replacement, description) {
 }
 
 async function patchFile(filePath, transform) {
-  const original = await readFile(filePath, 'utf8');
+  const original = (await readFile(filePath, 'utf8')).replaceAll('\r\n', '\n');
   await writeFile(filePath, transform(original), 'utf8');
 }
 
@@ -396,6 +397,30 @@ async function adaptFrontendModules(libDir) {
       }`,
       'native-panels.js About Lab attribution',
     );
+    src = replaceOnce(
+      src,
+      "        const targetPath=cssPath||'~/.gemini/antigravity/plugin_data/agy-powertools/custom.css';",
+      "        const targetPath=cssPath||(globalThis.__agyLabManaged?'custom.css (AGY Lab powertools data folder)':'~/.gemini/antigravity/plugin_data/agy-powertools/custom.css');",
+      'native-panels.js customCss targetPath fallback',
+    );
+    src = replaceOnce(
+      src,
+      "            'Reference guide (stable DOM selectors & recipes): ~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',",
+      "            ...(globalThis.__agyLabManaged?[]:['Reference guide (stable DOM selectors & recipes): ~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md']),",
+      'native-panels.js customCss en prompt guide',
+    );
+    src = replaceOnce(
+      src,
+      "          '选择器速查与参考文档：~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md',",
+      "          ...(globalThis.__agyLabManaged?[]:['选择器速查与参考文档：~/.gemini/config/plugins/agy-powertools/docs/CUSTOM_CSS_AGENT.md']),",
+      'native-panels.js customCss zh prompt guide',
+    );
+    return replaceOnce(
+      src,
+      "            text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 Powertools 数据目录中的 custom.css，或通过 Sidecar 关闭恢复。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete custom.css in the Powertools data folder, or disable via Sidecar.')))",
+      "            globalThis.__agyLabManaged?text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 AGY Lab 数据目录 powertools/custom.css 后自动恢复。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete powertools/custom.css in the AGY Lab data folder to recover.'):text('恢复提示：请勿隐藏 [data-agy-management-page]。若规则意外隐藏了设置页，可清空或删除 Powertools 数据目录中的 custom.css，或通过 Sidecar 关闭恢复。','Recovery tip: avoid hiding [data-agy-management-page]. If a rule hides Settings, clear or delete custom.css in the Powertools data folder, or disable via Sidecar.')))",
+      'native-panels.js customCss safety hint',
+    );
   });
 
   // Zero background Google quota polling, never pass forceRefresh:true, skip conflict startup RPCs.
@@ -561,7 +586,16 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   return { version: pkg.version || '', declaredCount: names.length };
 }
 
-const invokedDirectly = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+function sameScriptPath(a, b) {
+  const canonical = target => {
+    let resolved;
+    try { resolved = realpathSync(target); } catch { resolved = path.resolve(target); }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return canonical(a) === canonical(b);
+}
+
+const invokedDirectly = Boolean(process.argv[1]) && sameScriptPath(process.argv[1], fileURLToPath(import.meta.url));
 if (invokedDirectly) {
   const [projectDir, rendererFile, outputDir] = process.argv.slice(2);
   if (!projectDir || !rendererFile || !outputDir) {

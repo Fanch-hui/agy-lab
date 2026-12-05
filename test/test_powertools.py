@@ -159,7 +159,7 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         source.mkdir()
         commands = []
 
-        def fake_run(cmd, *, env=None, capture_output=False, text=False, check=False):
+        def fake_run(cmd, *, env=None, capture_output=False, text=False, check=False, **_kwargs):
             commands.append(cmd)
             built = Path(cmd[cmd.index("--output") + 1])
             built.mkdir(parents=True)
@@ -191,6 +191,19 @@ class PowertoolsIntegrationTest(unittest.TestCase):
             powertools_compatible=["2.38.0"],
         )
         self.assertEqual(manifest["powertoolsCompatible"], ["2.38.0"])
+
+        # Release ZIP without bundled/powertools auto-marks powertoolsCompatible: []
+        no_pt_zip = self.root / "no-pt.zip"
+        with zipfile.ZipFile(no_pt_zip, "w") as zf:
+            zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_disabled": True}))
+        no_pt_manifest = release_manifest.build_manifest([no_pt_zip], lab_version="0.9.7")
+        self.assertEqual(no_pt_manifest["powertoolsCompatible"], [])
+
+    def test_ask_ui_choice_propagates_keyboard_interrupt(self):
+        with patch("sys.stdin.isatty", return_value=True), \
+             patch("builtins.input", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                install.ask_ui_choice(has_zh=True, has_powertools=True)
 
 
 if __name__ == "__main__":

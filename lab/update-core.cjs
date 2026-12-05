@@ -333,6 +333,7 @@ async function downloadVerifiedFile(url, destination, {
     fetchImpl, signal: transferSignal, timeoutMs, allowedHosts, allowLoopback,
   });
   if (!response.ok || !response.body) {
+    try { await response.body?.cancel?.(); } catch { /* ignore */ }
     throw new Error(`下载更新包失败（HTTP ${response.status}）。`);
   }
   const totalHeader = Number.parseInt(response.headers.get('content-length') || '', 10);
@@ -360,6 +361,9 @@ async function downloadVerifiedFile(url, destination, {
     return { path: destination, sha256: actual, size: received };
   } catch (error) {
     try { fs.unlinkSync(temporary); } catch { /* ignore */ }
+    if (response.body?.streamError && error?.code === 'ERR_STREAM_PREMATURE_CLOSE') {
+      throw response.body.streamError;
+    }
     throw error;
   }
 }
@@ -399,14 +403,16 @@ function evaluateDesktopUpdate({
 }) {
   const currentLab = buildInfo?.labVersion || '0.0.0';
   const currentAg = buildInfo?.antigravityVersion || null;
-  const labNewer = compareVersions(release.labVersion, currentLab) > 0;
+  const labCmp = compareVersions(release.labVersion, currentLab);
+  const labNewer = labCmp > 0;
+  const labOlder = labCmp < 0;
   const sourceVersion = localSource?.version || null;
   const sourceNewer = Boolean(sourceVersion && currentAg && compareVersions(sourceVersion, currentAg) > 0);
   const platformKey = `${buildInfo.platform}-${buildInfo.arch}`;
   const supported = release.supportedAntigravity?.[platformKey];
   const latestSupportedAg = highestVersion(supported);
   const officialUpdateAvailable = Boolean(
-    sourceVersion && latestSupportedAg && compareVersions(latestSupportedAg, sourceVersion) > 0,
+    !labOlder && sourceVersion && latestSupportedAg && compareVersions(latestSupportedAg, sourceVersion) > 0,
   );
   const latestAgZhIncompatible = Boolean(
     officialUpdateAvailable && buildInfo.zh && Array.isArray(release.zhCompatible) &&
@@ -416,7 +422,7 @@ function evaluateDesktopUpdate({
     officialUpdateAvailable && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) &&
     !release.powertoolsCompatible.includes(latestSupportedAg),
   );
-  if (!labNewer && !sourceNewer) {
+  if (labOlder || (!labNewer && !sourceNewer)) {
     const minOk = !release.minUpdaterVersion || compareVersions(release.minUpdaterVersion, currentLab) <= 0;
     const upgradeAsset = officialUpdateAvailable && localSource?.path && minOk
       ? selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer: false, hasLocalGoogleOAuth })
@@ -500,9 +506,10 @@ function evaluateDesktopUpdate({
 function evaluateCliUpdate({ installInfo, release, localAgyVersion = null }) {
   const currentLab = installInfo?.labVersion || '0.0.0';
   const currentAgy = installInfo?.version || null;
-  const labNewer = compareVersions(release.labVersion, currentLab) > 0;
+  const labCmp = compareVersions(release.labVersion, currentLab);
+  const labNewer = labCmp > 0;
   const agyNewer = Boolean(localAgyVersion && currentAgy && compareVersions(localAgyVersion, currentAgy) > 0);
-  if (!labNewer && !agyNewer) {
+  if (labCmp < 0 || (!labNewer && !agyNewer)) {
     return { status: 'up-to-date', currentLab, currentAgy, release };
   }
   if (release.minUpdaterVersion && compareVersions(release.minUpdaterVersion, currentLab) > 0) {
@@ -560,6 +567,7 @@ with zipfile.ZipFile(archive) as zf:
 
 async function extractZipSafely(pythonCmd, zipPath, destDir, timeout = 180000) {
   await execFileAsync(pythonCmd.command, [...pythonCmd.args, '-c', EXTRACT_ZIP_SCRIPT, zipPath, destDir], {
+    env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
     timeout,
     windowsHide: true,
   });

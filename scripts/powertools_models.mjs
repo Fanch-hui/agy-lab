@@ -73,11 +73,26 @@ export function modelIdentity(label='') {
     if (billedAt < start || billedAt > now) return false;`,
       'dashboard.mjs resolveWeeklyQuotaWindow external match',
     );
-    return replaceOnce(
+    src = replaceOnce(
       src,
       'for(const model of catalog){const {id}=modelIdentity(model.modelId||model.label);if(!models.has(id))models.set(id,emptyModel(id));}',
       "for(const model of catalog){const rawCatalogId=(model.modelId&&!/^(?:agy-ext-|MODEL_PLACEHOLDER_)/i.test(model.modelId))?model.modelId:model.label;const {id}=modelIdentity(rawCatalogId);if(id&&!models.has(id))models.set(id,emptyModel(id));}",
       'dashboard.mjs summarizeRequests catalog external labels',
+    );
+    src = replaceOnce(
+      src,
+      `  const width=Math.max(1,range.end-range.start);
+  for(const r of selected){`,
+      `  const bucketStart=range?.status==='unstarted'&&selected.some(r=>isLabExternalModel(r.model))?Math.min(range.start,range.end-WEEKLY_QUOTA_DURATION_MS):range.start;
+  const width=Math.max(1,range.end-bucketStart);
+  for(const r of selected){`,
+      'dashboard.mjs summarizeRequests unstarted external bucket span',
+    );
+    return replaceOnce(
+      src,
+      'const index=Math.min(31,Math.max(0,Math.floor((r.timestampMs-range.start)/width*32)));',
+      'const index=Math.min(31,Math.max(0,Math.floor((r.timestampMs-bucketStart)/width*32)));',
+      'dashboard.mjs summarizeRequests bucket index',
     );
   });
 
@@ -115,8 +130,10 @@ export function modelIdentity(label='') {
     const [head, ...rest] = clean.split('·');
     const base = head.trim().replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//i, '');
     const tail = rest.join('·').trim();
-    const fast = /\\bFast$/i.test(tail) && !/\\bFast$/i.test(base) ? ' Fast' : '';
-    if (base) return \`\${base}\${fast}\`;
+    const speedMatch = tail.match(/\\b(Ultra\\s+Fast|Fast)$/i);
+    const speedTag = speedMatch ? speedMatch[1].replace(/\\s+/g, ' ').replace(/\\b\\w/g, ch => ch.toUpperCase()) : '';
+    const suffix = speedTag && !new RegExp(\`\\\\b\${speedTag.replace(/\\s+/g, '\\\\s+')}$\`, 'i').test(base) ? \` \${speedTag}\` : '';
+    if (base) return \`\${base}\${suffix}\`;
   }`,
       'context.mjs shortModelName external models',
     );
@@ -135,12 +152,14 @@ export function modelIdentity(label='') {
       src,
       `  const models = [...map.values()].map(entry => {
     const isCurrent = entry.key === lastKey;`,
-      `  const shortCounts = new Map();
+      `  const distinctLabelsByShort = new Map();
   for (const entry of map.values()) {
-    shortCounts.set(entry.shortName, (shortCounts.get(entry.shortName) || 0) + 1);
+    const labelNoEffort = entry.fullName.replace(/\\s*\\([^)]*\\)\\s*/g, ' ').trim();
+    if (!distinctLabelsByShort.has(entry.shortName)) distinctLabelsByShort.set(entry.shortName, new Set());
+    distinctLabelsByShort.get(entry.shortName).add(labelNoEffort.toLowerCase());
   }
   const models = [...map.values()].map(rawEntry => {
-    const entry = shortCounts.get(rawEntry.shortName) > 1
+    const entry = (distinctLabelsByShort.get(rawEntry.shortName)?.size || 0) > 1
       ? { ...rawEntry, shortName: rawEntry.fullName.replace(/\\s*\\([^)]*\\)\\s*/g, ' ').trim() }
       : rawEntry;
     const isCurrent = entry.key === lastKey;`,
@@ -156,8 +175,10 @@ export function modelIdentity(label='') {
     const [head, ...rest] = stripped.split('·');
     const base = head.trim().replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//i, '');
     const tail = rest.join('·').trim();
-    const fast = /\\bFast$/i.test(tail) && !/\\bFast$/i.test(base) ? ' Fast' : '';
-    if (base) stripped = \`\${base}\${fast}\`;
+    const speedMatch = tail.match(/\\b(Ultra\\s+Fast|Fast)$/i);
+    const speedTag = speedMatch ? speedMatch[1].replace(/\\s+/g, ' ').replace(/\\b\\w/g, ch => ch.toUpperCase()) : '';
+    const suffix = speedTag && !new RegExp(\`\\\\b\${speedTag.replace(/\\s+/g, '\\\\s+')}$\`, 'i').test(base) ? \` \${speedTag}\` : '';
+    if (base) stripped = \`\${base}\${suffix}\`;
   }`,
     'subagents.mjs shortSubagentModel external models',
   ));
@@ -174,7 +195,7 @@ export function modelKey(label) {
   return raw.toLowerCase().replace(/\\([^)]*\\)/g,'').trim()
     .replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//,'')
     .replace(/\\s+/g,'-')
-    .replace(/(?:-(?:fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
+    .replace(/(?:-(?:ultra-fast|ultrafast|fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
     .replace(/(claude-(?:opus|sonnet|haiku)-\\d+)\\.(\\d+)/,'$1-$2');
 }`,
       'pricing.mjs modelKey & externalBaseline',
@@ -197,13 +218,24 @@ export function modelKey(label) {
   await patchFile(path.join(libDir, 'analytics.mjs'), src => {
     src = replaceOnce(
       src,
+      '  if (options?.includeCli !== false) {',
+      '  if (options?.includeCli !== false && !globalThis.__agyLabPowertoolsPaths) {',
+      'analytics.mjs disable external CLI dir scan in Lab',
+    );
+    src = replaceOnce(
+      src,
       `function loadDbEventsCache(dataDir, convDir) {
   if (loadedDiskDirs.has(dataDir)) return;
   loadedDiskDirs.add(dataDir);
   const cachePath = join(dataDir, 'plugin_data', 'agy-powertools', 'db-events-cache.json');`,
-      `function powertoolsCacheDir(dataDir) {
+      `function normalizePathKey(target) {
+  const resolved = resolve(target);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function powertoolsCacheDir(dataDir) {
   const lab = globalThis.__agyLabPowertoolsPaths;
-  if (lab?.dataDir && lab?.appDataDir && resolve(dataDir) === resolve(lab.appDataDir)) return lab.dataDir;
+  if (lab?.dataDir && lab?.appDataDir && normalizePathKey(dataDir) === normalizePathKey(lab.appDataDir)) return lab.dataDir;
   return join(dataDir, 'plugin_data', 'agy-powertools');
 }
 
@@ -272,10 +304,18 @@ export async function adaptExternalModelFrontend(libDir, { patchFile, replaceOnc
           const [head, ...rest] = clean.split('·');
           const base = head.trim().replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//i, '');
           const tail = rest.join('·').trim();
-          const fast = /\\bFast$/i.test(tail) && !/\\bFast$/i.test(base) ? ' Fast' : '';
-          if (base) return \`\${base}\${fast}\`;
+          const speedMatch = tail.match(/\\b(Ultra\\s+Fast|Fast)$/i);
+          const speedTag = speedMatch ? speedMatch[1].replace(/\\s+/g, ' ').replace(/\\b\\w/g, ch => ch.toUpperCase()) : '';
+          const suffix = speedTag && !new RegExp(\`\\\\b\${speedTag.replace(/\\s+/g, '\\\\s+')}$\`, 'i').test(base) ? \` \${speedTag}\` : '';
+          if (base) return \`\${base}\${suffix}\`;
         }`,
       'native-ui.js shortModelFallback external models',
+    );
+    src = replaceOnce(
+      src,
+      "            ? entry.modelName.replace(/\\s*\\((?:low|medium|high|xhigh|extra\\s+high|max|minimal|thinking)\\)\\s*/gi, ' ').trim()",
+      "            ? entry.modelName.replace(/\\s*\\((?:none|low|medium|high|xhigh|extra\\s+high|max|minimal|thinking)\\)\\s*/gi, ' ').trim()",
+      'native-ui.js modelBreakdown none effort',
     );
     return replaceOnce(
       src,
@@ -305,7 +345,7 @@ export async function adaptExternalModelFrontend(libDir, { patchFile, replaceOnc
         return s.toLowerCase().replace(/\\([^)]*\\)/g,'').trim()
           .replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//,'')
           .replace(/\\s+/g,'-')
-          .replace(/(?:-(?:fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
+          .replace(/(?:-(?:ultra-fast|ultrafast|fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
           .replace(/(claude-(?:opus|sonnet|haiku)-\\d+)\\.(\\d+)/,'$1-$2');
       };
       const lookupRate=id=>{

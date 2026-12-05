@@ -181,7 +181,7 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
     async promptOfficialUpgrade(evaluation) {
       const latestAg = evaluation.latestSupportedAg;
       const localAg = evaluation.localAntigravityVersion || evaluation.currentAg || '未知';
-      const isLabNewer = Boolean(evaluation.targetLab && evaluation.targetLab !== evaluation.currentLab);
+      const isLabNewer = Boolean(evaluation.targetLab && compareVersions(evaluation.targetLab, evaluation.currentLab) > 0);
       const message = isLabNewer
         ? `新版 Lab 已适配 Antigravity ${latestAg}，你本机原版是 ${localAg}`
         : `当前 AGY Lab v${evaluation.currentLab} 已适配 Antigravity ${latestAg}，你本机原版是 ${localAg}`;

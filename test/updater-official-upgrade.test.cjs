@@ -154,6 +154,11 @@ test('fingerprintOfficialSource rejects half-copied version mismatches and clean
   assert.equal(sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0'), null);
 
   fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'app.asar'), createMinimalAsar({ version: '2.38.0' }));
+  // Missing language_server -> half-copied macOS bundle, must still return null
+  assert.equal(sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0'), null);
+
+  fs.mkdirSync(path.join(macApp, 'Contents', 'Resources', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server'), 'ls-bin');
   const fp = sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0');
   assert.ok(fp && fp.startsWith('2.38.0|'));
 
@@ -163,8 +168,23 @@ test('fingerprintOfficialSource rejects half-copied version mismatches and clean
     ELECTRON_RUN_AS_NODE: '1',
     CLOUD_CODE_URL: 'http://127.0.0.1:9999',
     AGY_LAB_UPDATE_PRERELEASE: '1',
-  });
+  }, 'darwin');
   assert.deepEqual(cleaned, { PATH: '/usr/bin', HOME: '/Users/tester' });
+
+  const cleanedWin = sourceMod.cleanOfficialEnv({
+    Path: 'C:\\Windows',
+    electron_run_as_node: '1',
+    agy_lab_home: 'C:\\lab',
+  }, 'win32');
+  assert.deepEqual(cleanedWin, { Path: 'C:\\Windows' });
+
+  const cleanedLinux = sourceMod.cleanOfficialEnv({
+    PATH: '/usr/bin',
+    APPIMAGE: '/tmp/lab.AppImage',
+    LD_LIBRARY_PATH: '/tmp/lib',
+    NODE_OPTIONS: '--max-old-space-size=4096',
+  }, 'linux');
+  assert.deepEqual(cleanedLinux, { PATH: '/usr/bin' });
 });
 
 test('createOfficialSourceWatcher waits for settled version upgrade, tolerates mid-swap null, and handles timeout', async () => {
@@ -517,4 +537,90 @@ test('manual check on latest Lab version still guides upgrading older official A
   assert.equal(h.buildCalls.length, 1);
   assert.equal(h.buildCalls[0].builtWithVersion, '2.38.0');
   assert.equal(h.states.at(-1).update.version, 'v0.10.0 / 2.38.0');
+});
+
+test('evaluateDesktopUpdate and evaluateCliUpdate never downgrade a newer Lab build', () => {
+  const olderRelease = {
+    labVersion: '0.9.6',
+    tagName: 'v0.9.6',
+    releaseUrl: 'https://github.com/Fanch-hui/agy-lab/releases/tag/v0.9.6',
+    supportedAntigravity: { 'darwin-arm64': ['2.37.0', '2.38.0'] },
+    cliSupportedVersion: '1.5.16',
+    assets: {
+      'Antigravity-Lab-Installer-Lite.zip': {
+        name: 'Antigravity-Lab-Installer-Lite.zip',
+        size: 100,
+        sha256: 'a'.repeat(64),
+        url: 'https://github.com/Fanch-hui/agy-lab/releases/download/v0.9.6/Antigravity-Lab-Installer-Lite.zip',
+      },
+    },
+  };
+  const desktop = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '0.9.7-test.1', antigravityVersion: '2.37.0', platform: 'darwin', arch: 'arm64', zh: false, powertools: false, ssh: false, googleImport: false },
+    release: olderRelease,
+    localSource: { path: '/Applications/Antigravity.app', version: '2.38.0' },
+  });
+  assert.equal(desktop.status, 'up-to-date');
+  assert.equal(desktop.officialUpdateAvailable, false);
+
+  const cli = core.evaluateCliUpdate({
+    installInfo: { labVersion: '0.9.7-test.1', version: '1.5.15' },
+    release: olderRelease,
+    localAgyVersion: '1.5.16',
+  });
+  assert.equal(cli.status, 'up-to-date');
+});
+
+test('manual source-missing pick re-checks without self-deadlocking', async t => {
+  const dir = makeTempDir(t);
+  const userData = path.join(dir, 'userData');
+  fs.mkdirSync(userData, { recursive: true });
+  const release = {
+    schemaVersion: 1,
+    labVersion: '0.9.7',
+    tagName: 'v0.9.7',
+    releaseUrl: 'https://github.com/Fanch-hui/agy-lab/releases/tag/v0.9.7',
+    supportedAntigravity: { 'darwin-arm64': ['2.38.0'] },
+    assets: {
+      'Antigravity-Lab-Installer-Lite.zip': {
+        name: 'Antigravity-Lab-Installer-Lite.zip',
+        size: 100,
+        sha256: 'b'.repeat(64),
+        url: 'https://github.com/Fanch-hui/agy-lab/releases/download/v0.9.7/Antigravity-Lab-Installer-Lite.zip',
+      },
+    },
+  };
+  const appBundle = path.join(dir, 'Antigravity Lab.app');
+  fs.mkdirSync(path.join(appBundle, 'Contents', 'MacOS'), { recursive: true });
+  fs.writeFileSync(path.join(appBundle, 'Contents', 'MacOS', 'AGYLabLauncher'), '#!/bin/sh\n');
+  let lastState = { type: UpdateState.Idle };
+  const updater = createDesktopUpdater({
+    platform: 'darwin',
+    labDir: dir,
+    getUserData: () => userData,
+    getAppPath: () => path.join(appBundle, 'Contents', 'Resources', 'app.asar'),
+    fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers(), json: async () => release }),
+    sourceFinder: async ({ savedSourcePath }) => (savedSourcePath ? { path: savedSourcePath, version: '2.38.0' } : null),
+    sourceInspector: async candidate => ({ path: candidate, version: '2.38.0' }),
+    dialogs: {
+      promptSourceMissing: async () => true,
+      pickOfficialSource: async () => '/Custom/Antigravity.app',
+      promptConfirmUpdate: async () => false,
+      showUpToDate: async () => {},
+      showInvalidSource: async () => { throw new Error('unexpected invalid source'); },
+      showCheckError: async msg => { throw new Error(`unexpected check error: ${msg}`); },
+    },
+  });
+  fs.writeFileSync(path.join(dir, 'build-info.json'), JSON.stringify({
+    labVersion: '0.9.6', antigravityVersion: '2.38.0', platform: 'darwin', arch: 'arm64', zh: false, powertools: false, ssh: false, googleImport: false,
+  }));
+  updater.initAutoUpdater(false, { getSetting: async () => false }, {
+    broadcastState: st => { lastState = st; },
+    getLastState: () => lastState,
+  });
+  t.after(() => updater.dispose());
+  const result = await updater.checkForUpdates(true);
+  assert.equal(sourceMod.readUpdaterPrefs(userData).sourcePath, '/Custom/Antigravity.app');
+  assert.equal(result.status, 'update-available');
+  assert.equal(lastState.type, UpdateState.Downloaded);
 });

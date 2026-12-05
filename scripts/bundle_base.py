@@ -95,18 +95,30 @@ def assert_ui_exclusive(zh, powertools):
         raise RuntimeError("不能同时启用中文界面（--zh）和 Agy Powertools（--powertools），请二选一。")
 
 
+def find_node():
+    # Use shutil.which so Windows .cmd/.bat shims and prepended portable Node directories resolve reliably.
+    node = shutil.which("node")
+    if not node:
+        raise RuntimeError("需要 Node.js 才能打包界面资源，请先安装 Node.js 或通过安装脚本运行。")
+    return node
+
+
 def bundle_chinese(project, renderer_source, scratch, app_root):
     renderer = scratch / "renderer-main.js"
     renderer.write_text(renderer_source, encoding="utf-8")
-    run("node", PROJECT_ROOT / "scripts" / "zh_bundle.mjs", project, renderer,
-        app_root / "dist" / "lab" / "zh-runtime.js")
+    output = app_root / "dist" / "lab" / "zh-runtime.js"
+    run(find_node(), PROJECT_ROOT / "scripts" / "zh_bundle.mjs", project, renderer, output)
+    if not output.is_file():
+        raise RuntimeError(f"中文界面打包未生成预期产物：{output}")
 
 
 def bundle_powertools(project, renderer_source, scratch, app_root):
     renderer = scratch / "renderer-main.js"
     renderer.write_text(renderer_source, encoding="utf-8")
-    run("node", PROJECT_ROOT / "scripts" / "powertools_bundle.mjs", project, renderer,
-        app_root / "dist" / "lab" / "powertools")
+    output_dir = app_root / "dist" / "lab" / "powertools"
+    run(find_node(), PROJECT_ROOT / "scripts" / "powertools_bundle.mjs", project, renderer, output_dir)
+    if not (output_dir / "declared-names.json").is_file():
+        raise RuntimeError(f"Agy Powertools 打包未生成预期产物：{output_dir / 'declared-names.json'}")
 
 
 POWERTOOLS_PRELOAD_MARKER = "// AGY Lab Powertools IPC bridge (no CDP port)."

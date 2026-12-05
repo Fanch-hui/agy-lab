@@ -87,6 +87,19 @@ function buildIsolatedPaths(userDataDir) {
   return { userDataDir, appDataDir, dataDir };
 }
 
+function resolveSystemLocale(app) {
+  const candidates = [
+    ...(Array.isArray(app.getPreferredSystemLanguages?.()) ? app.getPreferredSystemLanguages() : []),
+    app.getLocale?.(),
+  ];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim().split('.')[0].split('@')[0];
+    if (!clean || /^(?:c|posix)$/i.test(clean)) continue;
+    return String(raw).trim();
+  }
+  return '';
+}
+
 function createHostLogger(dataDir) {
   const logFile = path.join(dataDir, 'host.log');
   let lines = 0;
@@ -118,7 +131,10 @@ function enablePowertools(app, session, ipcMain, options = {}) {
 
   let stopHost = null;
   let quitRequested = false;
+  let checkInFlight = false;
+  let checkPending = false;
   let triggerCheck = () => {};
+  let logStatus = () => {};
 
   const bridge = createElectronBridge({
     app,
@@ -130,9 +146,9 @@ function enablePowertools(app, session, ipcMain, options = {}) {
   async function startHost() {
     if (quitRequested) return;
     const paths = buildIsolatedPaths(app.getPath('userData'));
-    const systemLocale = app.getPreferredSystemLanguages?.()?.[0] || app.getLocale?.() || '';
+    const systemLocale = resolveSystemLocale(app);
     fs.mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
-    const logStatus = createHostLogger(paths.dataDir);
+    logStatus = createHostLogger(paths.dataDir);
     logStatus(`starting powertools (locale=${systemLocale || 'default'})`);
     globalThis.__agyLabPowertoolsPaths = { ...paths, systemLocale };
 
@@ -160,6 +176,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
       ANTIGRAVITY_USER_DATA_DIR: paths.userDataDir,
       ANTIGRAVITY_APP_DATA_DIR: paths.appDataDir,
     };
+    delete isolatedEnv.ANTIGRAVITY_CLI_DATA_DIR;
 
     const stop = startNativeIntegration({
       parseSessionData,
@@ -181,17 +198,38 @@ function enablePowertools(app, session, ipcMain, options = {}) {
       onStatus: message => logStatus(message),
     });
     stopHost = stop;
-    triggerCheck = () => { void stop.check?.().catch(() => {}); };
+    const runCoalescedCheck = () => {
+      if (quitRequested || !stopHost) return;
+      if (checkInFlight) {
+        checkPending = true;
+        return;
+      }
+      checkInFlight = true;
+      checkPending = false;
+      Promise.resolve(stopHost.check?.()).catch(() => {}).finally(() => {
+        checkInFlight = false;
+        if (checkPending && !quitRequested && stopHost) {
+          checkPending = false;
+          runCoalescedCheck();
+        }
+      });
+    };
+    triggerCheck = runCoalescedCheck;
     if (quitRequested) {
       await stop().catch(() => {});
     } else {
-      triggerCheck();
+      // Wait for initialPoll so a Hub window that became ready during ESM import attaches immediately.
+      Promise.resolve(stop.ready).catch(() => {}).finally(() => {
+        if (!quitRequested && stopHost === stop) triggerCheck();
+      });
     }
   }
 
   const startWhenReady = () => {
     void startHost().catch(error => {
-      console.error('[agy-lab] Powertools failed to start:', error?.message || error);
+      const msg = error?.message || String(error);
+      logStatus(`failed to start: ${msg}`);
+      console.error('[agy-lab] Powertools failed to start:', msg);
     });
   };
   if (app.isReady?.()) startWhenReady();
@@ -214,4 +252,5 @@ module.exports = {
   createDisabledAccountStubs,
   enablePowertools,
   readPrecomputedNames,
+  resolveSystemLocale,
 };

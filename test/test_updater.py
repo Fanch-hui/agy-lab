@@ -269,7 +269,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             staged = root / "staging" / "Antigravity Lab"
             commands = []
 
-            def fake_run(cmd, *, env=None, capture_output=False, text=False, check=False):
+            def fake_run(cmd, *, env=None, capture_output=False, text=False, check=False, **_kwargs):
                 commands.append(cmd)
                 built = Path(cmd[cmd.index("--output") + 1])
                 built.mkdir(parents=True)
@@ -295,7 +295,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             source = root / "official"
             source.mkdir()
 
-            def failing_run(cmd, *, env=None, capture_output=False, text=False, check=False):
+            def failing_run(cmd, *, env=None, capture_output=False, text=False, check=False, **_kwargs):
                 return subprocess.CompletedProcess(
                     cmd, 1, "", "Error: Renderer is not compatible with the Chinese UI: missing_key\n",
                 )

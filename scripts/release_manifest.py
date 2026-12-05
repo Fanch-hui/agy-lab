@@ -13,7 +13,7 @@ from bundle_base import PROJECT_ROOT, read_lab_version, sha256_file  # noqa: E40
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from bundle_login import MACOS_LAYOUTS  # noqa: E402
 from bundle_macos_x64 import MACOS_X64_LAYOUTS  # noqa: E402
-from bundled_resources import MANIFEST as BUNDLED_MANIFEST  # noqa: E402
+from bundled_resources import MANIFEST as BUNDLED_MANIFEST, POWERTOOLS_ROOT  # noqa: E402
 from install_cli import SUPPORTED_CLI_VERSION  # noqa: E402
 from platform_linux import EXPECTED_ELECTRON_VERSION, LINUX_APP_SHA256  # noqa: E402
 from platform_windows import WINDOWS_INPUT_SHA256  # noqa: E402
@@ -45,6 +45,31 @@ def detect_ssh_server_version(assets):
         except (OSError, zipfile.BadZipFile, ValueError):
             continue
     return max(LINUX_X64_SERVER_SHA256, key=version_key)
+
+
+def detect_bundled_powertools(assets):
+    """Return (has_zip_assets, has_powertools, version) across release ZIP assets."""
+    saw_zip = False
+    found_dir = False
+    found_version = None
+    pt_marker = POWERTOOLS_ROOT.as_posix().rstrip("/") + "/lib/native-host.mjs"
+    for asset in assets:
+        path = Path(asset)
+        if not path.is_file() or path.suffix.lower() != ".zip":
+            continue
+        saw_zip = True
+        try:
+            with zipfile.ZipFile(path) as archive:
+                for name in archive.namelist():
+                    if name.endswith("/" + pt_marker) or name == pt_marker:
+                        found_dir = True
+                    if name.endswith("/" + BUNDLED_MANIFEST.as_posix()) or name == BUNDLED_MANIFEST.as_posix():
+                        data = json.loads(archive.read(name).decode("utf-8"))
+                        if isinstance(data, dict) and isinstance(data.get("powertools_version"), str):
+                            found_version = data["powertools_version"]
+        except (OSError, zipfile.BadZipFile, ValueError):
+            continue
+    return saw_zip, found_dir, found_version
 
 
 def build_manifest(
@@ -88,10 +113,15 @@ def build_manifest(
         "notes": notes.strip(),
         "assets": assets,
     }
+    saw_zip, has_bundled_pt, pt_version = detect_bundled_powertools(resolved_paths)
+    if pt_version:
+        manifest["powertoolsVersion"] = pt_version
     if zh_compatible is not None:
         manifest["zhCompatible"] = sorted_versions(zh_compatible)
     if powertools_compatible is not None:
         manifest["powertoolsCompatible"] = sorted_versions(powertools_compatible)
+    elif saw_zip and not has_bundled_pt:
+        manifest["powertoolsCompatible"] = []
     if min_updater_version:
         manifest["minUpdaterVersion"] = min_updater_version.lstrip("v")
     return manifest

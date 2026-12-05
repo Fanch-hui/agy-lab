@@ -35,6 +35,7 @@ const {
   createElectronFetch,
   launchSwapHelper,
   prepareSwapPlan,
+  removeIfExists,
   resolveProxyEnv,
   runUpdateBuild,
   stageSwapHelper,
@@ -242,7 +243,7 @@ function createDesktopUpdater(deps) {
     }
   }
 
-  async function runCheck({ isManual }) {
+  async function runCheck({ isManual, allowSourcePickRetry = true }) {
     const userData = getUserData();
     const prefs = readUpdaterPrefs(userData);
     const prev = hostGetLastState();
@@ -282,7 +283,9 @@ function createDesktopUpdater(deps) {
             if (!inspected) await dialogs.showInvalidSource();
             else {
               writeUpdaterPrefs(userData, { sourcePath: inspected.path });
-              return performCheck({ isManual: true });
+              if (allowSourcePickRetry) {
+                return runCheck({ isManual: true, allowSourcePickRetry: false });
+              }
             }
           }
         }
@@ -432,6 +435,8 @@ function createDesktopUpdater(deps) {
       const oauthTempFile = buildInfo.googleImport ? wrapGoogleOAuthForBuild(labDir, workDir) : null;
       const buildEnv = {
         ...process.env,
+        PYTHONUTF8: '1',
+        PYTHONIOENCODING: 'utf-8',
         ...proxyEnv,
         ...(oauthTempFile ? { AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE: oauthTempFile } : {}),
       };
@@ -464,7 +469,7 @@ function createDesktopUpdater(deps) {
       };
       emitState({ type: UpdateState.Ready, update: { version: versionLabel } });
     } catch (error) {
-      fs.rmSync(stagingRoot, { recursive: true, force: true });
+      removeIfExists(stagingRoot);
       emitState({
         type: UpdateState.Downloaded,
         update: { version: displayTargetVersion(evaluation, { includeOfficialUpgrade: true }) },
@@ -481,7 +486,7 @@ function createDesktopUpdater(deps) {
     } finally {
       activeController = null;
       logStream.end();
-      fs.rmSync(workDir, { recursive: true, force: true });
+      removeIfExists(workDir);
     }
     return { retryEnglish };
   }
@@ -504,7 +509,7 @@ function createDesktopUpdater(deps) {
         platform,
       });
       try { prepareQuit(); } catch { /* ignore */ }
-      swapLauncher({
+      await swapLauncher({
         pythonCmd: planInput.pythonCmd,
         helperPath,
         planPath,

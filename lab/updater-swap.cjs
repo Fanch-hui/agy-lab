@@ -1,6 +1,8 @@
 'use strict';
 
 const fs = require('node:fs');
+let rawFs = fs;
+try { rawFs = require('original-fs'); } catch { /* plain Node runtime */ }
 const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { PassThrough } = require('node:stream');
@@ -81,25 +83,47 @@ function prepareSwapPlan({
 function launchSwapHelper({ pythonCmd, helperPath, planPath, workDir, logPath }) {
   fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const logFd = fs.openSync(logPath, 'w', 0o600);
-  try {
-    const child = spawn(pythonCmd.command, [...pythonCmd.args, helperPath, '--plan', planPath], {
-      cwd: workDir,
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      windowsHide: true,
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const closeLog = () => {
+      try { fs.closeSync(logFd); } catch { /* ignore */ }
+    };
+    let child;
+    try {
+      child = spawn(pythonCmd.command, [...pythonCmd.args, helperPath, '--plan', planPath], {
+        cwd: workDir,
+        env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+        windowsHide: true,
+      });
+    } catch (error) {
+      closeLog();
+      reject(error);
+      return;
+    }
+    child.once('error', error => {
+      if (settled) return;
+      settled = true;
+      closeLog();
+      reject(error);
     });
-    child.unref();
-    return child;
-  } finally {
-    fs.closeSync(logFd);
-  }
+    child.once('spawn', () => {
+      if (settled) return;
+      settled = true;
+      closeLog();
+      child.unref();
+      resolve(child);
+    });
+  });
 }
 
 function removeIfExists(targetPath) {
   if (!targetPath || typeof targetPath !== 'string') return;
   try {
-    if (fs.existsSync(targetPath)) {
-      fs.rmSync(targetPath, { recursive: true, force: true });
+    // Use original-fs so Electron's ASAR wrapper does not treat app.asar as a directory (ENOTDIR).
+    if (rawFs.existsSync(targetPath)) {
+      rawFs.rmSync(targetPath, { recursive: true, force: true });
     }
   } catch { /* ignore */ }
 }
@@ -107,7 +131,7 @@ function removeIfExists(targetPath) {
 function cleanupStaleStaging(parentDir) {
   if (!parentDir) return;
   try {
-    for (const entry of fs.readdirSync(parentDir)) {
+    for (const entry of rawFs.readdirSync(parentDir)) {
       if (entry.startsWith('.agy-lab-staging-')) {
         removeIfExists(path.join(parentDir, entry));
       }
@@ -268,6 +292,7 @@ function createElectronFetch(net) {
       // Avoid response.pipe(body): Node's pipe attaches its own error listener that rethrows on destroy(err).
       const body = new PassThrough();
       let streamDone = false;
+      let responseEnded = false;
       let streamError = null;
       const detachAbort = () => {
         if (streamDone) return;
@@ -276,11 +301,14 @@ function createElectronFetch(net) {
       };
       const failBody = err => {
         detachAbort();
+        if (err && !streamError) {
+          streamError = err;
+          body.streamError = err;
+        }
         if (body.destroyed) return;
         if (err && body.listenerCount('error') > 0) {
           body.destroy(err);
         } else {
-          streamError = err || null;
           body.destroy();
         }
       };
@@ -299,10 +327,15 @@ function createElectronFetch(net) {
       });
       body.on('drain', () => response.resume?.());
       response.once('end', () => {
+        responseEnded = true;
         detachAbort();
         if (!body.destroyed) body.end();
       });
-      response.once('close', detachAbort);
+      response.once('aborted', () => failBody(new Error('响应连接已中断。')));
+      response.once('close', () => {
+        if (responseEnded) detachAbort();
+        else failBody(new Error('响应连接已提前关闭。'));
+      });
       body.once('close', detachAbort);
       body.once('end', detachAbort);
       response.on('error', err => failBody(err));
@@ -316,15 +349,25 @@ function createElectronFetch(net) {
             rejJson(streamError);
             return;
           }
+          if (body.destroyed) {
+            rejJson(new Error('响应流已关闭。'));
+            return;
+          }
           const chunks = [];
+          let jsonDone = false;
+          const finishJson = fn => value => {
+            if (jsonDone) return;
+            jsonDone = true;
+            fn(value);
+          };
           body.on('data', chunk => chunks.push(chunk));
           body.on('end', () => {
-            try { resJson(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
-            catch (err) { rejJson(err); }
+            try { finishJson(resJson)(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+            catch (err) { finishJson(rejJson)(err); }
           });
-          body.on('error', rejJson);
+          body.on('error', finishJson(rejJson));
           body.once('close', () => {
-            if (streamError) rejJson(streamError);
+            if (!jsonDone) finishJson(rejJson)(streamError || new Error('响应流已关闭。'));
           });
         }),
       });
@@ -345,6 +388,7 @@ module.exports = {
   createElectronFetch,
   launchSwapHelper,
   prepareSwapPlan,
+  removeIfExists,
   resolveProxyEnv,
   runUpdateBuild,
   stageSwapHelper,

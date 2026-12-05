@@ -496,7 +496,8 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   const gptRow = summary.models.find(m => m.id === 'gpt-6.2-sol · ChatGPT 订阅');
   assert.ok(gptRow && gptRow.requests === 1 && gptRow.cost > 0);
 
-  // Even if ALL Google quota pools are unstarted (100%), external requests within 7 days still appear.
+  // Even if ALL Google quota pools are unstarted (100%), external requests within 7 days still appear
+  // and distribute across chart buckets rather than collapsing into bucket 0.
   const allUnstarted = resolveWeeklyQuotaWindow({
     now,
     fetchedAtMs: now,
@@ -509,6 +510,12 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   });
   assert.equal(allUnstarted.match(reqs[0]), false, 'untouched official Gemini stays excluded when unstarted');
   assert.equal(allUnstarted.match(reqs[1]), true, 'external model still matches within rolling 7-day window');
+  const unstartedSummary = summarizeRequests([
+    { ...reqs[1], id: 'u1', timestampMs: now - 5 * 86400000 },
+    { ...reqs[1], id: 'u2', timestampMs: now - 1 * 86400000 },
+  ], allUnstarted, []);
+  const nonZeroBuckets = unstartedSummary.points.map((p, i) => (p.requests > 0 ? i : -1)).filter(i => i >= 0);
+  assert.equal(nonZeroBuckets.length, 2, 'external requests in unstarted weeklyQuota must spread across 7-day buckets');
 
   // 3. Google quota tracker must not count external GPT tokens toward Google Claude/GPT bucket estimates.
   const tracker = createQuotaTracker(path.join(dir, 'quota-dir'));
@@ -521,15 +528,23 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   );
   assert.equal(observed.estimates[0].observedRequests, 0, 'external GPT requests must not pollute Google Claude/GPT quota estimate');
 
-  // 4. Short names & multi-provider Orchestrator context disambiguation.
+  // 4. Short names (including Ultra Fast), multi-provider disambiguation, and same-provider Planner+Executor compactness.
   assert.equal(shortModelName('gpt-6.2-sol · ChatGPT 订阅 (High)'), 'gpt-6.2-sol');
   assert.equal(shortModelName('gpt-6.2-sol · ChatGPT 订阅 Fast (High)'), 'gpt-6.2-sol Fast');
+  assert.equal(shortModelName('gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (High)'), 'gpt-6.2-sol Ultra Fast');
   assert.equal(shortSubagentModel('gpt-6.2-sol · ChatGPT 订阅 (High)'), 'GPT-6.2-SOL');
+  assert.equal(shortSubagentModel('gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (High)'), 'GPT-6.2-SOL ULTRA FAST');
   const ctxSingle = modelContexts([
     { modelName: 'Gemini 4 Neon (High)', role: 'planner', providerInputTokens: 100000, context: { maxTokens: 512000 }, stepIndices: [1] },
     { modelName: 'gpt-6.2-sol · ChatGPT 订阅 (High)', role: 'execution', providerInputTokens: 80000, context: { maxTokens: 512000 }, stepIndices: [2] },
   ]);
   assert.equal(ctxSingle.models[1].shortName, 'gpt-6.2-sol');
+  const ctxSameProviderRoles = modelContexts([
+    { modelName: 'gpt-6.2-sol · ChatGPT 订阅 (High)', role: 'planner', providerInputTokens: 100000, context: { maxTokens: 512000 }, stepIndices: [1] },
+    { modelName: 'gpt-6.2-sol · ChatGPT 订阅 (Medium)', role: 'execution', providerInputTokens: 80000, context: { maxTokens: 512000 }, stepIndices: [2] },
+  ]);
+  assert.equal(ctxSameProviderRoles.models[0].shortName, 'gpt-6.2-sol');
+  assert.equal(ctxSameProviderRoles.models[1].shortName, 'gpt-6.2-sol');
   const ctxMultiProvider = modelContexts([
     { modelName: 'gpt-6.2-sol · ChatGPT 订阅 (High)', role: 'execution', providerInputTokens: 80000, context: { maxTokens: 512000 }, stepIndices: [1] },
     { modelName: 'gpt-6.2-sol · api.openai.com (Low)', role: 'execution', providerInputTokens: 60000, context: { maxTokens: 512000 }, stepIndices: [2] },
@@ -538,18 +553,30 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   assert.equal(ctxMultiProvider.models[0].shortName, 'gpt-6.2-sol · ChatGPT 订阅');
   assert.equal(ctxMultiProvider.models[1].shortName, 'gpt-6.2-sol · api.openai.com');
 
-  // 5. analytics.mjs cache writes into Lab userData/powertools (outside plugin_data/).
+  // 5. analytics.mjs cache writes into Lab userData/powertools and ignores external ANTIGRAVITY_CLI_DATA_DIR.
   const userData = path.join(dir, 'lab-ud');
   const appDataDir = path.join(userData, 'gemini', 'agy-lab');
   const ptDataDir = path.join(userData, 'powertools');
+  const externalCliDir = path.join(dir, 'external-cli');
   fs.mkdirSync(path.join(appDataDir, 'conversations'), { recursive: true });
   fs.mkdirSync(ptDataDir, { recursive: true });
+  fs.mkdirSync(path.join(externalCliDir, 'conversations'), { recursive: true });
   const prevPaths = globalThis.__agyLabPowertoolsPaths;
+  const prevCliEnv = process.env.ANTIGRAVITY_CLI_DATA_DIR;
   globalThis.__agyLabPowertoolsPaths = { userDataDir: userData, appDataDir, dataDir: ptDataDir };
+  process.env.ANTIGRAVITY_CLI_DATA_DIR = externalCliDir;
   t.after(() => {
     if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
     else globalThis.__agyLabPowertoolsPaths = prevPaths;
+    if (prevCliEnv === undefined) delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
+    else process.env.ANTIGRAVITY_CLI_DATA_DIR = prevCliEnv;
   });
-  usageDashboard(appDataDir, { force: true, includeCli: false });
+  usageDashboard(appDataDir, { force: true });
   assert.equal(fs.existsSync(path.join(appDataDir, 'plugin_data', 'agy-powertools')), false, 'analytics must not write into pruned plugin_data/');
+  assert.equal(fs.existsSync(path.join(externalCliDir, 'plugin_data')), false, 'analytics must not scan or write external ANTIGRAVITY_CLI_DATA_DIR');
+
+  // 6. resolveSystemLocale skips Linux C.UTF-8 / POSIX and falls back to app.getLocale().
+  const { resolveSystemLocale } = require('../lab/powertools.cjs');
+  assert.equal(resolveSystemLocale({ getPreferredSystemLanguages: () => ['C.UTF-8', 'C'], getLocale: () => 'zh-CN' }), 'zh-CN');
+  assert.equal(resolveSystemLocale({ getPreferredSystemLanguages: () => ['zh-Hans-CN', 'en-CN'], getLocale: () => 'en-US' }), 'zh-Hans-CN');
 });

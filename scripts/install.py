@@ -11,9 +11,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive
-from bundled_resources import POWERTOOLS_ROOT, ZH_ROOT, bundled_server, has_powertools_files, read_manifest
-from installer_dependencies import prepare_dependencies
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive  # noqa: E402
+from bundled_resources import POWERTOOLS_ROOT, ZH_ROOT, bundled_server, has_powertools_files, read_manifest  # noqa: E402
+from installer_dependencies import prepare_dependencies  # noqa: E402
 
 USE_BUNDLED_POWERTOOLS = object()
 
@@ -195,7 +197,7 @@ def ask_chinese():
         return False
     try:
         answer = input("是否启用中文界面？[y/N]：").strip().lower()
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         return False
     return answer in {"y", "yes", "是"}
 
@@ -206,7 +208,7 @@ def ask_powertools():
         return False
     try:
         answer = input("是否启用 Agy Powertools 增强界面？[y/N]：").strip().lower()
-    except (EOFError, KeyboardInterrupt):
+    except EOFError:
         return False
     return answer in {"y", "yes", "是"}
 
@@ -228,7 +230,7 @@ def ask_ui_choice(*, has_zh, has_powertools):
     while True:
         try:
             answer = input("请输入选项 [1/2/3]（默认 1）：").strip().lower()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
             return "default"
         if answer in {"", "1", "en", "default"}:
             return "default"

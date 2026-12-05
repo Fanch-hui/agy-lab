@@ -45,8 +45,18 @@ function writeCache(dataDir, payload) {
   } catch { /* ignore cache write errors */ }
 }
 
-function isInsideDirectory(candidate, directory) {
-  const rel = path.relative(path.resolve(directory), path.resolve(candidate));
+function tryRealpath(target) {
+  try { return fs.realpathSync(target); } catch { return path.resolve(target); }
+}
+
+function isInsideDirectory(candidate, directory, platform = process.platform) {
+  let left = tryRealpath(directory);
+  let right = tryRealpath(candidate);
+  if (platform === 'win32') {
+    left = left.toLowerCase();
+    right = right.toLowerCase();
+  }
+  const rel = path.relative(left, right);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
@@ -56,12 +66,14 @@ function findOfficialAgy({ requested, installDir, env = process.env, platform = 
     if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
       throw new Error(`找不到指定的官方 agy：${requested}`);
     }
-    if (isInsideDirectory(resolved, installDir)) {
+    const real = tryRealpath(resolved);
+    if (isInsideDirectory(real, installDir, platform)) {
       throw new Error('请选择官方 agy，不能将 Lab 副本作为更新源。');
     }
-    return resolved;
+    return real;
   }
-  const names = platform === 'win32' ? ['agy.exe', 'agy.cmd', 'agy'] : ['agy'];
+  // Windows requires the native agy.exe PE binary (install_cli.py patches it directly, and .cmd shims fail execFile with EINVAL).
+  const names = platform === 'win32' ? ['agy.exe'] : ['agy'];
   const entries = (env.PATH || '').split(path.delimiter).filter(Boolean);
   for (const dir of entries) {
     for (const name of names) {
@@ -69,7 +81,7 @@ function findOfficialAgy({ requested, installDir, env = process.env, platform = 
       try {
         if (!fs.statSync(candidate).isFile()) continue;
         const resolved = fs.realpathSync(candidate);
-        if (isInsideDirectory(resolved, installDir)) continue;
+        if (isInsideDirectory(resolved, installDir, platform)) continue;
         return resolved;
       } catch { /* continue */ }
     }
@@ -271,7 +283,11 @@ async function runCliUpdate(args, {
       installScript,
       '--source', officialAgy,
       '--update-dir', directory,
-    ], { env, timeout: 120000, windowsHide: true });
+    ], {
+      env: { ...env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+      timeout: 120000,
+      windowsHide: true,
+    });
     if (result.stdout) stdout.write(result.stdout);
     writeCache(dataDir, {
       checkedAt: Date.now(),

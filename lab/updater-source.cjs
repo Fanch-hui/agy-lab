@@ -176,7 +176,6 @@ function sourceCandidates({ savedSourcePath, platform = process.platform, env = 
       const bin = path.join(dir, 'antigravity');
       if (fs.existsSync(bin)) {
         try { candidates.push(path.dirname(fs.realpathSync(bin))); } catch { candidates.push(dir); }
-        break;
       }
     }
     candidates.push('/opt/Antigravity', '/opt/antigravity', path.join(homeDir, '.local', 'opt', 'Antigravity'));
@@ -196,7 +195,7 @@ async function findLocalSource(options = {}) {
 function statToken(file, optional = false) {
   try {
     const st = rawFs.statSync(file);
-    return st.size > 0 ? `${st.size}:${Math.trunc(st.mtimeMs)}` : null;
+    return (st.isDirectory() || st.size > 0) ? `${st.size}:${Math.trunc(st.mtimeMs)}` : null;
   } catch {
     return optional ? 'missing' : null;
   }
@@ -208,16 +207,19 @@ function fingerprintOfficialSource(sourcePath, platform = process.platform, expe
   if (platform === 'darwin') {
     const plist = path.join(resolved, 'Contents', 'Info.plist');
     const asar = path.join(resolved, 'Contents', 'Resources', 'app.asar');
+    const unpacked = path.join(resolved, 'Contents', 'Resources', 'app.asar.unpacked');
     const server = path.join(resolved, 'Contents', 'Resources', 'bin', 'language_server');
     const plistTok = statToken(plist);
     const asarTok = statToken(asar);
-    if (!plistTok || !asarTok) return null;
+    const serverTok = statToken(server);
+    if (!plistTok || !asarTok || !serverTok) return null;
     const asarVersion = readAsarPackageVersion(asar);
     if (!asarVersion || (expectedVersion && asarVersion !== expectedVersion)) return null;
-    return `${asarVersion}|${plistTok}|${asarTok}|${statToken(server, true)}`;
+    return `${asarVersion}|${plistTok}|${asarTok}|${serverTok}|${statToken(unpacked, true)}`;
   }
   const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
   const asar = path.join(resolved, 'resources', 'app.asar');
+  const unpacked = path.join(resolved, 'resources', 'app.asar.unpacked');
   const server = path.join(resolved, 'resources', 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server');
   const exeTok = statToken(exe);
   const asarTok = statToken(asar);
@@ -225,13 +227,19 @@ function fingerprintOfficialSource(sourcePath, platform = process.platform, expe
   if (!exeTok || !asarTok || !serverTok) return null;
   const asarVersion = readAsarPackageVersion(asar);
   if (!asarVersion || (expectedVersion && asarVersion !== expectedVersion)) return null;
-  return `${asarVersion}|${exeTok}|${asarTok}|${serverTok}`;
+  return `${asarVersion}|${exeTok}|${asarTok}|${serverTok}|${statToken(unpacked, true)}`;
 }
 
-function cleanOfficialEnv(env = process.env) {
+const LINUX_LOADER_ENV_KEYS = new Set([
+  'APPIMAGE', 'APPDIR', 'OWD', 'ARGV0', 'LD_LIBRARY_PATH', 'LD_PRELOAD', 'ELECTRON_NO_ASAR', 'NODE_OPTIONS',
+]);
+
+function cleanOfficialEnv(env = process.env, platform = process.platform) {
   const next = {};
   for (const [key, value] of Object.entries(env)) {
-    if (key === 'ELECTRON_RUN_AS_NODE' || key === 'CLOUD_CODE_URL' || key.startsWith('AGY_LAB_')) continue;
+    const upper = platform === 'win32' ? key.toUpperCase() : key;
+    if (upper === 'ELECTRON_RUN_AS_NODE' || upper === 'CLOUD_CODE_URL' || upper.startsWith('AGY_LAB_')) continue;
+    if (platform === 'linux' && LINUX_LOADER_ENV_KEYS.has(key)) continue;
     next[key] = value;
   }
   return next;
@@ -249,8 +257,9 @@ async function launchOfficialSource(sourcePath, platform = process.platform) {
   const exe = path.join(inspected.path, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
   await new Promise((resolve, reject) => {
     const child = spawn(exe, [], {
-      cwd: inspected.path,
-      env: cleanOfficialEnv(),
+      // Avoid holding an open handle on Windows' official install dir while NSIS upgrades it.
+      cwd: platform === 'win32' ? os.tmpdir() : inspected.path,
+      env: cleanOfficialEnv(process.env, platform),
       detached: true,
       stdio: 'ignore',
     });

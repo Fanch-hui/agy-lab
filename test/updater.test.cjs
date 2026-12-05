@@ -578,3 +578,72 @@ test('createElectronFetch does not emit unhandled TimeoutError on unconsumed 404
   await new Promise(resolve => setTimeout(resolve, 80));
   assert.equal(res.body.destroyed, true);
 });
+
+test('createElectronFetch rejects promptly on premature abort/close, downloadVerifiedFile cancels non-2xx, and cli-update skips .cmd on win32', async t => {
+  const dir = makeTempDir(t);
+  const { EventEmitter } = require('node:events');
+  const cliUpdate = require('../lab/cli-update.cjs');
+  const mockNet = {
+    request() {
+      const req = new EventEmitter();
+      req.setHeader = () => {};
+      req.abort = () => {};
+      req.end = () => {
+        setImmediate(() => {
+          const res = new EventEmitter();
+          res.statusCode = 200;
+          res.headers = {};
+          req.emit('response', res);
+          setImmediate(() => {
+            res.emit('data', Buffer.from('{"partial":'));
+            res.emit('aborted');
+            res.emit('close');
+          });
+        });
+      };
+      return req;
+    },
+  };
+  const electronFetch = swapMod.createElectronFetch(mockNet);
+  const response = await electronFetch('https://github.com/Fanch-hui/agy-lab/releases/latest/download/update-manifest.json');
+  await assert.rejects(() => response.json(), /响应连接已中断|响应流已关闭/);
+
+  let cancelled = false;
+  await assert.rejects(
+    () => core.downloadVerifiedFile(
+      'https://github.com/Fanch-hui/agy-lab/releases/download/v0.9.6/Antigravity-Lab-Installer-Lite.zip',
+      path.join(dir, 'out.zip'),
+      {
+        expectedSha256: 'a'.repeat(64),
+        fetchImpl: async () => ({
+          ok: false,
+          status: 404,
+          headers: new Headers(),
+          body: { cancel: () => { cancelled = true; } },
+        }),
+      },
+    ),
+    /HTTP 404/,
+  );
+  assert.equal(cancelled, true);
+
+  const winDir = path.join(dir, 'win-path');
+  const labInstall = path.join(dir, 'real-lab');
+  const labLink = path.join(dir, 'link-lab');
+  fs.mkdirSync(winDir, { recursive: true });
+  fs.mkdirSync(labInstall, { recursive: true });
+  fs.symlinkSync(labInstall, labLink);
+  fs.writeFileSync(path.join(winDir, 'agy.cmd'), '@echo off\r\n');
+  fs.writeFileSync(path.join(winDir, 'agy.exe'), 'MZ');
+  const foundWin = cliUpdate.findOfficialAgy({
+    installDir: labLink,
+    env: { PATH: winDir },
+    platform: 'win32',
+  });
+  assert.equal(path.basename(foundWin), 'agy.exe');
+  fs.writeFileSync(path.join(labInstall, 'agy'), '#!/bin/sh\n');
+  assert.throws(
+    () => cliUpdate.findOfficialAgy({ requested: path.join(labLink, 'agy'), installDir: labInstall, platform: 'darwin' }),
+    /不能将 Lab 副本作为更新源/,
+  );
+});
