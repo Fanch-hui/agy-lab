@@ -21,6 +21,7 @@ from bundle_base import (
 from bundle_context import patch_context_cap
 from bundle_linux_server import bundle_linux_server
 from bundle_login import patch_login, strip_pe_signature
+from bundle_source_check import source_asar_hash_hint, source_component_hash_hint
 from renderer_patch import patch_renderer
 
 
@@ -107,13 +108,17 @@ def validate_installer(installer, version):
 
 
 def identify_source_version(source):
-    archive_digest = sha256_file(source / "resources" / "app.asar")
+    archive = source / "resources" / "app.asar"
+    archive_digest = sha256_file(archive)
     versions = [
         version for version, hashes in WINDOWS_INPUT_SHA256.items()
         if hashes["app.asar"] == archive_digest
     ]
     if len(versions) != 1:
-        raise RuntimeError("resources\\app.asar does not match a supported official Windows x64 SHA-256")
+        raise RuntimeError(
+            "resources\\app.asar does not match a supported official Windows x64 SHA-256\n"
+            + source_asar_hash_hint(archive, WINDOWS_INPUT_SHA256, archive_digest)
+        )
     return versions[0]
 
 
@@ -132,7 +137,8 @@ def identify_verified_source(source):
         if actual != expected_hash:
             raise RuntimeError(
                 f"resources\\{display_path} SHA-256 mismatch: "
-                f"expected {expected_hash}, found {actual}"
+                f"expected {expected_hash}, found {actual}\n"
+                + source_component_hash_hint()
             )
     bin_dir = resources / "bin"
     key_bin_files = sorted(
@@ -155,7 +161,8 @@ def identify_verified_source(source):
     if unpacked_digest != expected_unpacked_digest:
         raise RuntimeError(
             "resources\\app.asar.unpacked SHA-256 tree mismatch: "
-            f"expected {expected_unpacked_digest}, found {unpacked_digest}"
+            f"expected {expected_unpacked_digest}, found {unpacked_digest}\n"
+            + source_component_hash_hint()
         )
     return version
 

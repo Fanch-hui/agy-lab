@@ -7,6 +7,11 @@ const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dial
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
 const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
+const proxy = require('./proxy-desktop.cjs').initProxy(app, session);
+const mcpImport = require('./mcp-import.cjs');
+const restarter = require('./ls-restart.cjs');
+const localConfig = () => path.join(app.getPath('userData'), 'gemini', 'config');
+const labMcpFile = () => path.join(localConfig(), 'mcp_config.json');
 require('./zh.cjs').enableChinese(app, session);
 require('./powertools.cjs').enablePowertools(app, session, ipcMain);
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
@@ -164,6 +169,19 @@ register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: history.activeMode() }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
+register('proxy-state', proxy.getProxyState);
+register('set-proxy', input => proxy.saveProxySettings(input));
+register('refresh-proxy', proxy.refreshSystemProxy);
+register('mcp-import-preview', text => mcpImport.inspectMcpJson(text, labMcpFile()));
+register('mcp-import-apply', (text, names) => {
+  const apply = () => mcpImport.importMcpJson(text, names, labMcpFile());
+  return require('./wsl.cjs').isActive() ? apply() : restarter.restartWith(apply);
+});
+register('open-lab-config-dir', async () => {
+  const directory = localConfig();
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (await shell.openPath(directory)) throw new Error('无法打开 Lab 配置目录。');
+});
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();

@@ -1,4 +1,5 @@
 'use strict';
+const { proxyFetch } = require('./proxy-transport.cjs');
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -96,7 +97,7 @@ async function requireDesktopScope(token, fetchImpl, signal) {
   }
 }
 
-async function exchangeGoogleRefreshToken(refreshToken, { client = desktopClient, fetchImpl = fetch, signal, onRotation } = {}) {
+async function exchangeGoogleRefreshToken(refreshToken, { client = desktopClient, fetchImpl = proxyFetch, signal, onRotation } = {}) {
   if (typeof refreshToken !== 'string' || !refreshToken) throw new Error('缺少 Refresh Token。');
   if (typeof client?.client_id !== 'string' || !client.client_id) {
     throw new Error('这份构建未配置 Google OAuth 客户端，无法导入 Refresh Token；请使用官方安装器或通过「添加 Google 账号」登录。');

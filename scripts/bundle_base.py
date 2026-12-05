@@ -332,7 +332,8 @@ def patch_language_server(app_root, *, wsl_nat=False):
         )
         lab_startup = f"""
     const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
-    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;"""
+    const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;
+    const labProxyEnv = wsl ? null : await require('./lab/proxy-desktop.cjs').languageServerProxyEnv(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);"""
         startup_anchors = (
             "    const loginShellEnv = await shellEnvReads.take();",
             # 2.38.0 reads the login shell and the WSL server environment together.
@@ -357,7 +358,8 @@ def patch_language_server(app_root, *, wsl_nat=False):
             source,
             "        const env = { ...process.env, ...loginShellEnv };",
             """        const env = { ...process.env, ...loginShellEnv };
-        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'agy-lab';""",
+        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'agy-lab';
+        if (labProxyEnv) require('./lab/proxy-desktop.cjs').applyEnv(env, labProxyEnv);""",
             "language-server environment",
         )
         source = replace_once(

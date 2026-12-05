@@ -27,4 +27,10 @@ contextBridge.exposeInMainWorld('modelConnections', {
   setSubscriptionSpeed: (id, speed, enabled) => ipcRenderer.invoke('agy-lab:set-subscription-speed', id, speed, enabled),
   historyMode: () => ipcRenderer.invoke('agy-lab:history-mode'),
   setHistoryMode: mode => ipcRenderer.invoke('agy-lab:set-history-mode', mode),
+  proxyState: () => ipcRenderer.invoke('agy-lab:proxy-state'),
+  setProxy: input => ipcRenderer.invoke('agy-lab:set-proxy', input),
+  refreshProxy: () => ipcRenderer.invoke('agy-lab:refresh-proxy'),
+  mcpImportPreview: text => ipcRenderer.invoke('agy-lab:mcp-import-preview', text),
+  mcpImportApply: (text, names) => ipcRenderer.invoke('agy-lab:mcp-import-apply', text, names),
+  openLabConfigDir: () => ipcRenderer.invoke('agy-lab:open-lab-config-dir'),
 });

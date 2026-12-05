@@ -9,6 +9,7 @@ const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { verifyRenewedGoogleProfile } = require('./google-backup.cjs');
 const { AICODE_SCOPE } = require('./google-oauth.cjs');
+const { applyProxyEnv } = require('./proxy-config.cjs');
 
 const FILE_STORAGE_READY = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const LEGACY_FILE_STORAGE_READY = 'Using file-based token storage because SSH session detected';
@@ -30,9 +31,10 @@ function clearPreviousRenewal(userData) {
   }
 }
 
-function isolatedEnvironment(home, csrf, legacyFileMode) {
-  const allowed = /^(systemroot|windir|https_proxy|http_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
+function isolatedEnvironment(home, csrf, legacyFileMode, proxyEnv) {
+  const allowed = /^(systemroot|windir|https_proxy|http_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name)));
+  applyProxyEnv(inherited, proxyEnv);
   return {
     ...inherited,
     HOME: home,
@@ -172,8 +174,9 @@ function checkReportedScopes(auth) {
 function createNativeRenewal({ userData, executable, args, legacyFileMode = false,
   requestStatus = nativeAccountRequest.bind(null, 'GetAuthStatus'),
   requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus'),
-  verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000 }) {
+  verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000, resolveProxyEnv }) {
   return async (refreshToken, { savedProfile, onRotation }) => {
+    const proxyEnv = await resolveProxyEnv?.();
     const parent = renewalDirectory(userData);
     let root;
     try {
@@ -194,7 +197,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       const storageMessage = legacyFileMode ? LEGACY_FILE_STORAGE_READY : FILE_STORAGE_READY;
       const child = spawn(executable, [
         ...args, '--gemini_dir', path.join(root, 'gemini'), '--exit_on_stdin_close',
-      ], { cwd: root, env: isolatedEnvironment(root, csrf, legacyFileMode),
+      ], { cwd: root, env: isolatedEnvironment(root, csrf, legacyFileMode, proxyEnv),
         windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       const closed = new Promise(resolve => child.once('close', resolve));
       child.stdin.on('error', () => { /* Process exit may close the liveness pipe first. */ });
@@ -265,6 +268,7 @@ function refreshWithLanguageServer(refreshToken, options) {
   const args = baseLsArgs({ ideVersion, httpsServerPort: 0, appDataDir: 'agy-lab' });
   return createNativeRenewal({
     userData: app.getPath('userData'), executable: LS_BINARY, args, legacyFileMode,
+    resolveProxyEnv: () => require('./proxy-desktop.cjs').languageServerProxyEnv(),
   })(refreshToken, options);
 }
 

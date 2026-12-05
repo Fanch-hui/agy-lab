@@ -92,6 +92,12 @@ A planner picked by name stays with that conversation when you reopen it or rest
 
 API keys, ChatGPT OAuth credentials, and saved Google account copies are stored in Lab's user data directory via Electron `safeStorage`: macOS uses the system Keychain, Windows uses DPAPI, and Linux protection depends on the system keyring selected by Electron. On Linux, if the backend is `basic_text`, credentials can still be saved with weaker local protection, and the **Accounts & Model Connections…** window explicitly warns about it. See [SECURITY.md](SECURITY.md) for further security boundaries and vulnerability reporting instructions.
 
+## Network Proxy
+
+Under **Accounts and Model Connections → Network Proxy**, Lab follows the system proxy by default. Use an already configured system proxy or enter an unauthenticated HTTP, HTTPS, or SOCKS5 proxy; TUN is not required. After changing the system proxy, use **Detect again** to refresh the local language server. Loopback stays direct, existing process proxy settings take precedence, and Lab does not silently fall back to a direct connection when proxy resolution or connection fails. This setting does not change the original app, OS settings, or WSL/SSH remote language server proxy configuration.
+
+The standalone CLI uses `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` for model and subscription requests. It does not read desktop Lab settings.
+
 ## Multiple Accounts
 
 Both Google and ChatGPT allow keeping multiple accounts signed in, with one "current" account active at a time that you switch manually. Management lives in the **Accounts & Model Connections…** window.
@@ -152,6 +158,12 @@ python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-La
 ```
 
 Release packages accept only Powertools sources with a registered digest. Desktop packages in the same release must all include or all omit Powertools. Local builds can still use a checkout of your choice with `--powertools <directory>`.
+
+## Importing MCP Configuration and Installing Plugins
+
+Under **Accounts and Model Connections → MCP & Plugins**, paste or select MCP JSON you have already cleared of credentials. Preview the entries and choose what to import. The import writes only to local Lab, never overwrites a server with the same name, and does not carry over tool approvals. Environment variables and headers accept only empty strings or variable placeholders. Configure credentials separately in Lab, and import only commands and endpoints you trust.
+
+Lab does not automatically read or sync the original app’s MCP configuration, plugins, or sign-ins. Reinstall plugins from within Lab and sign in there as needed.
 
 ## Local Build
 

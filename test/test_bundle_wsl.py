@@ -326,7 +326,8 @@ async function shouldRestart(code, signal) {
     markIntentionalTermination(false);
     await startLanguageServer(0, 'test-csrf', { ...options, wsl: null });
     assert.ok(lastSpawn.args.includes('--host_bridge_url=http://127.0.0.1:8005'));
-    assert.notEqual(lastSpawn.env.HTTP_PROXY, 'http://127.0.0.1:8007');
+    assert.equal(lastSpawn.env.HTTP_PROXY, 'http://127.0.0.1:8010');
+    assert.equal(require('./lab/proxy-desktop.cjs').calls, 1);
     assert.equal(relay.sessions.length, 4);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -341,6 +342,14 @@ async function shouldRestart(code, signal) {
             (runtime / "lab" / "cloud-desktop.cjs").write_text(
                 "exports.cloudEndpoint = async () => 'http://127.0.0.1:8000';", encoding="utf-8",
             )
+            (runtime / "lab" / "proxy-desktop.cjs").write_text("""
+exports.calls = 0;
+exports.languageServerProxyEnv = async () => {
+    exports.calls++;
+    return { env: { HTTP_PROXY: 'http://127.0.0.1:8010' } };
+};
+exports.applyEnv = (env, descriptor) => Object.assign(env, descriptor.env);
+""", encoding="utf-8")
             (runtime / "lab" / "wsl.cjs").write_text("""
 exports.sessions = [];
 exports.prepareServer = async (...requested) => {

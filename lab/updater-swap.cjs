@@ -6,6 +6,7 @@ try { rawFs = require('original-fs'); } catch { /* plain Node runtime */ }
 const path = require('node:path');
 const { execFile, execFileSync, spawn } = require('node:child_process');
 const { PassThrough } = require('node:stream');
+const { parsePacResult, proxyEnvFor } = require('./proxy-config.cjs');
 
 const RESULT_FILE = 'last-result.json';
 const PLAN_FILE = 'swap-plan.json';
@@ -247,17 +248,11 @@ function runUpdateBuild(pythonCmd, scriptPath, args, env, logStream, { signal, o
 
 async function resolveProxyEnv(resolveProxy, urls) {
   if (typeof resolveProxy !== 'function') return {};
+  if (Object.keys(process.env).some(name => /^(https?|all)_proxy$/i.test(name) && process.env[name])) return {};
   for (const url of urls) {
-    try {
-      const result = await resolveProxy(url);
-      const entry = String(result || '').split(';').map(part => part.trim()).find(part =>
-        /^PROXY\s+/i.test(part) || /^HTTPS\s+/i.test(part));
-      if (!entry) continue;
-      const [scheme, hostPort] = entry.split(/\s+/);
-      if (!hostPort) continue;
-      const proxyUrl = `${scheme.toUpperCase() === 'HTTPS' ? 'https' : 'http'}://${hostPort}`;
-      return { HTTPS_PROXY: proxyUrl, https_proxy: proxyUrl, HTTP_PROXY: proxyUrl, http_proxy: proxyUrl };
-    } catch { /* ignore */ }
+    const route = parsePacResult(await resolveProxy(url));
+    if (route.type === 'direct') continue;
+    return proxyEnvFor(route, process.env.no_proxy || process.env.NO_PROXY);
   }
   return {};
 }

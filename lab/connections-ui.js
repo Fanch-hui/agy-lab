@@ -27,6 +27,8 @@ function updateControls() {
   $('googleImport').querySelectorAll('button, textarea, select, input[type="file"]').forEach(control => { control.disabled = busy; });
   $('googleBackupRows').inert = busy;
   $('historyMode').disabled = busy;
+  $('proxySettings').inert = busy;
+  $('mcpSettings').inert = busy;
   $('baseUrl').disabled = busy || sourceMode !== 'custom';
   $('apiKey').disabled = busy || sourceMode !== 'custom';
   $('fetchModels').disabled = busy || (sourceMode === 'siwc' && !activeAccount()?.sharing);

@@ -17,6 +17,7 @@ from bundle_base import (
 from bundle_linux_server import (
     LINUX_SERVER_NAME, LINUX_X64_SERVER_SHA256, patch_linux_server, write_linux_server_metadata,
 )
+from bundle_source_check import source_asar_hash_hint, source_component_hash_hint
 from renderer_patch import patch_renderer
 
 
@@ -34,11 +35,14 @@ LINUX_APP_SHA256 = {
 def identify_source_version(source):
     if not (source / "antigravity").is_file():
         raise RuntimeError("The source must be an extracted Linux x64 Antigravity directory")
-    resources = source / "resources"
-    archive_digest = sha256_file(resources / "app.asar")
+    archive = source / "resources" / "app.asar"
+    archive_digest = sha256_file(archive)
     versions = [version for version, digest in LINUX_APP_SHA256.items() if digest == archive_digest]
     if len(versions) != 1:
-        raise RuntimeError("resources/app.asar does not match a supported official Linux x64 SHA-256")
+        raise RuntimeError(
+            "resources/app.asar does not match a supported official Linux x64 SHA-256\n"
+            + source_asar_hash_hint(archive, LINUX_APP_SHA256, archive_digest)
+        )
     return versions[0]
 
 
@@ -49,7 +53,10 @@ def identify_verified_source(source):
     actual = sha256_file(server)
     expected = LINUX_X64_SERVER_SHA256[version]
     if actual != expected:
-        raise RuntimeError(f"resources/bin/{LINUX_SERVER_NAME} SHA-256 mismatch: expected {expected}, found {actual}")
+        raise RuntimeError(
+            f"resources/bin/{LINUX_SERVER_NAME} SHA-256 mismatch: expected {expected}, found {actual}\n"
+            + source_component_hash_hint()
+        )
     unpacked = resources / "app.asar.unpacked"
     if not unpacked.is_dir():
         raise RuntimeError("Missing official input directory: resources/app.asar.unpacked")
@@ -57,7 +64,8 @@ def identify_verified_source(source):
     if actual != ANTIGRAVITY_UNPACKED_TREE_SHA256:
         raise RuntimeError(
             "resources/app.asar.unpacked SHA-256 tree mismatch: "
-            f"expected {ANTIGRAVITY_UNPACKED_TREE_SHA256}, found {actual}"
+            f"expected {ANTIGRAVITY_UNPACKED_TREE_SHA256}, found {actual}\n"
+            + source_component_hash_hint()
         )
     return version
 

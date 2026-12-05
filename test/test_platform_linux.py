@@ -244,13 +244,17 @@ class LinuxSourceTest(unittest.TestCase):
 
     def test_rejects_changed_language_server(self):
         self.server.write_bytes(b"tampered")
-        with self.assertRaisesRegex(RuntimeError, "language_server SHA-256 mismatch"):
+        with self.assertRaisesRegex(RuntimeError, "language_server SHA-256 mismatch") as failed:
             identify_verified_source(self.source)
+        self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
+        self.assertIn("不要删除用户数据", str(failed.exception))
 
     def test_rejects_changed_unpacked_tree(self):
         self.unpacked.write_bytes(b"tampered")
-        with self.assertRaisesRegex(RuntimeError, r"app\.asar\.unpacked SHA-256 tree mismatch"):
+        with self.assertRaisesRegex(RuntimeError, r"app\.asar\.unpacked SHA-256 tree mismatch") as failed:
             identify_verified_source(self.source)
+        self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
+        self.assertIn("不要删除用户数据", str(failed.exception))
 
 
 class LinuxVersionAndArchiveTest(unittest.TestCase):

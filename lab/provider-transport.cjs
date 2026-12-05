@@ -1,4 +1,5 @@
 'use strict';
+const { proxyFetch } = require('./proxy-transport.cjs');
 
 const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
@@ -60,7 +61,7 @@ function transportError(error, { avoidReplay, beforeSending, retriedReadReset })
 }
 
 async function postStream(url, init, {
-  fetch: send = fetch, delay = RETRY_DELAY_MS, avoidReplay = false, onPost, onTransportFailure,
+  fetch: send = proxyFetch, delay = RETRY_DELAY_MS, avoidReplay = false, onPost, onTransportFailure,
 } = {}) {
   let retriedReadReset = false;
   for (let attempt = 1; ; attempt += 1) {
