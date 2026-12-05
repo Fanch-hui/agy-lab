@@ -45,6 +45,7 @@ MACOS_CLI_1_5_16 = MacLayout(
         MacLoad(0xB58A64, "e491019084dc1791650280d2", 4, "plugin"),    # (*pluginKeychain).Set
         MacLoad(0xB562A4, "438c01d0638c2391640180d2", 3, "account"),   # authstore.pluginFallbackPath
         MacLoad(0xB57358, "438c01b0638c2391640180d2", 3, "account"),   # authstore.scopeFilePath
+        MacLoad(0xDD1AD8, "637801f0638c2391640180d2", 3, "account"),    # sandboxproxy.defaultNeedsAuthCachePath
         MacLoad(0x1EE1C44, "e3ef00f0638c2391610180d2", 3, "account"),  # authclient.NewAuthClient
         MacLoad(0x1EF9724, "23ef00f0638c2391610180d2", 3, "account"),  # cli/backend/auth.defaultTokenStorage
         MacLoad(0x250BB74, "a4be00b0848c23916310849a", 4, "account"),  # cli/acp/auth.NewBackendTokenStore
@@ -68,6 +69,7 @@ MACOS_CLI_1_5_25 = MacLayout(
         MacLoad(0xBCA444, "23c201d063103e91640180d2", 3, "account"),       # authstore.pluginFallbackPath
         MacLoad(0xBCA924, "23c201d063103e91640180d2", 3, "account"),       # authstore.geminiAPIKeyFallbackPath
         MacLoad(0xBCB9E8, "23c201b063103e91640180d2", 3, "account"),       # authstore.scopeFilePath
+        MacLoad(0xE49438, "23ae01f063103e91640180d2", 3, "account"),        # sandboxproxy.defaultNeedsAuthCachePath
         # authclient.NewAuthClient: unified flag, keyring marker, regular and unified accounts.
         MacLoad(0x20A1B04, "601b01f000103e91610180d2", 0, "account"),
         MacLoad(0x20A1CC0, "601b01f000103e91610180d2", 0, "account"),

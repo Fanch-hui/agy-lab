@@ -29,9 +29,11 @@ agy-lab --remote-control        在 Google 模式下用浏览器接管当前交�
 `;
 // The CLI's own default (main.main); enterprise accounts would need cloudcode-pa instead.
 const CLOUD_CODE_UPSTREAM = 'https://daily-cloudcode-pa.googleapis.com';
-// Variables that select another sign-in or endpoint in the official CLI.
+// Variables that select another sign-in, endpoint, or shared server in the official CLI.
 const AUTH_OVERRIDES = ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL', 'GOOGLE_API_KEY', 'AGY_ADC_AUTH',
-  'AGY_LLM_GATEWAY_URL', 'AGY_CLI_CDE_AUTH_ACTION', 'CLOUD_CODE_URL', 'USE_AICODE'];
+  'AGY_LLM_GATEWAY_URL', 'AGY_CLI_CDE_AUTH_ACTION', 'CLOUD_CODE_URL', 'USE_AICODE', 'AICODE_ENDPOINT_URL',
+  'AGY_USE_BAIC_FETCH_CONFIG', 'AGY_USE_BAIC_FETCH_DEFAULT_CONFIG', 'AGY_CDE_ENTERPRISE_AUTH',
+  'AGY_CDE_SEAMLESS_AUTH', 'AGY_ACP_ENABLE_GATEWAY_AUTH', 'AGY_ENABLE_SHARED_SERVER'];
 const MODE_FILE = 'mode.json';
 const MODE_HINT = 'agy-lab mode google   使用 Google 登录，Google 模型与 Lab 模型同在一个会话\n' +
   'agy-lab mode local    只使用 Lab 模型，不需要 Google 登录（默认）';
