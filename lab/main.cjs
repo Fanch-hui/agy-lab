@@ -44,6 +44,7 @@ const accounts = require('./siwc-desktop.cjs');
 const { CHATGPT_USAGE_URL } = require('./chatgpt-quota.cjs');
 const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
 const google = require('./google-accounts.cjs');
+const googleQuota = require('./google-quota-desktop.cjs');
 require('./google-native-refresh.cjs').clearPreviousRenewal(app.getPath('userData'));
 const googleBackup = require('./google-backup.cjs');
 const googleOAuth = require('./google-oauth.cjs');
@@ -57,7 +58,10 @@ if (process.platform === 'linux') {
 }
 
 app.once('ready', () => {
-  const unsubscribe = google.onRenewalChange(() => settingsWindow?.webContents.send('agy-lab:google-renewal-changed'));
+  const unsubscribe = google.onRenewalChange(() => {
+    settingsWindow?.webContents.send('agy-lab:google-renewal-changed');
+    googleQuota.notifyChanged();
+  });
   const unsubscribeSiwcQuota = chatgptQuota.subscribe(() => settingsWindow?.webContents.send('agy-lab:siwc-quota-changed'));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
@@ -133,7 +137,11 @@ function googleEmail(email) {
   return email;
 }
 register('google-accounts', async () => ({ ...await google.list(), importAvailable: googleOAuth.isConfigured() }));
-register('google-switch', email => google.switchTo(googleEmail(email)));
+register('google-switch', async email => {
+  const result = await google.switchTo(googleEmail(email));
+  googleQuota.notifyChanged();
+  return result;
+});
 register('google-add', google.prepareAdd);
 register('google-backup-preview', text => {
   if (!googleOAuth.isConfigured()) throw new Error('此版本未启用 Google 账号导入。');
@@ -161,10 +169,16 @@ register('google-backup-import', async (text, indexes) => {
         results.push({ index, error: error.message });
       }
     }
+    googleQuota.notifyChanged();
     return { ...await google.list(), importAvailable: true, results };
   } finally { pendingRestore = undefined; }
 });
-register('google-remove', email => google.remove(googleEmail(email)));
+register('google-remove', async email => {
+  const target = googleEmail(email);
+  const result = await google.remove(target);
+  googleQuota.removeAccount(target);
+  return result;
+});
 register('storage-warning', () => process.platform === 'linux'
   ? storageWarning(safeStorage.getSelectedStorageBackend(), app.getPath('userData')) : undefined);
 register('list', () => connections.describeConnections().map(row => ({

@@ -213,6 +213,11 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /'contextRing','composerQuota'/);
   assert.match(panelsSrc, /stageUpdates/);
   assert.match(panelsSrc, /MIT 许可/);
+  assert.match(panelsSrc, /agy-lab-google-accounts-quota/);
+  assert.match(panelsSrc, /agy-lab-chatgpt-quota-section/);
+  assert.match(panelsSrc, /agy-overview-source-filter/);
+  assert.match(panelsSrc, /agy-overview-source-breakdown/);
+  assert.match(panelsSrc, /const labModelSource=model=>/);
   assert.match(panelsSrc, /globalThis\.__agyLabManaged&&\(sec\.category==='beta'\|\|labHiddenSections\.has\(sec\.id\)\)\)continue/);
   const recoveryCopy = /'data-testid':'agy-custom-css-safety-hint'\},\s*text\(([^\n]+)\)/.exec(panelsSrc)?.[1];
   assert.match(recoveryCopy, /AGY Lab 数据目录中的 powertools\/custom\.css/);
@@ -272,9 +277,12 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const replies = new Map();
   let injectedSource = '';
   let quotaReadForces = [];
+  let labQuotaReadForces = [];
+  let recordedGoogleSnapshots = [];
   let usageOpened = 0;
   let quotaListener = null;
   const pushedQuotaScripts = [];
+  const pushedLabQuotaScripts = [];
   const sampleOverview = {
     accountId: 'default',
     email: 'dev@example.com',
@@ -283,6 +291,16 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     fiveHour: { remainingFraction: 0.72, resetsAt: Math.floor(Date.now() / 1000) + 7200 },
     weekly: { remainingFraction: 0.85, resetsAt: Math.floor(Date.now() / 1000) + 172800 },
     localUsage: { window5h: { requests: 2, inputTokens: 10000, outputTokens: 500 }, window7d: { requests: 2, inputTokens: 10000, outputTokens: 500 } },
+  };
+  const sampleLabQuota = {
+    chatgpt: { bridgeEnabled: true, bridgeStatus: 'ok', accounts: [{ ...sampleOverview, status: 'connected', sharing: true, active: true }] },
+    google: {
+      supported: true,
+      accounts: [
+        { email: 'alpha@gmail.com', current: true, planName: 'Google AI Pro', groups: [] },
+        { email: 'beta@gmail.com', current: false, planName: 'Google AI Pro', groups: [] },
+      ],
+    },
   };
   const hub = makeFakeContents({
     id: 7,
@@ -300,6 +318,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       if (script.includes('__agyPowertoolsSetCodexQuota')) {
         pushedQuotaScripts.push(script);
       }
+      if (script.includes('__agyPowertoolsSetLabQuota')) {
+        pushedLabQuotaScripts.push(script);
+      }
       const recv = /globalThis\.__agyPowertoolsReceive\?\.\((\d+),([\s\S]+)\)\n;void 0;$/.exec(script);
       if (recv) {
         replies.set(Number(recv[1]), JSON.parse(recv[2]));
@@ -313,6 +334,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     zhFile: path.join(dir, 'no-zh.js'),
     labChatgptQuota: {
       read: async ({ force } = {}) => { quotaReadForces.push(Boolean(force)); return sampleOverview; },
+      readAll: async ({ force } = {}) => { labQuotaReadForces.push(Boolean(force)); return sampleLabQuota; },
+      recordGoogle: async snapshot => { recordedGoogleSnapshots.push(snapshot); return snapshot; },
+      readGoogleEmails: async () => ['alpha@gmail.com', 'beta@gmail.com'],
       subscribe: fn => { quotaListener = fn; return () => { quotaListener = null; }; },
       openUsage: async () => { usageOpened += 1; },
     },
@@ -442,8 +466,33 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.deepEqual(quotaReadForces, [true]);
 
   assert.equal(typeof quotaListener, 'function');
-  quotaListener({ overview: sampleOverview });
+  quotaListener({ overview: sampleOverview, labQuota: sampleLabQuota });
   assert.ok(pushedQuotaScripts.some(s => s.includes('"planLabel":"Pro"')));
+  assert.ok(pushedLabQuotaScripts.some(s => s.includes('alpha@gmail.com') && s.includes('beta@gmail.com')));
+
+  // Google-only update pushes labQuota without needlessly re-broadcasting Codex overview.
+  const prevOverviewCount = pushedQuotaScripts.length;
+  quotaListener({ labQuota: sampleLabQuota });
+  assert.equal(pushedQuotaScripts.length, prevOverviewCount);
+  assert.equal(pushedLabQuotaScripts.length, 2);
+
+  const labQuotaRes = await callRpc('labQuota.read', { force: true });
+  assert.equal(labQuotaRes.labManaged, true);
+  assert.equal(labQuotaRes.google.accounts.length, 2);
+  assert.equal(labQuotaRes.chatgpt.accounts[0].planLabel, 'Pro');
+  assert.deepEqual(labQuotaReadForces, [true]);
+
+  const recordRes = await callRpc('labQuota.recordGoogle', {
+    snapshot: { email: 'alpha@gmail.com', planName: 'Google AI Pro', groups: [{ displayName: 'Gemini', buckets: [] }], syncedAtMs: 1234 },
+  });
+  assert.equal(recordRes.ok, true);
+  assert.equal(recordedGoogleSnapshots.length, 1);
+  assert.equal(recordedGoogleSnapshots[0].email, 'alpha@gmail.com');
+
+  const dashRes = await callRpc('dashboard', { accountKey: 'alpha@gmail.com' });
+  assert.ok(Array.isArray(dashRes.accountEmails));
+  assert.ok(dashRes.accountEmails.includes('alpha@gmail.com'));
+  assert.ok(dashRes.accountEmails.includes('beta@gmail.com'));
 
   const openUsageRes = await callRpc('codexQuota.openUsage');
   assert.equal(openUsageRes.ok, true);

@@ -10,6 +10,7 @@ const { pathToFileURL } = require('node:url');
 const { createElectronBridge } = require('./powertools-electron.cjs');
 const { CHATGPT_USAGE_URL } = require('./chatgpt-quota.cjs');
 const chatgptQuotaDesktop = require('./chatgpt-quota-desktop.cjs');
+const googleQuotaDesktop = require('./google-quota-desktop.cjs');
 
 const POWERTOOLS_DIR = path.join(__dirname, 'powertools');
 const ZH_RUNTIME_FILE = path.join(__dirname, 'zh-runtime.js');
@@ -183,11 +184,32 @@ function enablePowertools(app, session, ipcMain, options = {}) {
     const labChatgptQuota = options.labChatgptQuota ?? (process.versions?.electron
       ? {
         read: ({ force = false } = {}) => chatgptQuotaDesktop.getOverviewQuota({ force }),
-        subscribe: listener => chatgptQuotaDesktop.subscribe(listener),
+        readAll: async ({ force = false } = {}) => ({
+          chatgpt: await chatgptQuotaDesktop.getSnapshot({ force }),
+          google: await googleQuotaDesktop.getSnapshot(),
+        }),
+        recordGoogle: payload => googleQuotaDesktop.recordSnapshot(payload),
+        readGoogleEmails: () => googleQuotaDesktop.listEmails(),
+        subscribe: listener => {
+          const offChatgpt = chatgptQuotaDesktop.subscribe(event => {
+            void googleQuotaDesktop.getSnapshot().then(google => {
+              listener({ overview: event?.overview ?? null, labQuota: { chatgpt: event?.snapshot ?? null, google } });
+            }).catch(() => listener({ overview: event?.overview ?? null }));
+          });
+          const offGoogle = googleQuotaDesktop.subscribe(() => {
+            void googleQuotaDesktop.getSnapshot().then(google => {
+              listener({ labQuota: { chatgpt: chatgptQuotaDesktop.peekSnapshot(), google } });
+            }).catch(() => {});
+          });
+          return () => { offChatgpt(); offGoogle(); };
+        },
         openUsage: () => require('electron').shell.openExternal(CHATGPT_USAGE_URL),
       }
       : {
         read: async () => null,
+        readAll: async () => ({ chatgpt: null, google: { supported: false, accounts: [] } }),
+        recordGoogle: () => null,
+        readGoogleEmails: async () => [],
         subscribe: () => () => {},
         openUsage: async () => {},
       });
