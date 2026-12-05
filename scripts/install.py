@@ -207,7 +207,7 @@ def ask_powertools():
     if not sys.stdin.isatty():
         return False
     try:
-        answer = input("是否启用 Agy Powertools 增强界面？[y/N]：").strip().lower()
+        answer = input("是否启用 Agy Powertools（带汉化）增强界面？[y/N]：").strip().lower()
     except EOFError:
         return False
     return answer in {"y", "yes", "是"}
@@ -226,7 +226,7 @@ def ask_ui_choice(*, has_zh, has_powertools):
     print("请选择界面模式（中文界面与 Agy Powertools 互斥，只能二选一）：")
     print("  1. 原版英文界面（默认）")
     print("  2. 中文界面（antigravity-zh）")
-    print("  3. Agy Powertools 增强界面（含多语言、用量统计、会话分支等）")
+    print("  3. Agy Powertools（带汉化）增强界面（含多语言、用量统计、会话分支等）")
     while True:
         try:
             answer = input("请输入选项 [1/2/3]（默认 1）：").strip().lower()
