@@ -12,6 +12,7 @@ const { screenReply } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { siwcRequestTier } = require('./siwc.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
+const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 
 function errorBody(status, message) {
   return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
@@ -112,7 +113,7 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
   };
 }
 
-function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped }) {
+function createNativeRoute({ listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity }) {
   function matches(model) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return typeof model === 'string' && model.startsWith(MODEL_PREFIX);
@@ -185,10 +186,12 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
       }
     }
     const startedAt = performance.now();
+    const conversationId = activity && extractConversationId(envelope);
+    const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: declaredToolNames(original) });
     try {
       await generateWithOfferedTools(generate, {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
-        signal: controller.signal, cache,
+        signal: controller.signal, cache, onPhase: liveActivity?.update,
       }, offered, forward, result);
       response.end();
     } catch (error) {
@@ -207,6 +210,7 @@ function createNativeRoute({ listConnections, getConnection, generate, slotTable
         response.end(prefix + errorBody(400, message) + '\r\n\r\n');
       }
     } finally {
+      liveActivity?.end();
       if (result.transportFailures) result.durationMs = Math.round(performance.now() - startedAt);
     }
     return result;

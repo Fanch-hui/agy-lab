@@ -4,6 +4,10 @@
 const path = require('node:path');
 const { startCloudProxy } = require('./cloud-proxy.cjs');
 const { disableAicodeRouting } = require('./orchestrator-roles.cjs');
+const { createExternalActivityTracker } = require('./external-activity.cjs');
+
+const externalActivity = createExternalActivityTracker();
+globalThis.__agyLabExternalActivity = externalActivity;
 
 let shared;
 let skippedByConnection = new Map();
@@ -32,6 +36,7 @@ function nativeRoute() {
       listConnections: connections.listConnections,
       getConnection: connections.resolveConnection,
       generate,
+      activity: externalActivity,
       slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
       signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
       stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),

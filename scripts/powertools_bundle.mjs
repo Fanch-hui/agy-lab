@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REMOVED_LIB_FILES, STUBBED_LIB_MODULES } from './powertools_stubs.mjs';
 import { adaptExternalModelBackend, adaptExternalModelFrontend } from './powertools_models.mjs';
 import { adaptSpeedCore } from './powertools_speed_adapt.mjs';
+import { adaptExternalProgress } from './powertools_progress_adapt.mjs';
 
 const REQUIRED_SOURCE_FILES = JSON.parse(readFileSync(new URL('./powertools-required.json', import.meta.url), 'utf8'));
 
@@ -568,6 +569,7 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   await adaptFrontendModules(libDir);
   await adaptExternalModelFrontend(libDir, { patchFile, replaceOnce });
   await adaptSpeedCore(libDir, { patchFile, replaceOnce });
+  await adaptExternalProgress(libDir, { patchFile, replaceOnce });
 
   const pkg = JSON.parse(await readFile(path.join(outputDir, 'package.json'), 'utf8'));
   const sourceHash = createHash('sha256').update(rendererSource).digest('hex');

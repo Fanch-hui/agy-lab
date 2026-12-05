@@ -51,17 +51,35 @@ ${badge}      return labCompactBadge;
   return replaceOnce(src, body, components + next, 'SessionStatsDetails');
 }
 
-const SPEED_CARD_CSS = `      .agy-lab-model-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:3px;margin:2px 8px 6px;padding:3px;border-radius:7px;background:color-mix(in srgb,var(--secondary) 65%,transparent);border:1px solid color-mix(in srgb,var(--border) 65%,transparent)}
-      .agy-lab-model-tab{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:100%;padding:2px 6px;border:0;border-radius:5px;background:transparent;color:var(--muted-foreground);font-size:11px;line-height:1.35;cursor:pointer;white-space:nowrap}
-      .agy-lab-model-tab:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 6%,transparent)}
+const SPEED_CARD_CSS = `      .agy-lab-model-tabs,.agy-lab-model-tab-scroll{display:flex;flex-wrap:nowrap;align-items:center;gap:3px;min-width:0}
+      .agy-lab-model-tabs{margin:2px 8px 6px;padding:3px;border-radius:7px;background:color-mix(in srgb,var(--secondary) 65%,transparent);border:1px solid color-mix(in srgb,var(--border) 65%,transparent)}
+      .agy-lab-model-tab-scroll{flex:1;overflow-x:auto;scrollbar-width:thin}
+      .agy-lab-model-tab{display:inline-flex;flex:none;align-items:center;gap:3px;padding:3px 6px;border:0;border-radius:5px;background:transparent;color:var(--muted-foreground);font-size:11px;line-height:1.35;cursor:pointer;white-space:nowrap}
+      .agy-lab-model-tab-name{max-width:10em;overflow:hidden;text-overflow:ellipsis}
       .agy-lab-model-tab[aria-pressed=true]{background:var(--card,var(--background));color:var(--foreground);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.14)}
-      .agy-lab-model-tab .agy-spark-tag,.agy-lab-model-pct{flex:none}
-      .agy-lab-model-pct{opacity:.75}
-      .agy-lab-model-active{width:5px;height:5px;flex:none;border-radius:50%;background:var(--success)}
-      .agy-lab-button-row{width:100%;text-align:left;border-radius:5px}
-      .agy-lab-button-row:hover{background:var(--secondary)}
-      .agy-lab-model-tabs button:focus-visible,.agy-lab-button-row:focus-visible{outline:1px solid var(--primary);outline-offset:-1px}
+      .agy-lab-model-active{width:5px;height:5px;flex:none;border-radius:50%;background:var(--muted-foreground)}
+      .agy-lab-model-active[data-active=true]{background:var(--success)}
+      .agy-lab-model-overview .agy-lab-button-row{width:100%;padding:5px 8px;text-align:left;border:0;border-radius:5px;cursor:pointer}
+      @media (hover:hover){.agy-lab-model-tab:hover,.agy-lab-button-row:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 6%,transparent)}}
+      .agy-lab-model-tabs button:focus-visible,.agy-lab-button-row:focus-visible,.agy-lab-gauge:focus-visible,.agy-lab-speed-plot:focus-visible{outline:1px solid var(--primary);outline-offset:-1px}
+      .agy-lab-model-context{display:flex;align-items:center;gap:5px;font-size:10px;white-space:nowrap}
+      .agy-lab-model-track{display:block;height:2px;border-radius:2px;background:var(--border);overflow:hidden}
+      .agy-lab-model-context .agy-lab-model-track{flex:0 1 40px;min-width:12px}
+      .agy-lab-model-track>span{display:block;height:100%;border-radius:inherit}
+      .agy-lab-context-detail-bar{margin:1px 8px 3px}
       .agy-lab-call-list{max-height:10rem;overflow-y:auto;padding-bottom:3px}
+      [data-testid=agy-session-stats]{--agy-lab-chart:#0a84ff}
+      .agy-lab-gauges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:0 8px 6px}
+      .agy-lab-gauge{display:grid;place-items:center;gap:2px;padding:3px 0 4px;border:1px solid color-mix(in srgb,var(--border) 65%,transparent);border-radius:7px;font-size:11px;font-variant-numeric:tabular-nums}
+      .agy-lab-gauge-graphic{position:relative;width:100%;height:70px;display:grid;place-items:center}
+      .agy-lab-gauge-graphic strong{position:absolute;white-space:nowrap;font-size:13px}
+      .agy-lab-speed-dial{width:min(76px,90%);align-self:start;margin-top:5px}
+      .agy-lab-speed-readout{bottom:2px}
+      .agy-lab-context-ring{width:min(68px,90%)}
+      .agy-lab-speed-section{margin:3px 8px 0;padding:4px 0 2px;border-top:1px solid color-mix(in srgb,var(--border) 65%,transparent);font-size:11px;font-weight:500}
+      .agy-lab-model-overview .agy-lab-speed-section{margin:0;border-top:0;padding-inline:8px}
+      .agy-lab-speed-plot{display:block;width:100%;height:56px;cursor:crosshair}
+      .agy-lab-plot-empty{padding:10px 0;text-align:center;font-size:11px}
 `;
 
 function patchAnalytics(src, replaceOnce) {
@@ -97,7 +115,7 @@ import { labSpeedModelKey } from './lab-speed-session.mjs';`, 'parser speed impo
   return replaceOnce(src, `      tps: generationTimeMs > 0 ? Number((timedOutputTokens * 1000 / generationTimeMs).toFixed(1)) : null,
       peakTps,
       latestTps: speeds.at(-1) ?? null, requestCount: requests.length,`, `      tps: labSpeedSummary.tps, peakTps: labSpeedSummary.peakTps,
-      latestTps: labSpeedSummary.lastTps ?? labSpeedSummary.tps, tpsMode: labSpeedSummary.mode,
+      latestTps: labSpeedSummary.lastTps ?? labSpeedSummary.history.at(-1)?.tps ?? labSpeedSummary.tps, tpsMode: labSpeedSummary.mode,
       requestCount: requests.length,`, 'parser telemetry speed');
 }
 
@@ -121,9 +139,29 @@ function patchHost(src, replaceOnce) {
 }
 
 function patchComposerSpeed(src, replaceOnce) {
+  const icon = '    function SpeedIcon({ tps }) {';
+  src = replaceOnce(src, icon, `    function labComposerFallback(data) {
+      const latest = speed => speed?.lastTps ?? speed?.history?.at(-1)?.tps ?? speed?.tps ?? null;
+      const modelSpeed = data?.labSpeed?.models?.find(model => latest(model.speed) != null)?.speed;
+      const overall = data?.labSpeed?.overall?.speed;
+      const tel = data?.telemetry;
+      return {
+        tps: latest(modelSpeed) ?? latest(overall) ?? tel?.latestTps ?? tel?.tps ?? null,
+        mode: modelSpeed?.mode ?? overall?.mode ?? tel?.tpsMode ?? null,
+      };
+    }
+
+    function labComposerSignature(data) {
+      const signature = globalThis.__agyLabComposerSpeed?.signature(data);
+      if (signature != null) return signature;
+      const { tps, mode } = labComposerFallback(data);
+      return \`\${mode || ''}:\${tps ?? ''}\`;
+    }
+
+${icon}`, 'composer speed fallback');
   src = replaceOnce(src, '      const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;', `      const labComposer = globalThis.__agyLabManaged ? globalThis.__agyLabComposerSpeed : null;
       const labSpeed = labComposer?.resolve(data);
-      const liveSpeed = labSpeed ? labSpeed.iconTps : (globalThis.__agyLabManaged ? (data?.labSpeed?.overall?.speed?.tps ?? stats?.tps ?? null) : (stats?.latestTps ?? stats?.tps ?? null));
+      const liveSpeed = labSpeed ? labSpeed.iconTps : (globalThis.__agyLabManaged ? labComposerFallback(data).tps : (stats?.latestTps ?? stats?.tps ?? null));
       const isDualSpeed = Boolean(labSpeed?.dual);
       const speedTip = isDualSpeed ? labComposer.tooltip(labSpeed, uiText) : undefined;`, 'composer speed dial');
   src = replaceOnce(src, "'aria-label': t('会话统计'), 'data-testid': 'agy-speed-stats-trigger',",
@@ -134,11 +172,11 @@ function patchComposerSpeed(src, replaceOnce) {
           }, isDualSpeed ? h('span', { className: 'inline-flex shrink-0', style: { color: speedColor } }, h(SpeedIcon, { tps: liveSpeed })) : h(SpeedIcon, { tps: liveSpeed }),
             showSpeedLabel && (labSpeed ? labComposer.renderLabel(labSpeed, { h, muted: mutedIndicators, uiText }) : h('span', { className: 'text-sm tabular-nums agy-composer-label' }, \`\${liveSpeed} tok/s\`)))),`, 'composer speed labels');
   src = replaceOnce(src, "options.speedStats ? (tel.latestTps ?? tel.tps ?? '') : ''",
-    "options.speedStats ? (globalThis.__agyLabManaged ? (globalThis.__agyLabComposerSpeed?.signature(d) ?? `${d.labSpeed?.overall?.speed?.mode || ''}:${d.labSpeed?.overall?.speed?.tps ?? tel.tps ?? ''}`) : (tel.latestTps ?? tel.tps ?? '')) : ''",
+    "options.speedStats ? (globalThis.__agyLabManaged ? labComposerSignature(d) : (tel.latestTps ?? tel.tps ?? '')) : ''",
     'composer speed render signature');
   // A per-model value can change without changing the rounded session TPS.
   return replaceOnce(src, "        tel.tps ?? '', tel.peakTps ?? '', tel.latestTps ?? '', tel.cacheHitPercent ?? '',",
-    "        tel.tps ?? '', tel.peakTps ?? '', tel.latestTps ?? '', tel.cacheHitPercent ?? '',\n        globalThis.__agyLabManaged && options.speedStats ? globalThis.__agyLabComposerSpeed?.signature(r) : '',",
+    "        tel.tps ?? '', tel.peakTps ?? '', tel.latestTps ?? '', tel.cacheHitPercent ?? '',\n        globalThis.__agyLabManaged && options.speedStats ? labComposerSignature(r) : '',",
     'composer speed state signature');
 }
 

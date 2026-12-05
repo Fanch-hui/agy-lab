@@ -151,32 +151,36 @@ function assertComposerSpeeds(composer) {
   const h = (tag, props, ...children) => ({ tag, props, children });
   const uiText = (zh, en) => en;
   const options = { h, muted: false, uiText };
-  const planning = { shortName: 'Neon', role: 'planner', speed: { tps: 135.8, mode: 'streaming' } };
-  const execution = { shortName: 'Sol', role: 'executor', active: true, speed: { tps: 19.2, mode: 'effective' } };
+  const planning = { shortName: 'Neon', role: 'planner', speed: { tps: 135.8, lastTps: 142.3, mode: 'streaming' } };
+  const execution = { shortName: 'Sol', role: 'executor', active: true,
+    speed: { tps: 16.2, lastTps: null, history: [{ tps: 14 }, { tps: 19.2 }], mode: 'effective' } };
   const other = { shortName: 'Other', speed: { tps: 40, mode: 'streaming' } };
-  const data = models => ({ labSpeed: { models, overall: { speed: { tps: 62.6, mode: 'streaming' } } } });
+  const data = models => ({ labSpeed: { models, overall: { speed: { tps: 62.6, lastTps: 65, mode: 'streaming' } } } });
 
   const single = data([planning, { ...execution, speed: { tps: null } }]);
   assert.equal(composer.resolve(single).dual, null);
-  assert.equal(composer.signature(single), 'streaming:62.6');
+  assert.equal(composer.signature(single), 'streaming:142.3');
   assert.equal(composer.tooltip(composer.resolve(single), uiText), undefined);
-  assert.deepEqual(composer.renderLabel(composer.resolve(single), options).children, ['62.6 tok/s']);
+  assert.deepEqual(composer.renderLabel(composer.resolve(single), options).children, ['142.3 tok/s']);
+  assert.equal(composer.resolve(data([])).tps, 65);
+  assert.equal(composer.resolve(data([other])).tps, 40);
+  assert.equal(composer.resolve({ telemetry: { latestTps: 27, tps: 30 } }).tps, 27);
 
   const mixed = data([other, execution, planning]);
   const info = composer.resolve(mixed);
   assert.equal(info.dual.map(model => model.role).join('/'), 'planner/executor');
   assert.equal(info.iconTps, 19.2);
-  assert.equal(composer.tooltip(info, uiText), 'Plan Neon: 135.8 tok/s · Exec Sol: ~19.2 tok/s');
+  assert.equal(composer.tooltip(info, uiText), 'Plan Neon: 142.3 tok/s (avg 135.8 tok/s) · Exec Sol: ~19.2 tok/s (avg ~16.2 tok/s)');
   const label = composer.renderLabel(info, options);
   assert.equal(label.props['data-testid'], 'agy-composer-speed-dual');
   const values = Array.from(label.children, child => child.children[0]);
-  assert.deepEqual(values, ['135.8', '/', '~19.2', 'tok/s']);
+  assert.deepEqual(values, ['142.3', '/', '~19.2', 'tok/s']);
   for (const [index, side, tone] of [[0, 'primary', 'success'], [2, 'secondary', 'warning']]) {
     assert.equal(label.children[index].props['data-testid'], `agy-composer-speed-${side}`);
     assert.equal(label.children[index].props.style.color, `var(--${tone})`);
     assert.equal(composer.renderLabel(info, { ...options, muted: true }).children[index].props.style, undefined);
   }
-  for (const [model, change] of [[planning, { speed: { ...planning.speed, tps: 136 } }],
+  for (const [model, change] of [[planning, { speed: { ...planning.speed, lastTps: 146 } }],
     [execution, { speed: { ...execution.speed, mode: 'streaming' } }], [execution, { active: false }],
     [execution, { shortName: 'Terra' }]]) {
     const changed = data([other, execution, planning].map(item => item === model ? { ...item, ...change } : item));
@@ -228,6 +232,39 @@ function writeSpeedFixture(DatabaseSync, appDataDir, conversationId) {
     }
   } finally {
     db.close();
+  }
+}
+
+function assertExternalProgress(readProgress, dataDir) {
+  const conversationId = 'progress-fixture';
+  const latest = { status: 'running', stepIndexStart: 0, startedAtMs: 1000 };
+  const steps = [{ type: 'USER_INPUT', step_index: 0 }];
+  const execution = { conversationId, status: 2, turnStartStepIndex: 0,
+    live: { lastCase: 'userInput', lastActivityAtMs: 1500 } };
+  const activity = { phaseStartedAtMs: 98000, lastActivityAtMs: 99000 };
+  const read = (signal, state = execution) => readProgress(dataDir, conversationId, [latest], steps, 100000, null, state, signal);
+  const waiting = read(null);
+  assert.equal(waiting.phaseDetail, 'waiting-model');
+  for (const [signal, phase, detail] of [
+    [{ phase: 'thinking' }, 'thinking', 'thinking'],
+    [{ phase: 'tool-args', toolName: 'read_file' }, 'preparing', 'read_file'],
+    [{ phase: 'tool-args', toolName: '' }, 'preparing', ''],
+    [{ phase: 'streaming' }, 'streaming', ''],
+  ]) {
+    const state = read({ ...activity, ...signal });
+    assert.deepEqual([state.phase, state.phaseDetail, state.phaseElapsedMs, state.silentSinceMs, state.silentMs],
+      [phase, detail, 2000, 99000, 1000]);
+  }
+  for (const [override, phase] of [
+    [{ live: { waiting: true } }, 'waiting'],
+    [{ live: { lastCase: 'runCommand', lastStatus: 2, toolName: 'read_file' } }, 'tool'],
+    [{ live: { lastCase: 'errorMessage', errorText: 'fixture error' } }, 'retrying'],
+    [{ status: 1, activeSubagents: [{ title: 'fixture subagent' }] }, 'subagent'],
+    [{ status: 1, notFullyIdle: true }, 'background'],
+  ]) {
+    const state = read({ ...activity, phase: 'tool-args', toolName: 'read_file' }, { ...execution, ...override });
+    assert.equal(state.phase, phase);
+    assert.equal(state.silentSinceMs, null);
   }
 }
 
@@ -286,10 +323,19 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     assert.deepEqual(models[2].recentCalls, recentCalls);
     assert.equal(models[2].recentCalls.at(-1).idx, 7);
   });
+  await t.test('maps external phases while preserving native progress priority', async () => {
+    const { readProgress } = await importLib('progress.mjs');
+    assertExternalProgress(readProgress, dataDir);
+    const panels = script('native-panels.js');
+    assert.match(panels, /正在准备工具调用/);
+    assert.match(panels, /phase==='tool'\|\|phase==='preparing'/);
+    assert.doesNotThrow(() => new vm.Script(panels));
+  });
   const ui = script('native-ui.js');
-  const modelTabsStyle = /\.agy-lab-model-tabs\{([^}]+)\}/.exec(ui)?.[1];
-  assert.match(modelTabsStyle, /(?:^|;)flex-wrap:wrap(?:;|$)/);
-  assert.doesNotMatch(modelTabsStyle, /overflow-x\s*:/);
+  assert.match(ui, /\.agy-lab-model-tabs,\.agy-lab-model-tab-scroll\{[^}]*flex-wrap:nowrap/);
+  const scrollStyle = /^\s*\.agy-lab-model-tab-scroll\{([^}]+)\}/m.exec(ui)?.[1];
+  assert.match(scrollStyle, /(?:^|;)overflow-x:auto(?:;|$)/);
+  assert.match(ui, /\.agy-lab-model-tab-name\{[^}]*text-overflow:ellipsis/);
   assert.match(ui, /const showOrchestrator = Boolean\(!\(extrasOnly && globalThis\.__agyLabManaged && liveData\?\.labSpeed\) && cw\.hasOrchestrator\)/);
   assert.match(ui, /function SubagentStatsSummary/);
   assert.match(ui, /function SessionStatsDetails[\s\S]*?return h\(globalThis\.__agyLabSpeedCard,[\s\S]*?const speedSeries/);
@@ -297,8 +343,9 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   assert.doesNotThrow(() => new vm.Script(ui));
   assert.match(ui, /const liveSpeed = labSpeed \? labSpeed\.iconTps/);
   assert.match(ui, /labComposer\.renderLabel\(labSpeed, \{ h, muted: mutedIndicators, uiText \}\)/);
-  assert.match(ui, /__agyLabComposerSpeed\?\.signature\(d\)/);
-  assert.match(ui, /__agyLabComposerSpeed\?\.signature\(r\)/);
+  assert.match(ui, /labComposerSignature\(d\)/);
+  assert.match(ui, /labComposerSignature\(r\)/);
+  assert.match(ui, /__agyLabComposerSpeed\?\.signature\(data\)/);
   const injected = nativeSource('https://127.0.0.1:10000', [], { dataDir });
   assert.match(injected, /globalThis\.__agyLabSpeedCard = LabSpeedCard/);
   assert.doesNotThrow(() => new vm.Script(injected));
