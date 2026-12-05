@@ -160,6 +160,10 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
   assert.equal(result.labSpeed.models.at(-1).costUsd, null);
   assert.ok(result.labSpeed.models[1].costUsd > 0);
   const ui = script('native-ui.js');
+  const modelTabsStyle = /\.agy-lab-model-tabs\{([^}]+)\}/.exec(ui)?.[1];
+  assert.match(modelTabsStyle, /(?:^|;)flex-wrap:wrap(?:;|$)/);
+  assert.doesNotMatch(modelTabsStyle, /overflow-x\s*:/);
+  assert.match(ui, /const showOrchestrator = Boolean\(!\(extrasOnly && globalThis\.__agyLabManaged && liveData\?\.labSpeed\) && cw\.hasOrchestrator\)/);
   assert.match(ui, /function SubagentStatsSummary/);
   assert.match(ui, /function SessionStatsDetails[\s\S]*?return h\(globalThis\.__agyLabSpeedCard,[\s\S]*?const speedSeries/);
   assert.match(ui, /subagentSummary: h\(SubagentStatsSummary, \{ liveData \}\)/);

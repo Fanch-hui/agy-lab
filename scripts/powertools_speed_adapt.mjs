@@ -51,9 +51,12 @@ ${badge}      return labCompactBadge;
   return replaceOnce(src, body, components + next, 'SessionStatsDetails');
 }
 
-const SPEED_CARD_CSS = `      .agy-lab-model-tabs{display:flex;gap:3px;overflow-x:auto;margin:3px 8px;padding:2px 0}
-      .agy-lab-model-tab{display:inline-flex;align-items:center;gap:4px;flex:none;max-width:12em;padding:3px 6px;border-radius:5px;color:var(--muted-foreground)}
-      .agy-lab-model-tab[aria-pressed=true],.agy-lab-model-tab:hover{background:var(--secondary);color:var(--foreground)}
+const SPEED_CARD_CSS = `      .agy-lab-model-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:3px;margin:2px 8px 6px;padding:3px;border-radius:7px;background:color-mix(in srgb,var(--secondary) 65%,transparent);border:1px solid color-mix(in srgb,var(--border) 65%,transparent)}
+      .agy-lab-model-tab{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:100%;padding:2px 6px;border:0;border-radius:5px;background:transparent;color:var(--muted-foreground);font-size:11px;line-height:1.35;cursor:pointer;white-space:nowrap}
+      .agy-lab-model-tab:hover{color:var(--foreground);background:color-mix(in srgb,var(--foreground) 6%,transparent)}
+      .agy-lab-model-tab[aria-pressed=true]{background:var(--card,var(--background));color:var(--foreground);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.14)}
+      .agy-lab-model-tab .agy-spark-tag,.agy-lab-model-pct{flex:none}
+      .agy-lab-model-pct{opacity:.75}
       .agy-lab-model-active{width:5px;height:5px;flex:none;border-radius:50%;background:var(--success)}
       .agy-lab-button-row{width:100%;text-align:left;border-radius:5px}
       .agy-lab-button-row:hover{background:var(--secondary)}
@@ -101,6 +104,10 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
   await patchFile(path.join(libDir, 'native-host.mjs'), src => patchHost(src, replaceOnce));
   await patchFile(path.join(libDir, 'native-ui.js'), src => {
     src = patchStatsCard(src, replaceOnce);
+    src = replaceOnce(src,
+      'const showOrchestrator = Boolean(cw.hasOrchestrator) && multiModels.length > 1;',
+      'const showOrchestrator = Boolean(!(extrasOnly && globalThis.__agyLabManaged && liveData?.labSpeed) && cw.hasOrchestrator) && multiModels.length > 1;',
+      'hide duplicate Orchestrator context in Lab speed card');
     const css = '      .agy-stats-model-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px 3px 16px;font-variant-numeric:tabular-nums;min-width:0}\n';
     src = replaceOnce(src, css, css + SPEED_CARD_CSS, 'speed card CSS');
     src = replaceOnce(src, '      const liveSpeed = stats?.latestTps ?? stats?.tps ?? null;', `      const labSpeed = globalThis.__agyLabManaged ? data?.labSpeed?.overall?.speed : null;

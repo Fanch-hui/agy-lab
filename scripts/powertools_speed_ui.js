@@ -14,6 +14,16 @@
     return Number.isFinite(timestamp) ? new Date(timestamp).toLocaleTimeString() : '';
   }
 
+  function contextSize(context, tokens) {
+    const used = tokens(context.usedTokens);
+    return context.maxTokens ? `${used} / ${tokens(context.maxTokens)}` : used;
+  }
+
+  function compactionTip(context, text) {
+    const count = context.compactions;
+    return count > 0 ? text(`已压缩 ${count} 次`, `Compactions: ${count}`) : undefined;
+  }
+
   function ModelSwitcher({ models, selected, select, helpers }) {
     const { h, uiText, tokens } = helpers;
     if (models.length < 2) return null;
@@ -22,8 +32,8 @@
         'aria-pressed': key === selected, 'aria-label': title || name, 'data-pt-tip': title, onClick: () => select(key) },
         active && h('span', { className: 'agy-lab-model-active', 'aria-hidden': true }),
         role && h('span', { className: 'agy-spark-tag' }, role),
-        h('span', { className: 'truncate' }, name),
-        percent != null && h('span', { className: 'tabular-nums' }, percentage(percent)));
+        h('span', { className: 'min-w-0 truncate' }, name),
+        percent != null && h('span', { className: 'tabular-nums agy-lab-model-pct' }, percentage(percent)));
     }
     return h('div', { className: 'agy-lab-model-tabs', role: 'group', 'aria-label': uiText('模型', 'Models'), 'data-testid': 'agy-lab-model-switcher' },
       button(null, uiText('全部', 'All')),
@@ -31,8 +41,7 @@
         const context = model.context;
         const role = roleLabel(model.role, uiText);
         const calls = uiText(`${model.calls} 次调用`, `${model.calls} requests`);
-        const contextSize = context.maxTokens ? `${tokens(context.usedTokens)} / ${tokens(context.maxTokens)}` : tokens(context.usedTokens);
-        const title = [model.fullName, role, calls, rate(model.speed.tps), contextSize].filter(Boolean).join(' · ');
+        const title = [model.fullName, role, calls, rate(model.speed.tps), contextSize(context, tokens), compactionTip(context, uiText)].filter(Boolean).join(' · ');
         return button(model.key, model.shortName, title, model.active, role, context.usedPercent);
       }));
   }
@@ -161,7 +170,9 @@
     return h(R.Fragment, null,
       speed.peakTps != null && row('峰值速度', `${speed.mode === 'effective' ? '~' : ''}${rate(speed.peakTps)}`, 'peak'),
       speed.lastTps != null && row('最近速度', `${speed.mode === 'effective' ? '~' : ''}${rate(speed.lastTps)}`, 'latest'),
-      context?.usedTokens > 0 && row(t('上下文窗口'), context.maxTokens ? `${tokens(context.usedTokens)} / ${tokens(context.maxTokens)}` : tokens(context.usedTokens), 'context'),
+      context?.usedTokens > 0 && h(MetricRow, { label: t('上下文窗口'),
+        value: context.usedPercent == null ? contextSize(context, tokens) : `${contextSize(context, tokens)} (${percentage(context.usedPercent)})`,
+        tip: all ? undefined : compactionTip(context, uiText), helpers }),
       row('累计 Token', tokens(totals.totalTokens), 'tokens'),
       h(MetricRow, { label: t('输出'), value: tokens(totals.outputTokens), tip: outputTip, helpers }),
       h(CacheRows, { calls, percent: totals.cacheHitPercent, all, helpers }),
