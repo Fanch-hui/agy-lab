@@ -3,6 +3,9 @@
 const mcpText = $('mcpImportText');
 const mcpRows = $('mcpImportRows');
 const mcpStatus = $('mcpImportStatus');
+const mcpMode = $('mcpSyncMode');
+let mcpSyncState;
+const mcpImportDisabled = () => !mcpSyncState || mcpSyncState.mode === 'shared' || mcpSyncState.active === 'shared';
 let mcpRevision = 0;
 let mcpPreview;
 const mcpSelection = () => Array.from(mcpRows.querySelectorAll('input:checked:not(:disabled)'), box => box.value);
@@ -16,14 +19,44 @@ function invalidateMcpPreview() {
   updateMcpApply();
 }
 
-function showMcpImport(show) {
+function showMcpImport(show, { restoreFocus = true } = {}) {
+  if (show && mcpImportDisabled()) return;
+  const trigger = $('mcpImportOpen');
   $('mcpImport').hidden = !show;
-  $('mcpImportOpen').setAttribute('aria-expanded', String(show));
+  trigger.setAttribute('aria-expanded', String(show));
   if (show) return mcpText.focus();
   mcpText.value = '';
   invalidateMcpPreview();
-  $('mcpImportOpen').focus();
+  if (restoreFocus && !trigger.disabled) trigger.focus();
 }
+
+function mcpSyncNote({ mode, active, sourceStatus, serverCount }) {
+  if (mode !== active) return mode === 'shared'
+    ? '重启后每次启动将单向同步原版全局 MCP 配置，包括其中的命令和静态凭据；不修改原版。'
+    : '重启后停止同步并恢复 Lab 原有的全局 MCP 配置。';
+  if (mode === 'separate') return '';
+  if (sourceStatus === 'missing') return '未找到原版全局 MCP 配置，当前使用空配置。下次启动会重新检查。';
+  return `已从原版同步 ${serverCount} 个全局 MCP 服务。请在原版编辑全局配置，Lab 下次启动时更新。`;
+}
+
+function renderMcpSyncState(state) {
+  mcpSyncState = state;
+  mcpMode.value = state.mode;
+  mcpMode.disabled = false;
+  $('mcpSyncNote').textContent = mcpSyncNote(state);
+  $('mcpImportOpen').disabled = mcpImportDisabled();
+  if (mcpImportDisabled() && !$('mcpImport').hidden) showMcpImport(false, { restoreFocus: false });
+}
+
+mcpMode.onchange = () => {
+  const mode = mcpMode.value;
+  mcpMode.value = mcpSyncState.mode;
+  return runBusy('正在保存…', async () => {
+    renderMcpSyncState(await api.setMcpSyncMode(mode));
+    mcpStatus.textContent = '';
+  }, mcpStatus);
+};
+api.mcpSyncMode().then(renderMcpSyncState, error => { mcpStatus.textContent = cleanError(error); });
 
 function mcpRow({ name, transport, blockedReason, existsInLab, defaultSelected }) {
   const row = document.createElement('label');

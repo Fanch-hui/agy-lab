@@ -15,14 +15,16 @@ require('./powertools.cjs').enablePowertools(app, session, ipcMain);
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
 const history = require('./history-sync.cjs');
+const mcpSync = require('./mcp-sync.cjs');
 // Registered before the host's whenReady handler starts the language server.
 app.once('ready', () => {
+  const userData = app.getPath('userData');
+  const originalGeminiDir = path.join(require('node:os').homedir(), '.gemini');
   try {
-    history.startHistory({
-      userData: app.getPath('userData'), originalAppDir: path.join(require('node:os').homedir(), '.gemini', 'antigravity'), dialog,
-    });
+    if (!history.startHistory({ userData, originalAppDir: path.join(originalGeminiDir, 'antigravity'), dialog })) return;
+    mcpSync.startMcpSync({ userData, originalGeminiDir, dialog });
   } finally {
-    if (!history.activeMode()) app.exit(0);
+    if (!history.activeMode() || !mcpSync.activeMode()) app.exit(0);
   }
 });
 const connections = require('./connections.cjs');
@@ -175,9 +177,27 @@ async function saveProxy(input, { onlyRestartIfChanged = false } = {}) {
 register('proxy-state', () => proxy.getProxyState({ startupRecovery: proxyRecovery }));
 register('set-proxy', input => saveProxy(input));
 register('refresh-proxy', () => saveProxy({ mode: 'system' }, { onlyRestartIfChanged: true }));
-register('mcp-import-preview', text => mcpImport.inspectMcpJson(text, app.getPath('userData')));
-register('mcp-import-apply', (text, previewId, names) =>
-  mcpImport.importMcpJson(text, previewId, names, app.getPath('userData')));
+register('mcp-sync-mode', () => mcpSync.getSyncState(app.getPath('userData')));
+register('set-mcp-sync-mode', mode => {
+  const userData = app.getPath('userData');
+  mcpSync.writeMode(userData, mode);
+  return mcpSync.getSyncState(userData);
+});
+function assertMcpManualImportAllowed(userData) {
+  if (mcpSync.activeMode() === 'shared' || mcpSync.readMode(userData) === 'shared') {
+    throw new Error('已开启全局 MCP 同步，切回「独立」并重启 Lab 后才能手动导入。');
+  }
+}
+register('mcp-import-preview', text => {
+  const userData = app.getPath('userData');
+  assertMcpManualImportAllowed(userData);
+  return mcpImport.inspectMcpJson(text, userData);
+});
+register('mcp-import-apply', (text, previewId, names) => {
+  const userData = app.getPath('userData');
+  assertMcpManualImportAllowed(userData);
+  return mcpImport.importMcpJson(text, previewId, names, userData);
+});
 register('open-lab-config-dir', async () => {
   const directory = mcpImport.ensureMcpConfigDir(app.getPath('userData'));
   if (await shell.openPath(directory)) throw new Error('无法打开 Lab 配置目录。');

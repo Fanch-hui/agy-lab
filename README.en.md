@@ -129,7 +129,7 @@ Added subscription models are shared across all ChatGPT accounts. If accounts ha
 
 ## Rules and Skills Shared with the Original App
 
-On startup, Lab links the global rules file `~/.gemini/GEMINI.md` and the global Skills directories to the original app's copies, so edits on either side show up in both; conversation history stays separate by default (see the next section), and plugins and other configuration stay separate. Put global Skills in `~/.gemini/config/skills/<name>/SKILL.md`: this is where the original Antigravity reads them (`~/.gemini/skills` is linked too, but the original app does not load Skills from it). If the original app has none of these yet, Lab moves its own rules or Skills there before linking, or creates an empty Skills directory. A previous Lab copy that conflicts with the original is kept under a `*.lab-local` name. Changes take effect after restarting Lab.
+On startup, Lab links the global rules file `~/.gemini/GEMINI.md` and the global Skills directories to the original app's copies, so edits on either side show up in both. Conversations, projects, and global MCP are separate by default and can be synced as described below. Plugins and sign-ins stay separate. Put global Skills in `~/.gemini/config/skills/<name>/SKILL.md`: this is where the original Antigravity reads them (`~/.gemini/skills` is linked too, but the original app does not load Skills from it). If the original app has none of these yet, Lab moves its own rules or Skills there before linking, or creates an empty Skills directory. A previous Lab copy that conflicts with the original is kept under a `*.lab-local` name. Changes take effect after restarting Lab.
 
 ## Syncing Conversation History and Projects with the Original App (Optional)
 
@@ -161,11 +161,13 @@ python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-La
 
 Release packages accept only Powertools sources with a registered digest. Desktop packages in the same release must all include or all omit Powertools. Local builds can still use a checkout of your choice with `--powertools <directory>`.
 
-## Importing MCP Configuration and Installing Plugins
+## Syncing Global MCP Configuration and Installing Plugins
 
-Under **Accounts and Model Connections → MCP & Plugins**, paste or select MCP JSON you have already cleared of credentials. Preview the entries and choose what to import. The import writes only to local Lab, never overwrites a server with the same name, and does not carry over tool approvals. Environment variables and headers accept only empty strings or variable placeholders. Configure credentials separately in Lab, and import only commands and endpoints you trust.
+Under **Accounts and Model Connections → MCP & Plugins**, select **Separate** (default) or **Sync**, then restart desktop Lab. This setting applies only to local workspaces, not CLI, WSL, or SSH environments.
 
-Importing does not restart the language server or interrupt running tasks. If a newly added server does not appear, restart Lab after your task finishes. Lab does not automatically read or sync the original app’s MCP configuration, plugins, or sign-ins. Reinstall plugins from within Lab and sign in there as needed.
+- **Sync**: At every launch, Lab copies the original app's global `~/.gemini/config/mcp_config.json`, including server settings, environment variables, headers, and any static credentials they contain. The original file is never changed. Edit the global configuration in the original app while syncing. If the source file is absent, Lab uses an empty global MCP configuration. Only sync commands and endpoints you trust.
+- **Separate**: Switch back and restart to restore your pre-sync Lab configuration. If both the backup and an edited synced copy exist, Lab will not overwrite the edits. Move the edited copy aside before restarting. In Separate mode, you can still preview and import MCP JSON you have cleared of credentials. Importing never overwrites a server with the same name or restarts the language server.
+- **Plugins, OAuth sign-ins, and tool approvals** stay separate. Install plugins and authorize services within Lab as needed.
 
 ## Local Build
 
@@ -247,7 +249,7 @@ Launch Lab once after installing or upgrading to update `~/.local/share/applicat
 
 To uninstall, delete the output directory and `com.local.agy-lab.desktop` mentioned above (Lab does not remove it on its own); to remove data as well, delete the data directory below.
 
-Lab and language server data reside by default in `~/.config/AGY Lab/` (or `AGY Lab/` under `$XDG_CONFIG_HOME` if set). As on other platforms, only global rules and Skills are shared via symlinks; sessions and config files are separate.
+Lab and language server data reside by default in `~/.config/AGY Lab/` (or `AGY Lab/` under `$XDG_CONFIG_HOME` if set). As on other platforms, conversations, projects, and global MCP stay separate unless you turn on sync.
 
 Version 2.36.0 was verified in a Linux x64 Xvfb session with an isolated user directory for main window launch, language server startup, Lab data directory isolation, `agy-lab://` registration, and opening the Connections window via the desktop action. Without a system keyring, the Connections window displays the weak-protection warning. Real-account sign-in and callback, third-party model handoff, and Google multi-account switching are all **unverified**.
 
