@@ -151,6 +151,31 @@ test('evaluateDesktopUpdate picks minimal assets and detects source, zh, and ver
   assert.equal(unsupported.status, 'source-unsupported');
 });
 
+test('CLI update accepts both supported official versions and still reads legacy manifests', () => {
+  const release = core.normalizeManifest({
+    labVersion: '0.10.0',
+    cliSupportedVersion: '1.5.25',
+    cliSupportedVersions: [' 1.5.16 ', '1.5.25', '', null],
+    assets: { [core.CLI_ASSET]: { sha256: 'a'.repeat(64) } },
+  });
+  assert.deepEqual(release.cliSupportedVersions, ['1.5.16', '1.5.25']);
+  const evaluate = (labVersion, localAgyVersion, manifest = release) => core.evaluateCliUpdate({
+    installInfo: { labVersion, version: '1.5.16' }, release: manifest, localAgyVersion,
+  });
+  const oldSource = evaluate('0.9.6', '1.5.16');
+  assert.equal(oldSource.status, 'update-available');
+  assert.equal(oldSource.targetAgy, '1.5.16');
+  const newSource = evaluate('0.10.0', '1.5.25');
+  assert.equal(newSource.reason, 'agy');
+  assert.equal(newSource.targetAgy, '1.5.25');
+  const unsupported = evaluate('0.9.6', '1.5.99');
+  assert.equal(unsupported.status, 'source-unsupported');
+  assert.deepEqual(unsupported.supportedVersions, ['1.5.16', '1.5.25']);
+  const legacy = { ...release, cliSupportedVersions: null, cliSupportedVersion: '1.5.16' };
+  assert.equal(evaluate('0.9.6', '1.5.16', legacy).status, 'update-available');
+  assert.equal(evaluate('0.9.6', '1.5.25', legacy).status, 'source-unsupported');
+});
+
 test('fetchLatestRelease falls back to GitHub API and downloadVerifiedFile checks SHA-256', async t => {
   const dir = makeTempDir(t);
   const payload = Buffer.from('verified-update-archive-bytes');

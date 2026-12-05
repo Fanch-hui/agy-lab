@@ -7,8 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
+from bundle_cli_linux import LINUX_CLI_CAP_PATCHES, LINUX_CLI_LAYOUTS  # noqa: E402
 from bundle_login import (  # noqa: E402
-    STORAGE_LITERALS, X64Layout, X64LeaPatch, X64LengthPatch, X64Pointer, literal_block, patch_x64_layout,
+    STORAGE_LITERALS, X64Layout, X64LeaPatch, X64LengthPatch, X64Pointer, _x64_originals,
+    literal_block, patch_x64_layout,
 )
 from bundle_base import keep_wsl_nat_proxy, patch_language_server, patch_wsl_auth_app  # noqa: E402
 from bundle_linux_server import (  # noqa: E402
@@ -91,12 +93,8 @@ def populated_flat(fill):
 
 class LinuxLayoutTest(unittest.TestCase):
     def test_instruction_templates_target_native_literals(self):
-        for layout in set(LINUX_X64_LAYOUTS.values()):
-            targets = {
-                "account": layout.original_account_rva,
-                "fallback": layout.original_fallback_rva,
-                "plugin": layout.original_plugin_rva,
-            }
+        for layout in set(LINUX_X64_LAYOUTS.values()) | set(LINUX_CLI_LAYOUTS.values()):
+            targets = _x64_originals(layout)
             for patch in layout.loads:
                 with self.subTest(rva=hex(patch.rva), function=patch.function):
                     expected = bytes.fromhex(patch.expected_hex)
@@ -111,6 +109,7 @@ class LinuxLayoutTest(unittest.TestCase):
         expected = set(LINUX_X64_LAYOUTS)
         self.assertEqual(set(LINUX_X64_CAP_PATCHES), expected)
         self.assertEqual(set(LINUX_X64_SERVER_SHA256), expected)
+        self.assertEqual(set(LINUX_CLI_CAP_PATCHES), set(LINUX_CLI_LAYOUTS))
 
 
 class ElfImageTest(unittest.TestCase):

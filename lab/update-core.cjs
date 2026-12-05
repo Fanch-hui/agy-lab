@@ -177,6 +177,7 @@ function normalizeRedirectTag(tagName) {
     powertoolsCompatible: null,
     sshServerVersion: null,
     cliSupportedVersion: null,
+    cliSupportedVersions: null,
     oauthConfigUpdatedAt: null,
     assets: Object.create(null),
   };
@@ -269,6 +270,9 @@ function normalizeManifest(raw, origin = 'https://github.com') {
       ? raw.powertoolsCompatible.filter(v => typeof v === 'string') : null,
     sshServerVersion: typeof raw.sshServerVersion === 'string' ? raw.sshServerVersion.trim() : null,
     cliSupportedVersion: typeof raw.cliSupportedVersion === 'string' ? raw.cliSupportedVersion.trim() : null,
+    cliSupportedVersions: Array.isArray(raw.cliSupportedVersions)
+      ? raw.cliSupportedVersions.filter(v => typeof v === 'string').map(v => v.trim()).filter(Boolean)
+      : null,
     oauthConfigUpdatedAt: typeof raw.oauthConfigUpdatedAt === 'string' ? raw.oauthConfigUpdatedAt : null,
     assets: normalizeAssets(raw.assets, tagName, origin),
   };
@@ -295,6 +299,7 @@ function normalizeGithubRelease(raw) {
     powertoolsCompatible: null,
     sshServerVersion: null,
     cliSupportedVersion: null,
+    cliSupportedVersions: null,
     oauthConfigUpdatedAt: null,
     assets: normalizeAssets(raw.assets, tagName, 'https://github.com'),
   };
@@ -603,13 +608,18 @@ function evaluateCliUpdate({ installInfo, release, localAgyVersion = null }) {
   if (release.minUpdaterVersion && compareVersions(release.minUpdaterVersion, currentLab) > 0) {
     return { status: 'manual-required', currentLab, currentAgy, release };
   }
-  if (release.cliSupportedVersion && localAgyVersion && localAgyVersion !== release.cliSupportedVersion) {
+  const supportedList = Array.isArray(release.cliSupportedVersions) && release.cliSupportedVersions.length
+    ? release.cliSupportedVersions
+    : (release.cliSupportedVersion ? [release.cliSupportedVersion] : null);
+  const supportedVersion = release.cliSupportedVersion || supportedList?.at(-1);
+  if (supportedList && localAgyVersion && !supportedList.includes(localAgyVersion)) {
     return {
       status: 'source-unsupported',
       currentLab,
       currentAgy,
       localAgyVersion,
-      supportedVersion: release.cliSupportedVersion,
+      supportedVersion,
+      supportedVersions: supportedList,
       release,
     };
   }
@@ -623,7 +633,7 @@ function evaluateCliUpdate({ installInfo, release, localAgyVersion = null }) {
     currentLab,
     currentAgy,
     targetLab: release.labVersion,
-    targetAgy: localAgyVersion || release.cliSupportedVersion || currentAgy,
+    targetAgy: localAgyVersion || supportedVersion || currentAgy,
     asset,
     release,
   };

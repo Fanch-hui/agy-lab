@@ -15,7 +15,7 @@ from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from bundle_login import MACOS_LAYOUTS  # noqa: E402
 from bundle_macos_x64 import MACOS_X64_LAYOUTS  # noqa: E402
 from bundled_resources import MANIFEST as BUNDLED_MANIFEST, POWERTOOLS_ROOT, verified_powertools_payload  # noqa: E402
-from install_cli import SUPPORTED_CLI_VERSION  # noqa: E402
+from install_cli import SUPPORTED_CLI_VERSION, SUPPORTED_CLI_VERSIONS  # noqa: E402
 from package_cli_installer import PACKAGE as CLI_PACKAGE  # noqa: E402
 from platform_linux import EXPECTED_ELECTRON_VERSION, LINUX_APP_SHA256  # noqa: E402
 from platform_windows import WINDOWS_INPUT_SHA256  # noqa: E402
@@ -146,6 +146,7 @@ def build_manifest(
         },
         "sshServerVersion": ssh_version or max(LINUX_X64_SERVER_SHA256, key=version_key),
         "cliSupportedVersion": SUPPORTED_CLI_VERSION,
+        "cliSupportedVersions": sorted_versions(SUPPORTED_CLI_VERSIONS),
         "notes": notes.strip(),
         "assets": assets,
     }

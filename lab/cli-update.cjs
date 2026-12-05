@@ -250,8 +250,9 @@ async function runCliUpdate(args, {
     return 0;
   }
   if (evaluation.status === 'source-unsupported') {
+    const supportedText = evaluation.supportedVersions?.join(' / ') || evaluation.supportedVersion;
     stderr.write(
-      `本机官方 agy ${evaluation.localAgyVersion} 暂未适配（最新 AGY Lab CLI v${release.labVersion} 支持 agy ${evaluation.supportedVersion}）。现有副本未改动。\n`,
+      `本机官方 agy ${evaluation.localAgyVersion} 暂未适配（最新 AGY Lab CLI v${release.labVersion} 支持 agy ${supportedText}）。现有副本未改动。\n`,
     );
     return 1;
   }

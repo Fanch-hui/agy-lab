@@ -254,6 +254,8 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 zh_compatible=["2.38.0"],
             )
             self.assertEqual(manifest["labVersion"], "0.10.0")
+            self.assertEqual(manifest["cliSupportedVersion"], "1.5.25")
+            self.assertEqual(manifest["cliSupportedVersions"], ["1.5.16", "1.5.25"])
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
             self.assertEqual(manifest["zhCompatible"], ["2.38.0"])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])

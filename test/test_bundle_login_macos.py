@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 from bundle_context import MACOS_CAP_OFFSETS  # noqa: E402
 from bundle_login import (  # noqa: E402
-    IMAGE_BASE, MACOS_LAYOUTS, NATIVE_NAMES, _macos_native_offsets, patch_macos_layout,
+    IMAGE_BASE, MACOS_LAYOUTS, NATIVE_NAMES, _macos_native_offsets, literal_block, patch_macos_layout,
 )
 from bundle_cli import CLI_STORAGE_LITERALS, MACOS_CLI_CAP_OFFSETS, MACOS_CLI_LAYOUTS  # noqa: E402
 import tempfile  # noqa: E402
@@ -35,7 +35,7 @@ def write_fixture(stream, layout):
     for pointer in layout.pointers:
         stream.seek(pointer.offset)
         stream.write(struct.pack("<QQ", IMAGE_BASE + natives[pointer.literal], len(NATIVE_NAMES[pointer.literal])))
-    stream.seek(layout.cave_offset + 64)
+    stream.seek(layout.cave_offset + 96)
     stream.write(b"\0")
 
 
@@ -106,23 +106,47 @@ class MacLayoutTest(unittest.TestCase):
         self.assertEqual(set(MACOS_CLI_CAP_OFFSETS), set(MACOS_CLI_LAYOUTS))
 
     def test_cli_layout_redirects_every_load_to_its_own_names(self):
-        layout = MACOS_CLI_LAYOUTS["1.5.16"]
+        names = {
+            "account": b"agy-lab-cli", "fallback": b".agy-cli", "plugin": b"agy-lab-cli.plugins",
+            "byok": b"agy-lab-cli.byok", "unified": b"agy-lab-cli-unified",
+        }
+        blocks = {
+            "1.5.16": literal_block(CLI_STORAGE_LITERALS, set())[0],
+            "1.5.25": CLI_STORAGE_LITERALS,
+        }
+        for version, block in blocks.items():
+            layout = MACOS_CLI_LAYOUTS[version]
+            with self.subTest(version=version), tempfile.TemporaryFile() as stream:
+                write_fixture(stream, layout)
+                patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
+                stream.seek(layout.cave_offset)
+                self.assertEqual(stream.read(len(block) + 1), block + b"\0")
+                for load in layout.loads:
+                    stream.seek(load.offset)
+                    word0, word1, word2 = struct.unpack("<III", stream.read(12))
+                    target = adrp_add_target(IMAGE_BASE + load.offset, word0, word1) - IMAGE_BASE
+                    stream.seek(target)
+                    self.assertEqual(stream.read(len(names[load.literal]) + 1), names[load.literal] + b"\0")
+                    if load.length_register is not None:
+                        self.assertEqual(word2, 0xD2800100 | load.length_register)
+                for pointer in layout.pointers:
+                    stream.seek(pointer.offset)
+                    address, length = struct.unpack("<QQ", stream.read(16))
+                    stream.seek(address - IMAGE_BASE)
+                    self.assertEqual(stream.read(length + 1), names[pointer.literal] + b"\0")
+                with self.assertRaisesRegex(ValueError, "not empty"):
+                    patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
+
+    def test_refuses_an_unlisted_unified_cli_load(self):
+        layout = MACOS_CLI_LAYOUTS["1.5.25"]
+        unified, = (load for load in layout.loads if load.literal == "unified")
+        self.assertEqual({pointer.literal for pointer in layout.pointers}, {"plugin", "byok"})
+        self.assertEqual(sum(load.length_register is not None for load in layout.loads), 3)
+        incomplete = replace(layout, loads=tuple(load for load in layout.loads if load != unified))
         with tempfile.TemporaryFile() as stream:
             write_fixture(stream, layout)
-            patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
-            stream.seek(layout.cave_offset)
-            self.assertEqual(stream.read(len(CLI_STORAGE_LITERALS)), CLI_STORAGE_LITERALS)
-            names = {"account": b"agy-lab-cli", "fallback": b".agy-cli", "plugin": b"agy-lab-cli.plugins"}
-            for load in layout.loads:
-                stream.seek(load.offset)
-                word0, word1, word2 = struct.unpack("<III", stream.read(12))
-                target = adrp_add_target(IMAGE_BASE + load.offset, word0, word1) - IMAGE_BASE
-                stream.seek(target)
-                self.assertEqual(stream.read(len(names[load.literal]) + 1), names[load.literal] + b"\0")
-                if load.length_register is not None:
-                    self.assertEqual(word2, 0xD2800100 | load.length_register)
-            with self.assertRaisesRegex(ValueError, "not empty"):
-                patch_macos_layout(stream, layout, CLI_STORAGE_LITERALS)
+            with self.assertRaisesRegex(ValueError, f"unified storage name.*{unified.offset:#x}"):
+                patch_macos_layout(stream, incomplete, CLI_STORAGE_LITERALS)
 
 
 if __name__ == "__main__":

@@ -15,19 +15,21 @@ IMAGE_BASE = 0x100000000
 # The cave holds these in order; a layout writes them up to the last one it uses, so older
 # layouts keep writing only the first three. Every replacement keeps the native length except
 # the fallback directory, whose length operands go from seven to eight.
-STORAGE_LITERALS = b"agy-lab-001\0.agy-lab\0agy-lab-001.plugins\0agy-lab-001.byok\0"
+STORAGE_LITERALS = b"agy-lab-001\0.agy-lab\0agy-lab-001.plugins\0agy-lab-001.byok\0agy-lab-001-unified\0"
 NATIVE_NAMES = {
     "account": b"antigravity",
     "fallback": b".gemini",
     "plugin": b"antigravity.plugins",
     "byok": b"antigravity.byok",
+    "unified": b"antigravity-unified",
 }
-LITERAL_LENGTHS = {"account": 11, "fallback": 8, "plugin": 19, "byok": 16}
+LITERAL_LENGTHS = {"account": 11, "fallback": 8, "plugin": 19, "byok": 16, "unified": 19}
 NATIVE_DESCRIPTIONS = {
     "account": "native credential storage name",
     "fallback": "native credential fallback directory",
     "plugin": "native plugin storage name",
     "byok": "native Gemini API key storage name",
+    "unified": "native unified session credential storage name",
 }
 
 
@@ -56,6 +58,7 @@ class MacLayout:
     loads: tuple[MacLoad, ...]
     native_byok_offset: int | None = None
     pointers: tuple[MacPointer, ...] = ()
+    native_unified_offset: int | None = None
 
 
 # These instruction sequences load storage names only. The adjacent length
@@ -198,6 +201,8 @@ class X64Layout:
     byok_rva: int | None = None
     original_byok_rva: int | None = None
     pointers: tuple[X64Pointer, ...] = ()
+    unified_rva: int | None = None
+    original_unified_rva: int | None = None
 
 
 # File offset 0x4dd3260 / RVA 0x4dd4a60 is inside a long zero-filled alignment
@@ -479,6 +484,8 @@ def _macos_native_offsets(layout):
     }
     if layout.native_byok_offset is not None:
         offsets["byok"] = layout.native_byok_offset
+    if layout.native_unified_offset is not None:
+        offsets["unified"] = layout.native_unified_offset
     return offsets
 
 
@@ -555,8 +562,8 @@ def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
             raise ValueError(f"unsupported credential storage name header at {pointer.offset:#x}")
     stream.seek(0)
     data = stream.read()
-    # The plugin and BYOK names are used only as storage names, so every reference must be listed.
-    for name in ("plugin", "byok"):
+    # These names are used only for storage, so every reference must be listed.
+    for name in ("plugin", "byok", "unified"):
         if name not in natives:
             continue
         listed = {load.offset for load in layout.loads if load.literal == name}
@@ -586,6 +593,8 @@ def _x64_targets(layout):
     }
     if layout.byok_rva is not None:
         targets["byok"] = layout.byok_rva
+    if layout.unified_rva is not None:
+        targets["unified"] = layout.unified_rva
     return targets
 
 
@@ -597,6 +606,8 @@ def _x64_originals(layout):
     }
     if layout.original_byok_rva is not None:
         originals["byok"] = layout.original_byok_rva
+    if layout.original_unified_rva is not None:
+        originals["unified"] = layout.original_unified_rva
     return originals
 
 
@@ -616,8 +627,8 @@ def _x64_loads_of(image, targets):
 
 
 def _check_x64_references(image, layout, originals):
-    """Every load or pointer of the plugin and BYOK names must be listed, as on macOS."""
-    storage_only = {name: originals[name] for name in ("plugin", "byok") if name in originals}
+    """Every load or pointer of a storage-only name must be listed, as on macOS."""
+    storage_only = {name: originals[name] for name in ("plugin", "byok", "unified") if name in originals}
     loads = _x64_loads_of(image, set(storage_only.values()))
     for name, rva in storage_only.items():
         listed = {patch.rva for patch in layout.loads if patch.literal == name}

@@ -16,9 +16,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_cli import google_login_target, patch_cli  # noqa: E402
+from bundle_cli import google_login_target, identify_foreign_cli, patch_cli  # noqa: E402
 
-SUPPORTED_CLI_VERSION = "1.5.16"
+SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25")
+SUPPORTED_CLI_VERSION = SUPPORTED_CLI_VERSIONS[-1]
 PRODUCT = "Antigravity Lab CLI"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 STAGING_PREFIX = ".agy-cli-install-"
@@ -54,7 +55,7 @@ def check_node(node):
         raise RuntimeError("agy-lab 需要 Node.js 22 或更新版本。")
 
 
-def check_cli(source):
+def check_cli(source, expected_version=None):
     # --version runs with an empty user profile, not the user's authenticated CLI state.
     with tempfile.TemporaryDirectory(prefix="agy-lab-version-") as temporary:
         env = {
@@ -68,8 +69,12 @@ def check_cli(source):
         result = subprocess.run([str(source), "--version"], cwd=temporary, env=env,
                                 capture_output=True, text=True, timeout=10, check=True)
     version = result.stdout.strip()
-    if version != SUPPORTED_CLI_VERSION:
-        raise RuntimeError(f"目前支持 agy {SUPPORTED_CLI_VERSION}，检测到 {version!r}。")
+    if expected_version is not None:
+        if version != expected_version:
+            raise RuntimeError(f"补丁后的 agy 版本异常：预期 {expected_version!r}，检测到 {version!r}。")
+    elif version not in SUPPORTED_CLI_VERSIONS:
+        raise RuntimeError(f"目前支持 agy {' / '.join(SUPPORTED_CLI_VERSIONS)}，检测到 {version!r}。")
+    return version
 
 
 def entry_text(node, launcher, windows):
@@ -171,8 +176,9 @@ def read_lab_version():
 
 
 def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portable=False, allow_existing=False):
-    target = google_login_target(source, SUPPORTED_CLI_VERSION)
-    foreign = target is not None and target != sys.platform
+    foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
+    foreign = foreign_match is not None
+    target, version = foreign_match if foreign else (None, None)
     if foreign and not portable:
         raise RuntimeError("不同平台的 CLI 只能用 --output 构建为独立目录。")
     windows = (target or sys.platform) == "win32"
@@ -187,7 +193,8 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     check_node(node)
     # For a foreign target the exact official executable digest identifies the version.
     if not foreign:
-        check_cli(source)
+        version = check_cli(source)
+        target = google_login_target(source, version)
     modules = cli_modules(launcher_source)
 
     cli_dir.mkdir(parents=True, exist_ok=True)
@@ -202,9 +209,9 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
         shutil.copy2(source, staged_executable)
         staged_executable.chmod(staged_executable.stat().st_mode | stat.S_IXUSR)
         if target:
-            patch_cli(staged_executable, SUPPORTED_CLI_VERSION, target)
+            patch_cli(staged_executable, version, target)
             if not foreign:
-                check_cli(staged_executable)
+                check_cli(staged_executable, expected_version=version)
         staged_modules = staging / "modules"
         staged_modules.mkdir()
         module_targets = []
@@ -220,7 +227,7 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
         staged_marker = staging / "marker"
         metadata = {
             "product": PRODUCT,
-            "version": SUPPORTED_CLI_VERSION,
+            "version": version,
             "googleLogin": target is not None,
             "portable": bool(portable),
         }
