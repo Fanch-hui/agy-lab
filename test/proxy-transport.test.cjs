@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -10,7 +10,9 @@ const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { gzipSync } = require('node:zlib');
+const { setImmediate: nextTurn } = require('node:timers/promises');
+const { promisify } = require('node:util');
+const { brotliCompressSync, gzipSync } = require('node:zlib');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { createProxyRequestPool, proxyFetch } = require('../lab/proxy-transport.cjs');
 const { postStream } = require('../lab/provider-transport.cjs');
@@ -36,12 +38,14 @@ async function listening(t, server) {
   return { port, authority: `${LOOPBACK}:${port}`, url: `http://${LOOPBACK}:${port}` };
 }
 
-function useProxy(t, url, type = 'http', tlsOptions) {
-  const route = { type, url };
-  const resolver = () => route;
+function useRoutes(t, resolver, tlsOptions) {
   const pool = createProxyRequestPool({ resolveProxy: resolver, allowLoopback: true, tlsOptions });
   t.after(() => pool.destroy());
   return { resolver, allowLoopback: true, pool };
+}
+
+function useProxy(t, url, type = 'http', tlsOptions) {
+  return useRoutes(t, () => ({ type, url }), tlsOptions);
 }
 
 async function bodyText(stream) {
@@ -246,7 +250,7 @@ test('Cloud sends a domain through SOCKS5 instead of resolving it locally', TIME
   ]));
 });
 
-test('proxied Fetch sends JSON, decodes gzip, and rejects forbidden redirects', TIME_LIMIT, async t => {
+test('proxied Fetch decodes stacked encodings and a forbidden redirect never replays a POST', TIME_LIMIT, async t => {
   const received = [];
   const origin = await listening(t, http.createServer(async (request, response) => {
     received.push([request.method, request.url, request.headers['content-type'], await bodyText(request)]);
@@ -254,8 +258,8 @@ test('proxied Fetch sends JSON, decodes gzip, and rejects forbidden redirects', 
       response.writeHead(303, { Location: '/not-followed' }).end();
       return;
     }
-    response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' });
-    response.end(gzipSync(JSON.stringify({ generated: true })));
+    response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip, br' });
+    response.end(brotliCompressSync(gzipSync(JSON.stringify({ generated: true }))));
   }));
   const proxy = await forwardingProxy(t, origin);
   const options = useProxy(t, proxy.url);
@@ -263,10 +267,14 @@ test('proxied Fetch sends JSON, decodes gzip, and rejects forbidden redirects', 
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"fixture":1}', redirect: 'error',
   }, options);
   assert.deepEqual(await response.json(), { generated: true });
-  await assert.rejects(proxyFetch(`${origin.url}/redirect`, { redirect: 'error' }, options),
-    fetchFailsWith('ERR_UNEXPECTED_REDIRECT'));
-  assert.deepEqual(received, [['POST', '/generate', 'application/json', '{"fixture":1}'], ['GET', '/redirect', undefined, '']]);
+  const failures = [];
+  await assert.rejects(postStream(`${origin.url}/redirect`, { method: 'POST', body: 'fixture', redirect: 'error' }, {
+    fetch: (url, init) => proxyFetch(url, init, options), delay: 0, onTransportFailure: failure => failures.push(failure),
+  }), error => fetchFailsWith('ERR_UNEXPECTED_REDIRECT')(error) && error.httpStatus === 303);
+  assert.deepEqual(received, [['POST', '/generate', 'application/json', '{"fixture":1}'],
+    ['POST', '/redirect', 'text/plain;charset=UTF-8', 'fixture']]);
   assert.equal(proxy.seen.length, 2);
+  assert.deepEqual(failures.map(({ elapsedMs, ...details }) => details), [{ stage: 'http_response', httpStatus: 303 }]);
 });
 
 test('canceling Fetch closes a pending CONNECT before it sends the origin request', TIME_LIMIT, async t => {
@@ -326,4 +334,103 @@ test('the default loopback bypass skips resolution, but configured resolution fa
   await assert.rejects(proxyFetch(origin.url, {}, { resolver: () => undefined, allowLoopback: true }),
     error => error instanceof TypeError && error.cause?.message === '无法确定代理线路。');
   assert.equal(hits, 1);
+});
+
+
+test('both transports abandon a pending resolver promptly, even when it rejects late', TIME_LIMIT, async () => {
+  for (const kind of ['fetch', 'request']) {
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const controller = new AbortController();
+    const options = { signal: controller.signal };
+    const resolver = (_url, { signal }) => { started.resolve(signal); return pending.promise; };
+    const pool = createProxyRequestPool({ resolveProxy: resolver });
+    try {
+      const url = 'https://resolver.invalid/never';
+      const request = kind === 'fetch' ? proxyFetch(url, options, { resolver }) : pool.request(url, options);
+      const canceled = assert.rejects(request, { name: 'AbortError' });
+      assert.equal(await started.promise, options.signal);
+      controller.abort();
+      await canceled;
+      pending.reject(new Error('late resolver rejection'));
+      await nextTurn();
+    } finally {
+      pool.destroy();
+    }
+  }
+});
+
+test('both transports try the next proxy only before assigning a socket to the request', TIME_LIMIT, async t => {
+  const requests = [];
+  const origin = await listening(t, http.createServer(async (request, response) => {
+    requests.push([request.url, await bodyText(request)]);
+    response.end('fixture');
+  }));
+  const fallback = await forwardingProxy(t, origin);
+  const failingHandshakes = [];
+  const refused = await listening(t, net.createServer(socket => {
+    onSocketBytes(socket, 3, greeting => {
+      failingHandshakes.push(greeting);
+      socket.end(Buffer.from([5, 255]));
+    });
+  }));
+  const first = { type: 'socks5', url: `socks5://${refused.authority}` };
+  const direct = { type: 'direct' };
+  const second = { type: 'http', url: fallback.url };
+  const options = useRoutes(t, () => [first, direct, second]);
+  const fetchResponse = await proxyFetch(`${origin.url}/fetch`, { method: 'POST', body: 'fetch data' }, options);
+  assert.equal(await fetchResponse.text(), 'fixture');
+  const { pool } = options;
+  const rawBody = 'raw data';
+  const response = await new Promise((resolve, reject) => {
+    pool.request(`${origin.url}/raw`, {
+      method: 'POST', headers: { 'Content-Length': Buffer.byteLength(rawBody) },
+    }, resolve).then(request => {
+      request.once('error', reject);
+      request.end(rawBody);
+    }, reject);
+  });
+  assert.equal(await bodyText(response), 'fixture');
+  const noDirectFallback = useRoutes(t, () => [first, direct]);
+  await assert.rejects(proxyFetch(`${origin.url}/unexpected`, { method: 'POST' }, noDirectFallback), fetchFailsWith('EPROTO'));
+  assert.deepEqual(failingHandshakes, Array.from({ length: 3 }, () => Buffer.from([5, 1, 0])));
+  assert.deepEqual(requests, [['/fetch', 'fetch data'], ['/raw', 'raw data']]);
+  assert.deepEqual(fallback.seen.map(({ url }) => url), [`${origin.url}/fetch`, `${origin.url}/raw`]);
+});
+
+test('an absolute-form POST that reaches its first proxy is not sent through another route', TIME_LIMIT, async t => {
+  const sent = [];
+  const failed = await listening(t, http.createServer(async (request, response) => {
+    sent.push(await bodyText(request));
+    response.destroy();
+  }));
+  let alternateHits = 0;
+  const alternate = await listening(t, http.createServer((_request, response) => {
+    alternateHits++;
+    response.end('unexpected replay');
+  }));
+  const options = useRoutes(t, () => [failed, alternate].map(({ url }) => ({ type: 'http', url })));
+  await assert.rejects(proxyFetch('http://origin.invalid/generate', { method: 'POST', body: 'one submission' }, options),
+    fetchFailsWith('ECONNRESET'));
+  assert.deepEqual(sent, ['one submission']);
+  assert.equal(alternateHits, 0);
+});
+
+test('DIRECT uses its own transport even when Node is configured to proxy local traffic', TIME_LIMIT, async t => {
+  let proxyHits = 0;
+  const proxy = await listening(t, http.createServer((_request, response) => {
+    proxyHits++;
+    response.end('unexpected proxy');
+  }));
+  const origin = await listening(t, http.createServer((_request, response) => response.end('direct fixture')));
+  const script = `const { proxyFetch } = require(process.argv[1]);
+    proxyFetch(process.argv[2]).then(response => response.text()).then(console.log).catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+    });`;
+  const { stdout } = await promisify(execFile)(process.execPath, ['-e', script, require.resolve('../lab/proxy-transport.cjs'), origin.url], {
+    env: { NODE_USE_ENV_PROXY: '1', HTTP_PROXY: proxy.url, HTTPS_PROXY: proxy.url }, timeout: 3000,
+  });
+  assert.equal(stdout.trim(), 'direct fixture');
+  assert.equal(proxyHits, 0);
 });

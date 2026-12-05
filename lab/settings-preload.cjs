@@ -31,6 +31,6 @@ contextBridge.exposeInMainWorld('modelConnections', {
   setProxy: input => ipcRenderer.invoke('agy-lab:set-proxy', input),
   refreshProxy: () => ipcRenderer.invoke('agy-lab:refresh-proxy'),
   mcpImportPreview: text => ipcRenderer.invoke('agy-lab:mcp-import-preview', text),
-  mcpImportApply: (text, names) => ipcRenderer.invoke('agy-lab:mcp-import-apply', text, names),
+  mcpImportApply: (text, previewId, names) => ipcRenderer.invoke('agy-lab:mcp-import-apply', text, previewId, names),
   openLabConfigDir: () => ipcRenderer.invoke('agy-lab:open-lab-config-dir'),
 });

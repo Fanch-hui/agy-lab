@@ -1,15 +1,16 @@
 'use strict';
 
 const { DIRECT, validateProxyConfig, readProxyConfig, writeProxyConfig, parseProxyUrl,
-  parsePacResult, resolveEnvProxy, proxyEnvFor, applyProxyEnv, isLoopbackHost, matchesNoProxy } = require('./proxy-config.cjs');
+  parsePacRoutes, hasProxyEnv, resolveEnvProxy, proxyEnvFor, applyProxyEnv,
+  isLoopbackHost, matchesNoProxy } = require('./proxy-config.cjs');
 const { setProxyResolver } = require('./proxy-transport.cjs');
 
 const CLOUD_PROBE = 'https://daily-cloudcode-pa.googleapis.com';
+const GOOGLE_AUTH_DESTINATIONS = [
+  'https://accounts.google.com', 'https://oauth2.googleapis.com',
+  'https://openidconnect.googleapis.com', 'https://www.googleapis.com',
+];
 let desktop;
-
-function hasInheritedProxy() {
-  return Object.keys(process.env).some(name => /^(https?|all)_proxy$/i.test(name) && process.env[name]);
-}
 
 function electronOptions(config) {
   if (config.mode !== 'custom') return { mode: config.mode };
@@ -26,7 +27,7 @@ function initProxy(app, session) {
   let busy = false;
 
   async function applyElectron(next) {
-    if (hasInheritedProxy()) return;
+    if (hasProxyEnv(process.env)) return;
     await session.defaultSession.setProxy(electronOptions(next));
   }
 
@@ -35,27 +36,61 @@ function initProxy(app, session) {
     applying = applyElectron(config).catch(() => { applyError = new Error('无法应用 Lab 网络代理设置。'); });
   }
 
-  async function routeFor(target) {
-    if (isLoopbackHost(target.hostname)) return DIRECT;
+  async function explicitRoute() {
     if (configError) throw configError;
-    if (hasInheritedProxy()) return resolveEnvProxy(target);
-    if (matchesNoProxy(target, process.env.no_proxy || process.env.NO_PROXY)) return DIRECT;
     await applying;
     if (applyError) throw applyError;
     if (config.mode === 'direct') return DIRECT;
     if (config.mode === 'custom') return parseProxyUrl(config.url);
-    if (!app.isReady()) throw new Error('系统代理尚未就绪。');
-    // Resolve the destination without forwarding query-carried values to the PAC resolver.
-    const route = await session.defaultSession.resolveProxy(target.origin).catch(() => {
-      throw new Error('无法读取系统代理线路。');
-    });
-    return parsePacResult(route);
   }
 
-  async function getProxyState() {
+  async function systemRoutes(target) {
+    if (!app.isReady()) throw new Error('系统代理尚未就绪。');
+    // HTTP PAC can use the path; HTTPS keeps Chromium's origin-only privacy boundary.
+    const pacUrl = target.protocol === 'http:' ? target.origin + target.pathname : target.origin;
+    const route = await session.defaultSession.resolveProxy(pacUrl).catch(error => {
+      throw new Error('无法读取系统代理线路。', { cause: error });
+    });
+    return parsePacRoutes(route);
+  }
+
+  async function routeFor(target) {
+    const env = process.env;
+    if (isLoopbackHost(target.hostname) || matchesNoProxy(target, env.no_proxy || env.NO_PROXY)) return [DIRECT];
+    if (hasProxyEnv(env)) return [resolveEnvProxy(target, env)];
+    const route = await explicitRoute();
+    return route ? [route] : systemRoutes(target);
+  }
+
+  async function languageServerProxyEnv({ env = process.env, cloudEndpoint } = {}) {
+    if (hasProxyEnv(env)) return { env: {} };
+    const fixed = await explicitRoute();
+    if (fixed) return { env: proxyEnvFor(fixed) };
+    const destinations = new Set(GOOGLE_AUTH_DESTINATIONS);
+    if (cloudEndpoint) {
+      const cloud = new URL(cloudEndpoint);
+      if (!isLoopbackHost(cloud.hostname)) destinations.add(cloud.origin);
+    }
+    // Explicit NO_PROXY entries are expressible independently of the default route in Go.
+    const bypass = [env.NO_PROXY, env.no_proxy].filter(Boolean).join(',');
+    const routes = await Promise.all([...destinations].filter(url => !matchesNoProxy(url, bypass)).map(async url => {
+      const [route] = await systemRoutes(new URL(url));
+      return route;
+    }));
+    // Go cannot run PAC: only use the same preferred route shared by these known destinations.
+    const first = routes[0] || DIRECT;
+    if (routes.some(route => route.type !== first.type || route.url !== first.url)) {
+      const message = '系统代理为语言服务的不同目标指定了不同线路，无法转换成固定代理。请在 Lab 网络代理设置或启动环境（HTTPS_PROXY）中配置网络策略允许的固定代理。';
+      throw Object.assign(new Error(message), { code: 'AGY_LAB_PROXY_ROUTE_CONFLICT' });
+    }
+    return { env: proxyEnvFor(first) };
+  }
+
+  async function getProxyState({ startupRecovery = false } = {}) {
     const current = config || { mode: 'system', url: '' };
+    if (startupRecovery) return { ...current, activeSummary: '语言服务未启动，请配置网络策略允许的固定代理。' };
     try {
-      const route = await routeFor(new URL(CLOUD_PROBE));
+      const [route] = await routeFor(new URL(CLOUD_PROBE));
       return { ...current, activeSummary: route.type === 'direct' ? '当前线路：直连' : `当前线路：${route.url}` };
     } catch {
       return { ...current, activeSummary: '无法确定当前代理线路，请检查设置后重新应用。' };
@@ -90,13 +125,7 @@ function initProxy(app, session) {
   desktop = {
     getProxyState,
     saveProxySettings,
-    refreshSystemProxy: () => saveProxySettings({ mode: 'system' }),
-    async languageServerProxyEnv(probeUrl = CLOUD_PROBE) {
-      if (configError) throw configError;
-      if (hasInheritedProxy()) return { env: {} };
-      const route = await routeFor(new URL(probeUrl));
-      return { env: proxyEnvFor(route) };
-    },
+    languageServerProxyEnv,
   };
   return desktop;
 }

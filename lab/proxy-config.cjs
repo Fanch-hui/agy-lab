@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { isIP } = require('node:net');
 const { URL, domainToASCII } = require('node:url');
 
 const PROXY_MODES = ['system', 'custom', 'direct'];
@@ -66,7 +67,12 @@ function writeProxyConfig(userData, input) {
 
 function isLoopbackHost(hostname) {
   const host = bareHost(hostname).toLowerCase().replace(/\.$/, '');
-  return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127(?:\.\d{1,3}){3}$/.test(host);
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  const version = isIP(host);
+  if (version === 4) return host.startsWith('127.');
+  if (version !== 6 || host.includes('%')) return false;
+  const normalized = new URL(`http://[${host}]`).hostname;
+  return normalized === '[::1]' || /^\[::ffff:7f[\da-f]{2}:[\da-f]{1,4}\]$/.test(normalized);
 }
 
 function matchesNoProxy(target, value = '') {
@@ -79,24 +85,42 @@ function matchesNoProxy(target, value = '') {
     const match = /^(\[[^\]]+\]|[^:]+)(?::(\d+))?$/.exec(entry);
     if (!match) return entry === host; // Unbracketed IPv6 can only match without a port.
     if (match[2] && Number(match[2]) !== Number(port)) return false;
+    const subdomainsOnly = /^\*?\./.test(match[1]);
     const domain = domainToASCII(match[1].replace(/^\*?\./, '').replace(/\.$/, ''));
-    return Boolean(domain) && (host === bareHost(domain) || host.endsWith(`.${domain}`));
+    return Boolean(domain) && ((!subdomainsOnly && host === bareHost(domain)) || host.endsWith(`.${domain}`));
   });
 }
 
-function parsePacResult(value) {
+function parsePacRoutes(value) {
   if (typeof value !== 'string' || !value.trim()) throw new Error('无法解析系统代理配置。');
+  const routes = [];
   const types = { PROXY: 'http', HTTPS: 'https', SOCKS5: 'socks5' };
   for (const entry of value.split(';')) {
-    const directive = entry.trim().toUpperCase();
-    if (directive === 'DIRECT') return DIRECT;
-    const match = /^(PROXY|HTTPS|SOCKS5)\s+(\S+:\d+)$/i.exec(entry.trim());
-    if (match) return parseProxyUrl(`${types[match[1].toUpperCase()]}://${match[2]}`);
-    // Chromium uses SOCKS for SOCKS4. Do not reinterpret it or skip an unsupported route to DIRECT.
-    if (directive) throw new Error('不支持的系统代理类型或地址。');
+    const directive = entry.trim();
+    if (!directive) continue;
+    if (directive.toUpperCase() === 'DIRECT') {
+      routes.push(DIRECT);
+      continue;
+    }
+    const match = /^(PROXY|HTTPS|SOCKS5)\s+(\S+:\d+)$/i.exec(directive);
+    try {
+      if (match) {
+        routes.push(parseProxyUrl(`${types[match[1].toUpperCase()]}://${match[2]}`));
+        continue;
+      }
+    } catch {
+      // A malformed proxy takes the same path as an unsupported directive.
+    }
+    // Keep usable earlier routes, but never skip an unsupported directive (such as SOCKS4).
+    if (routes.length) break;
+    throw new Error('不支持的系统代理类型或地址。');
   }
-  throw new Error('无法解析系统代理配置。');
+  if (!routes.length) throw new Error('无法解析系统代理配置。');
+  return routes;
 }
+
+const parsePacResult = value => parsePacRoutes(value)[0];
+const hasProxyEnv = env => Object.keys(env).some(name => proxyName.test(name) && env[name]);
 
 function resolveEnvProxy(target, env = process.env, { allowLoopback = false } = {}) {
   const url = new URL(target);
@@ -119,11 +143,18 @@ function proxyEnvFor(proxy, existingNoProxy) {
 }
 
 function applyProxyEnv(target, descriptor) {
+  if (hasProxyEnv(target)) {
+    // Go's standard transport does not read ALL_PROXY; keep scheme-specific values in charge.
+    const fallback = target.all_proxy || target.ALL_PROXY;
+    if (fallback && !(target.HTTP_PROXY || target.http_proxy)) target.HTTP_PROXY = fallback;
+    if (fallback && !(target.HTTPS_PROXY || target.https_proxy)) target.HTTPS_PROXY = fallback;
+    return;
+  }
   if (!descriptor?.env || !Object.keys(descriptor.env).length) return;
-  if (Object.keys(target).some(name => proxyName.test(name) && target[name])) return;
   const noProxy = mergeNoProxy(target.NO_PROXY, target.no_proxy, descriptor.env.NO_PROXY);
   Object.assign(target, descriptor.env, { NO_PROXY: noProxy, no_proxy: noProxy });
 }
 
 module.exports = { PROXY_MODES, DEFAULT_PROXY_CONFIG, DIRECT, validateProxyConfig, readProxyConfig, writeProxyConfig,
-  normalizeProxyUrl, parseProxyUrl, isLoopbackHost, matchesNoProxy, parsePacResult, resolveEnvProxy, proxyEnvFor, applyProxyEnv };
+  normalizeProxyUrl, parseProxyUrl, isLoopbackHost, matchesNoProxy, parsePacResult, parsePacRoutes, hasProxyEnv,
+  resolveEnvProxy, proxyEnvFor, applyProxyEnv };

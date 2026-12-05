@@ -31,10 +31,12 @@ function clearPreviousRenewal(userData) {
   }
 }
 
-function isolatedEnvironment(home, csrf, legacyFileMode, proxyEnv) {
+function inheritedEnvironment() {
   const allowed = /^(systemroot|windir|https_proxy|http_proxy|all_proxy|no_proxy|ssl_cert_file|ssl_cert_dir)$/i;
-  const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name)));
-  applyProxyEnv(inherited, proxyEnv);
+  return Object.fromEntries(Object.entries(process.env).filter(([name]) => allowed.test(name)));
+}
+
+function isolatedEnvironment(home, csrf, legacyFileMode, inherited) {
   return {
     ...inherited,
     HOME: home,
@@ -176,7 +178,12 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
   requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus'),
   verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000, resolveProxyEnv }) {
   return async (refreshToken, { savedProfile, onRotation }) => {
-    const proxyEnv = await resolveProxyEnv?.();
+    const env = inheritedEnvironment();
+    try {
+      applyProxyEnv(env, await resolveProxyEnv?.(env));
+    } catch (error) {
+      throw accountError(error.message, { cause: error });
+    }
     const parent = renewalDirectory(userData);
     let root;
     try {
@@ -197,7 +204,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       const storageMessage = legacyFileMode ? LEGACY_FILE_STORAGE_READY : FILE_STORAGE_READY;
       const child = spawn(executable, [
         ...args, '--gemini_dir', path.join(root, 'gemini'), '--exit_on_stdin_close',
-      ], { cwd: root, env: isolatedEnvironment(root, csrf, legacyFileMode, proxyEnv),
+      ], { cwd: root, env: isolatedEnvironment(root, csrf, legacyFileMode, env),
         windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
       const closed = new Promise(resolve => child.once('close', resolve));
       child.stdin.on('error', () => { /* Process exit may close the liveness pipe first. */ });
@@ -264,11 +271,11 @@ function refreshWithLanguageServer(refreshToken, options) {
     throw new Error('当前语言服务不支持隔离续期，请重新登录目标 Google 账号。');
   }
   const { LS_BINARY } = require('../languageServer.js');
-  const { baseLsArgs } = require('../lsDefaults.js');
+  const { baseLsArgs, LS_CLOUD_CODE_ENDPOINT } = require('../lsDefaults.js');
   const args = baseLsArgs({ ideVersion, httpsServerPort: 0, appDataDir: 'agy-lab' });
   return createNativeRenewal({
     userData: app.getPath('userData'), executable: LS_BINARY, args, legacyFileMode,
-    resolveProxyEnv: () => require('./proxy-desktop.cjs').languageServerProxyEnv(),
+    resolveProxyEnv: env => require('./proxy-desktop.cjs').languageServerProxyEnv({ env, cloudEndpoint: LS_CLOUD_CODE_ENDPOINT }),
   })(refreshToken, options);
 }
 

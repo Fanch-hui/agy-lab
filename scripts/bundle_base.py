@@ -253,6 +253,15 @@ try {
             "const PROTOCOL = 'agy-lab';",
             "protocol selection",
         )
+        startup_failure = "        const msg = err.message;\n        if (HEADLESS) {\n            console.error('Startup failed:', msg);"
+        # Older hosts can still recover through HTTPS_PROXY and the original startup prompt.
+        if source.count(startup_failure) == 1:
+            source = source.replace(startup_failure, """        if (!HEADLESS && err.code === 'AGY_LAB_PROXY_ROUTE_CONFLICT') {
+            hasStartedMainApplication = true;
+            await require('./lab/main.cjs').openProxyRecovery(err.message);
+            return;
+        }
+""" + startup_failure, 1)
         tray_setup = """        if (process.platform === "win32") require('./lab/main.cjs').addTrayMenu(tray_1.insertTrayMenuItem);"""
         if linux_desktop:
             tray_setup = """        const lab = require('./lab/main.cjs');
@@ -333,7 +342,12 @@ def patch_language_server(app_root, *, wsl_nat=False):
         lab_startup = f"""
     const labCloudEndpoint = await require('./lab/cloud-desktop.cjs').cloudEndpoint(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);
     const labWsl = wsl ? await require('./lab/wsl.cjs').prepareServer(wsl.distro, labCloudEndpoint, lsDefaults_1.LS_CLOUD_CODE_ENDPOINT{wsl_options}) : null;
-    const labProxyEnv = wsl ? null : await require('./lab/proxy-desktop.cjs').languageServerProxyEnv(lsDefaults_1.LS_CLOUD_CODE_ENDPOINT);"""
+    const labLaunchEnv = wsl ? null : {{ ...process.env, ...loginShellEnv }};
+    if (labLaunchEnv) {{
+        const labProxy = require('./lab/proxy-desktop.cjs');
+        const descriptor = await labProxy.languageServerProxyEnv({{ env: labLaunchEnv, cloudEndpoint: labCloudEndpoint }});
+        labProxy.applyEnv(labLaunchEnv, descriptor);
+    }}"""
         startup_anchors = (
             "    const loginShellEnv = await shellEnvReads.take();",
             # 2.38.0 reads the login shell and the WSL server environment together.
@@ -357,9 +371,8 @@ def patch_language_server(app_root, *, wsl_nat=False):
         source = replace_once(
             source,
             "        const env = { ...process.env, ...loginShellEnv };",
-            """        const env = { ...process.env, ...loginShellEnv };
-        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'agy-lab';
-        if (labProxyEnv) require('./lab/proxy-desktop.cjs').applyEnv(env, labProxyEnv);""",
+            """        const env = labLaunchEnv ?? { ...process.env, ...loginShellEnv };
+        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = 'agy-lab';""",
             "language-server environment",
         )
         source = replace_once(

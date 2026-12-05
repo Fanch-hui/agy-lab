@@ -8,6 +8,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { spawn } = require('node:child_process');
 const test = require('node:test');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { openCliConnections } = require('../lab/cli-config.cjs');
 const { createKeyringEncryption } = require('../lab/cli-keyring.cjs');
 const { runChatgptCommand } = require('../lab/cli-chatgpt.cjs');
@@ -121,7 +122,7 @@ test('one-off Fast and Ultra Fast probes report the tier served without changing
     ['ultra-fast', 'ultrafast', undefined, /未返回档位字段/],
   ];
   let probeCase;
-  const endpoint = t.mock.method(globalThis, 'fetch', async (url, options) => {
+  const endpoint = mockUpstream(t, async (url, options) => {
     const [, requestTier, served] = probeCase;
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const body = JSON.parse(options.body);

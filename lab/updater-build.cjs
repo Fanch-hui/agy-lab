@@ -6,7 +6,28 @@ const { finished } = require('node:stream/promises');
 
 const { downloadVerifiedFile, sameLabVersion, verifyExtractedLabVersion } = require('./update-core.cjs');
 const { DISPLAY_NAME, readStagedBuildInfo } = require('./updater-source.cjs');
-const { removeIfExists, resolveProxyEnv, updaterDir, wrapGoogleOAuthForBuild } = require('./updater-swap.cjs');
+const { removeIfExists, updaterDir, wrapGoogleOAuthForBuild } = require('./updater-swap.cjs');
+const { proxyEnvFor } = require('./proxy-config.cjs');
+
+const BUILD_DEPENDENCY_ORIGINS = [
+  'https://github.com', 'https://release-assets.githubusercontent.com', 'https://objects.githubusercontent.com',
+  'https://registry.npmjs.org', 'https://nodejs.org',
+];
+
+async function resolveBuildProxyEnv(resolveProxy, signal) {
+  if (typeof resolveProxy !== 'function') return {};
+  const routes = await Promise.all(BUILD_DEPENDENCY_ORIGINS.map(url => resolveProxy(url, { signal })));
+  const first = routes[0];
+  if (routes.some(route => route.type !== first.type || route.url !== first.url)) {
+    throw new Error('构建依赖的目标使用不同代理线路，内置更新不能用单一代理安全重建。请使用符合网络要求的统一 HTTP 代理，或手动更新。');
+  }
+  if (first.type === 'direct') return {};
+  // Python's urllib sends a plaintext HTTP CONNECT to proxy servers for HTTPS URLs.
+  if (first.type !== 'http') {
+    throw new Error('内置更新下载构建依赖仅支持普通 HTTP 代理，不支持 SOCKS5 或 HTTPS 代理服务器。请使用符合网络要求的 HTTP 代理，或手动更新。');
+  }
+  return proxyEnvFor(first, process.env.no_proxy || process.env.NO_PROXY);
+}
 
 function validateBuildInfo(info, expected, subject, { allowMissingWsl = false } = {}) {
   if (!sameLabVersion(info?.labVersion, expected.labVersion) || info.antigravityVersion !== expected.antigravityVersion) {
@@ -24,6 +45,8 @@ async function buildFromZip({
   evaluation, expected, localSource, workDir, cacheDir, stagedPath, logStream, signal,
   platform, labDir, fetchImpl, allowLoopback, pythonEnsurer, zipExtractor, resolveProxy, buildRunner, onBuilding,
 }) {
+  const proxyEnv = await resolveBuildProxyEnv(resolveProxy, signal);
+  signal.throwIfAborted();
   const zipPath = path.join(workDir, evaluation.asset.name);
   await downloadVerifiedFile(evaluation.asset.url, zipPath, {
     expectedSha256: evaluation.asset.sha256, fetchImpl, signal, allowLoopback,
@@ -39,7 +62,6 @@ async function buildFromZip({
   if (!fs.existsSync(buildScript)) {
     throw new Error('下载的更新包缺少 scripts/update_build.py，请从 GitHub Release 手动更新。');
   }
-  const proxyEnv = await resolveProxyEnv(resolveProxy, ['https://github.com', 'https://registry.npmjs.org', 'https://nodejs.org']);
   signal.throwIfAborted();
   const oauthTempFile = evaluation.buildInfo.googleImport ? wrapGoogleOAuthForBuild(labDir, workDir) : null;
   const buildEnv = {

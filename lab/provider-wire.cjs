@@ -5,17 +5,19 @@ const { performance } = require('node:perf_hooks');
 const { postStream, reportTransportFailure } = require('./provider-transport.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
+const { isLoopbackHost } = require('./proxy-config.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
 // URL parsing has already rewritten every IPv4 spelling as dotted decimal.
 function isPrivateHost(hostname) {
-  if (hostname.startsWith('[')) return /^\[(::1\]|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(hostname);
+  if (isLoopbackHost(hostname)) return true;
+  if (hostname.startsWith('[')) return /^\[(f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(hostname);
   const address = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(hostname);
   if (!address) return !hostname.includes('.') || /\.(local|internal|home\.arpa)$/.test(hostname);
   const first = Number(address[1]);
   const second = Number(address[2]);
-  return first === 127 || first === 10 || (first === 172 && second >= 16 && second <= 31) ||
+  return first === 10 || (first === 172 && second >= 16 && second <= 31) ||
     (first === 192 && second === 168) || (first === 169 && second === 254);
 }
 
@@ -261,7 +263,8 @@ async function requestProviderStream(url, init, { apiKey, formatError, onTranspo
   const started = performance.now();
   if (!response.ok) {
     const error = await httpError(response, apiKey, formatError);
-    if (!init.signal?.aborted) reportTransportFailure(onTransportFailure, {
+    init.signal?.throwIfAborted();
+    reportTransportFailure(onTransportFailure, {
       stage: 'http_response', started, httpStatus: response.status,
     });
     throw error;
@@ -270,7 +273,7 @@ async function requestProviderStream(url, init, { apiKey, formatError, onTranspo
     if (!response.body) throw new Error('The model provider returned an empty response · format=empty · end=EOF');
     return await consume(response);
   } catch (error) {
-    if (init.signal?.aborted) throw error;
+    init.signal?.throwIfAborted();
     reportTransportFailure(onTransportFailure, { stage: 'response_stream', started, error, httpStatus: response.status });
     throw withProviderDetails(error, response, undefined, apiKey);
   }

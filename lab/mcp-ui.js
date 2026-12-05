@@ -3,16 +3,25 @@
 const mcpText = $('mcpImportText');
 const mcpRows = $('mcpImportRows');
 const mcpStatus = $('mcpImportStatus');
+let mcpRevision = 0;
+let mcpPreview;
 const mcpSelection = () => Array.from(mcpRows.querySelectorAll('input:checked:not(:disabled)'), box => box.value);
-const updateMcpApply = () => { $('mcpImportApply').disabled = !mcpSelection().length; };
+const matchingMcpPreview = () => mcpPreview?.text === mcpText.value ? mcpPreview : undefined;
+const updateMcpApply = () => { $('mcpImportApply').disabled = !matchingMcpPreview() || !mcpSelection().length; };
+
+function invalidateMcpPreview() {
+  mcpRevision += 1;
+  mcpPreview = undefined;
+  mcpRows.replaceChildren();
+  updateMcpApply();
+}
 
 function showMcpImport(show) {
   $('mcpImport').hidden = !show;
   $('mcpImportOpen').setAttribute('aria-expanded', String(show));
   if (show) return mcpText.focus();
   mcpText.value = '';
-  mcpRows.replaceChildren();
-  updateMcpApply();
+  invalidateMcpPreview();
   $('mcpImportOpen').focus();
 }
 
@@ -34,11 +43,20 @@ function mcpRow({ name, transport, blockedReason, existsInLab, defaultSelected }
   return row;
 }
 
-function previewMcpImport() {
-  mcpRows.replaceChildren();
-  updateMcpApply();
+function previewMcpImport(file) {
+  invalidateMcpPreview();
+  const revision = mcpRevision;
   return runBusy('正在读取配置…', async () => {
-    const { servers } = await api.mcpImportPreview(mcpText.value);
+    if (file) {
+      if (file.size > 1024 * 1024) throw new Error('MCP 配置不能超过 1 MB。');
+      const contents = await file.text();
+      if (revision !== mcpRevision) return;
+      mcpText.value = contents;
+    }
+    const text = mcpText.value;
+    const { servers, contentId } = await api.mcpImportPreview(text);
+    if (revision !== mcpRevision || text !== mcpText.value) return;
+    mcpPreview = { text, contentId };
     mcpRows.replaceChildren(...servers.map(mcpRow));
     updateMcpApply();
     mcpStatus.textContent = '只导入你信任的 MCP 服务。';
@@ -52,21 +70,21 @@ $('mcpConfigDir').onclick = () => runBusy('正在打开…', async () => {
 $('mcpImportOpen').onclick = () => showMcpImport($('mcpImport').hidden);
 $('mcpImportClose').onclick = () => showMcpImport(false);
 $('mcpImportChoose').onclick = () => $('mcpImportFile').click();
-$('mcpImportPreview').onclick = previewMcpImport;
-mcpText.oninput = () => { mcpRows.replaceChildren(); updateMcpApply(); mcpStatus.textContent = ''; };
+$('mcpImportPreview').onclick = () => previewMcpImport();
+mcpText.oninput = () => { invalidateMcpPreview(); mcpStatus.textContent = ''; };
 mcpRows.onchange = updateMcpApply;
-$('mcpImportFile').onchange = async event => {
+$('mcpImportFile').onchange = event => {
   const [file] = event.target.files;
   event.target.value = '';
-  if (!file) return;
-  try {
-    if (file.size > 1024 * 1024) throw new Error('MCP 配置须小于 1 MB。');
-    mcpText.value = await file.text();
-    await previewMcpImport();
-  } catch (error) { mcpStatus.textContent = cleanError(error); }
+  if (file) return previewMcpImport(file);
 };
-$('mcpImportApply').onclick = () => runBusy('正在导入…', async () => {
-  const { imported } = await api.mcpImportApply(mcpText.value, mcpSelection());
-  showMcpImport(false);
-  mcpStatus.textContent = `已向本机工作区导入 ${imported.length} 个 MCP 服务。`;
-}, mcpStatus);
+$('mcpImportApply').onclick = () => {
+  const preview = matchingMcpPreview();
+  const names = mcpSelection();
+  if (!preview || !names.length) return;
+  return runBusy('正在导入…', async () => {
+    const { imported } = await api.mcpImportApply(preview.text, preview.contentId, names);
+    showMcpImport(false);
+    mcpStatus.textContent = `已向 Lab 本机配置导入 ${imported.length} 个 MCP 服务。可在当前任务结束后重启 Lab，使配置生效。`;
+  }, mcpStatus);
+};

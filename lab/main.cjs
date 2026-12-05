@@ -9,9 +9,6 @@ const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
 const proxy = require('./proxy-desktop.cjs').initProxy(app, session);
 const mcpImport = require('./mcp-import.cjs');
-const restarter = require('./ls-restart.cjs');
-const localConfig = () => path.join(app.getPath('userData'), 'gemini', 'config');
-const labMcpFile = () => path.join(localConfig(), 'mcp_config.json');
 require('./zh.cjs').enableChinese(app, session);
 require('./powertools.cjs').enablePowertools(app, session, ipcMain);
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
@@ -37,6 +34,7 @@ const showErrorExport = require('./error-export.cjs').installErrorExport();
 
 const settingsFile = path.join(__dirname, 'connections.html');
 let settingsWindow;
+let proxyRecovery = false;
 let pendingTest;
 let pendingSignIn;
 const siwc = require('./siwc.cjs');
@@ -169,17 +167,19 @@ register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: history.activeMode() }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));
-register('proxy-state', proxy.getProxyState);
-register('set-proxy', input => proxy.saveProxySettings(input));
-register('refresh-proxy', proxy.refreshSystemProxy);
-register('mcp-import-preview', text => mcpImport.inspectMcpJson(text, labMcpFile()));
-register('mcp-import-apply', (text, names) => {
-  const apply = () => mcpImport.importMcpJson(text, names, labMcpFile());
-  return require('./wsl.cjs').isActive() ? apply() : restarter.restartWith(apply);
-});
+async function saveProxy(input) {
+  const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery });
+  if (!proxyRecovery) return state;
+  return { ...state, activeSummary: '代理设置已保存，请退出并重新打开 Lab。' };
+}
+register('proxy-state', () => proxy.getProxyState({ startupRecovery: proxyRecovery }));
+register('set-proxy', saveProxy);
+register('refresh-proxy', () => saveProxy({ mode: 'system' }));
+register('mcp-import-preview', text => mcpImport.inspectMcpJson(text, app.getPath('userData')));
+register('mcp-import-apply', (text, previewId, names) =>
+  mcpImport.importMcpJson(text, previewId, names, app.getPath('userData')));
 register('open-lab-config-dir', async () => {
-  const directory = localConfig();
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const directory = mcpImport.ensureMcpConfigDir(app.getPath('userData'));
   if (await shell.openPath(directory)) throw new Error('无法打开 Lab 配置目录。');
 });
 register('test', async (id, mode) => {
@@ -235,6 +235,15 @@ function openConnections() {
   void settingsWindow.loadFile(settingsFile);
 }
 
+function openProxyRecovery(message) {
+  proxyRecovery = true;
+  openConnections();
+  return dialog.showMessageBox(settingsWindow, {
+    type: 'warning', title: '语言服务未启动', message,
+    detail: '请在「网络代理」中保存设置，然后退出并重新打开 Lab。',
+  });
+}
+
 function showCloudInventory() {
   const file = inventoryPath();
   if (fs.existsSync(file)) shell.showItemInFolder(file);
@@ -271,4 +280,4 @@ function registerLinuxDesktop() {
 }
 
 const linuxDesktopAction = createDesktopAction(menuHandlers);
-module.exports = { addModelMenu, addTrayMenu, registerLinuxDesktop, linuxDesktopAction };
+module.exports = { addModelMenu, addTrayMenu, registerLinuxDesktop, linuxDesktopAction, openProxyRecovery };

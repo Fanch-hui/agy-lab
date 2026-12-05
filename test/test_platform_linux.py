@@ -137,6 +137,19 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
     const url = commandLine.find((arg) => arg.startsWith(`${PROTOCOL}://`));
     handleDeepLink(url);
 });
+// LS_FAILURE_BEGIN
+async function failedLanguageServer(err, HEADLESS) {
+        const msg = err.message;
+        if (HEADLESS) {
+            console.error('Startup failed:', msg);
+        }
+        else {
+            await electron_1.dialog.showErrorBox('Startup failed', msg);
+        }
+        electron_1.app.quit();
+        return;
+}
+// LS_FAILURE_END
         });
         // The app menu bar isn't reachable on Windows (hidden title bar), so"""
         with tempfile.TemporaryDirectory() as temporary:
@@ -165,8 +178,9 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
                     script = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(process.argv[1], 'utf8').split('// RUN_REST')[0] +
-  "\nevents.push('start-language-server');";
+const patched = fs.readFileSync(process.argv[1], 'utf8');
+const source = patched.split('// RUN_REST')[0] + "\nevents.push('start-language-server');";
+const failureHandler = patched.split('// LS_FAILURE_BEGIN')[1].split('// LS_FAILURE_END')[0];
 function run(hasLock, fail) {
   const events = [];
   const exit = Symbol('exit');
@@ -200,14 +214,45 @@ function run(hasLock, fail) {
   if (ready) { events.push('ready'); ready(); }
   return events;
 }
-process.stdout.write(JSON.stringify([run(false, false), run(true, false), run(true, true)]));
+async function failedLanguageServer(code, headless) {
+  const events = [];
+  const context = {
+    err: { code, message: 'fixture failure' }, headless,
+    hasStartedMainApplication: false,
+    require: () => ({ openProxyRecovery: message => events.push('recovery:' + message) }),
+    electron_1: {
+      app: { quit: () => events.push('quit') },
+      dialog: { showErrorBox: (title, message) => events.push('dialog:' + message) },
+    },
+    console: { error: () => events.push('error') },
+  };
+  await vm.runInNewContext(failureHandler + '\nfailedLanguageServer(err, headless);', context);
+  return events;
+}
+(async () => {
+  const conflict = 'AGY_LAB_PROXY_ROUTE_CONFLICT';
+  const events = [run(false, false), run(true, false), run(true, true)];
+  events.push(await failedLanguageServer(conflict, false), await failedLanguageServer(conflict, true),
+    await failedLanguageServer('unrelated', false));
+  process.stdout.write(JSON.stringify(events));
+})().catch(error => { console.error(error); process.exitCode = 1; });
 """
                     result = subprocess.run(["node", "-e", script, str(main)], check=True, capture_output=True, text=True)
                     self.assertEqual(json.loads(result.stdout), [
                         ["lock", "quit", "exit:0"],
                         ["lock", "init", "start-language-server"],
                         ["lock", "init", "error", "once:ready", "ready", "dialog:fixture failure", "app.exit:1"],
+                        ["recovery:fixture failure"],
+                        ["error", "quit"],
+                        ["dialog:fixture failure", "quit"],
                     ])
+
+            legacy = original.replace("console.error('Startup failed:', msg);", "console.error(msg);")
+            main.write_text(legacy, encoding="utf-8")
+            patch_main(app)
+            patched = main.read_text(encoding="utf-8")
+            self.assertNotIn("openProxyRecovery", patched)
+            self.assertIn("await electron_1.dialog.showErrorBox('Startup failed', msg);", patched)
 
 
 class LinuxSourceTest(unittest.TestCase):

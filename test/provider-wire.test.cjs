@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const net = require('node:net');
 const { once } = require('node:events');
+const { directForTest, redirectUpstream } = require('./helpers/upstream-http.cjs');
 const { messagesFor, toolsFor } = require('../lab/provider-wire.cjs');
 
 test('converts Gemini integer keywords encoded as strings', () => {
@@ -261,7 +262,7 @@ test('does not replay a ChatGPT subscription generation whose HTTP response stre
   const server = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    received.push(JSON.parse(Buffer.concat(chunks)));
+    received.push({ method: request.method, body: JSON.parse(Buffer.concat(chunks)) });
     if (received.length === 1) {
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.write('data: {"type":"response.output_text.delta","delta":"partial"}\n\n');
@@ -276,25 +277,31 @@ test('does not replay a ChatGPT subscription generation whose HTTP response stre
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  const fetchLocally = globalThis.fetch;
-  context.mock.method(globalThis, 'fetch', (url, options) => {
-    assert.equal(url, 'https://api.openai.com/v1/responses');
-    return fetchLocally(`http://127.0.0.1:${server.address().port}/responses`, options);
+  directForTest(context);
+  redirectUpstream(context.mock, url => {
+    assert.equal(url.href, 'https://api.openai.com/v1/responses');
+    return new URL(`http://127.0.0.1:${server.address().port}/responses`);
   });
   const { generateResponses } = require('../lab/responses.cjs');
   const diagnostics = [];
-  const outcome = await generateResponses({
+  const partial = [];
+  await assert.rejects(generateResponses({
     connection: { authType: 'siwc', model: 'gpt-6.2-sol' },
     request: { contents: [{ role: 'user', parts: [{ text: 'Fixture' }] }] },
-    onChunk() { server.closeAllConnections(); },
+    onChunk(chunk) {
+      partial.push(...chunk.candidates[0].content.parts.map(part => part.text));
+      server.closeAllConnections();
+    },
     onTransportFailure: error => diagnostics.push(error),
-  }).catch(error => error);
+  }), /format=SSE · last_event=response\.output_text\.delta · end=read_error/);
+  assert.deepEqual(partial, ['partial']);
   assert.equal(received.length, 1);
-  assert.equal(received[0].model, 'gpt-6.2-sol');
-  assert.match(outcome.message, /UND_ERR_SOCKET|ECONNRESET/);
+  assert.equal(received[0].method, 'POST');
+  assert.equal(received[0].body.model, 'gpt-6.2-sol');
   assert.equal(diagnostics.length, 1);
   assert.equal(diagnostics[0].stage, 'response_stream');
   assert.equal(diagnostics[0].httpStatus, 200);
+  assert.equal(diagnostics[0].code, 'ECONNRESET');
   assert.equal(diagnostics[0].retry, undefined);
 });
 

@@ -229,7 +229,9 @@ class WslDesktopLaunchTest(unittest.TestCase):
         native = r"""
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const shellEnvReads = { take: async () => ({}) };
+process.env = {};
+let shellEnv = {};
+const shellEnvReads = { take: async () => shellEnv };
 const wsl_1 = { wslShellArgs: (_distro, script) => [script] };
 const lsDefaults_1 = { LS_CLOUD_CODE_ENDPOINT: 'https://google.example', baseLsArgs: () => ['--cloud_code_endpoint', 'https://google.example'] };
 const authBootstrap_1 = { appendWslAuthEnvForwarding: env => { env.WSLENV = 'native/u'; } };
@@ -327,7 +329,14 @@ async function shouldRestart(code, signal) {
     await startLanguageServer(0, 'test-csrf', { ...options, wsl: null });
     assert.ok(lastSpawn.args.includes('--host_bridge_url=http://127.0.0.1:8005'));
     assert.equal(lastSpawn.env.HTTP_PROXY, 'http://127.0.0.1:8010');
-    assert.equal(require('./lab/proxy-desktop.cjs').calls, 1);
+    const proxy = require('./lab/proxy-desktop.cjs');
+    assert.equal(proxy.lookups, 1);
+    proxy.failLookup = true;
+    shellEnv = { https_proxy: 'http://shell.invalid:8118' };
+    await startLanguageServer(0, 'test-csrf', { ...options, wsl: null });
+    assert.equal(lastSpawn.env.https_proxy, 'http://shell.invalid:8118');
+    assert.equal(lastSpawn.env.HTTP_PROXY, undefined);
+    assert.equal(proxy.lookups, 1);
     assert.equal(relay.sessions.length, 4);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 """
@@ -343,9 +352,12 @@ async function shouldRestart(code, signal) {
                 "exports.cloudEndpoint = async () => 'http://127.0.0.1:8000';", encoding="utf-8",
             )
             (runtime / "lab" / "proxy-desktop.cjs").write_text("""
-exports.calls = 0;
-exports.languageServerProxyEnv = async () => {
-    exports.calls++;
+exports.lookups = 0;
+exports.languageServerProxyEnv = async ({ env, cloudEndpoint }) => {
+    if (cloudEndpoint !== 'http://127.0.0.1:8000') throw new Error('unexpected native cloud endpoint');
+    if (env.https_proxy) return { env: {} };
+    exports.lookups++;
+    if (exports.failLookup) throw new Error('PAC lookup failed');
     return { env: { HTTP_PROXY: 'http://127.0.0.1:8010' } };
 };
 exports.applyEnv = (env, descriptor) => Object.assign(env, descriptor.env);

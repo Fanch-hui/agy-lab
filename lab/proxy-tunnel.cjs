@@ -8,6 +8,7 @@ const { domainToASCII } = require('node:url');
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_CONNECT_HEAD = 16 * 1024;
+const proxyConnectFailures = new WeakSet();
 
 function connectionError(message, code = 'EPROTO') {
   return Object.assign(new Error(message), { code });
@@ -157,32 +158,39 @@ function connectTls({ host, port, family }, socket, { ca } = {}) {
   });
 }
 
-async function establishTunnel(proxy, target, secureTarget, tlsOptions, signal) {
+async function connectProxy(proxy, target, tlsOptions, signal) {
   if (signal.aborted) throw abortError(signal);
-  let proxySocket;
-  let targetSocket;
+  const secureProxy = proxy.type === 'https';
+  const socket = secureProxy ? connectTls(proxy, undefined, tlsOptions)
+    : net.connect({ host: proxy.host, port: proxy.port, keepAlive: true });
   try {
-    if (proxy.type === 'https') {
-      proxySocket = connectTls(proxy, undefined, tlsOptions);
-      await waitForSocket(proxySocket, signal, 'secureConnect');
-    } else {
-      proxySocket = net.connect({ host: proxy.host, port: proxy.port, keepAlive: true });
-      await waitForSocket(proxySocket, signal, 'connect');
+    await waitForSocket(socket, signal, secureProxy ? 'secureConnect' : 'connect');
+    if (target) {
+      const handshake = proxy.type === 'socks5' ? openSocks5Tunnel : openHttpConnectTunnel;
+      await handshake(socket, target, signal);
     }
-    const handshake = proxy.type === 'socks5' ? openSocks5Tunnel : openHttpConnectTunnel;
-    await handshake(proxySocket, target, signal);
-    if (!secureTarget) return proxySocket;
-    targetSocket = connectTls(target, proxySocket, tlsOptions);
-    await waitForSocket(targetSocket, signal, 'secureConnect');
-    return targetSocket;
+    return socket;
   } catch (error) {
-    targetSocket?.destroy();
-    proxySocket?.destroy();
+    socket.destroy();
+    // Nothing but proxy negotiation has been sent. Never classify origin TLS failures as proxy failures.
+    proxyConnectFailures.add(error);
     throw error;
   }
 }
 
-function createTunnelAgent(proxy, targetProtocol, { tlsOptions, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+async function connectOriginTls(target, socket, tlsOptions, signal) {
+  let secureSocket;
+  try {
+    secureSocket = connectTls(target, socket, tlsOptions);
+    return await waitForSocket(secureSocket, signal, 'secureConnect');
+  } catch (error) {
+    secureSocket?.destroy();
+    socket.destroy();
+    throw error;
+  }
+}
+
+function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   if (!['http', 'https', 'socks5'].includes(proxy?.type)) throw new TypeError('Unsupported proxy tunnel type');
   proxy = { ...address(proxy.host, proxy.port), type: proxy.type };
   if (!['http:', 'https:', 'http', 'https'].includes(targetProtocol)) throw new TypeError('Unsupported proxy target protocol');
@@ -195,12 +203,13 @@ function createTunnelAgent(proxy, targetProtocol, { tlsOptions, timeoutMs = DEFA
     createConnection(options, callback) {
       let signal;
       const connect = async () => {
-        const target = address(options.hostname ?? options.host, options.port ?? this.defaultPort);
+        const target = forward ? undefined : address(options.hostname ?? options.host, options.port ?? this.defaultPort);
         // ClientRequest handles signal itself and strips it before calling this agent.
         const signals = [this.#pending.signal, AbortSignal.timeout(timeoutMs)];
         if (options.tunnelSignal) signals.push(options.tunnelSignal);
         signal = AbortSignal.any(signals);
-        return establishTunnel(proxy, target, secureTarget, tlsOptions, signal);
+        const socket = await connectProxy(proxy, target, tlsOptions, signal);
+        return !forward && secureTarget ? connectOriginTls(target, socket, tlsOptions, signal) : socket;
       };
       connect().then(socket => {
         if (signal.aborted) {
@@ -222,4 +231,4 @@ function createTunnelAgent(proxy, targetProtocol, { tlsOptions, timeoutMs = DEFA
   return new TunnelAgent({ keepAlive: true });
 }
 
-module.exports = { createTunnelAgent };
+module.exports = { createTunnelAgent, isProxyConnectFailure: error => proxyConnectFailures.has(error) };

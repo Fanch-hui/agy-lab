@@ -96,6 +96,8 @@ API keys, ChatGPT OAuth credentials, and saved Google account copies are stored 
 
 Under **Accounts and Model Connections → Network Proxy**, Lab follows the system proxy by default. Use an already configured system proxy or enter an unauthenticated HTTP, HTTPS, or SOCKS5 proxy; TUN is not required. After changing the system proxy, use **Detect again** to refresh the local language server. Loopback stays direct, existing process proxy settings take precedence, and Lab does not silently fall back to a direct connection when proxy resolution or connection fails. This setting does not change the original app, OS settings, or WSL/SSH remote language server proxy configuration.
 
+The local language server takes static proxy settings; it cannot execute arbitrary per-destination proxy scripts (PAC). When the system returns different routes for known language-server destinations, Lab reports the mismatch instead of choosing one route for all of them. The desktop updater can fetch build dependencies directly or through a single plain HTTP proxy. If the destinations require different routes, a SOCKS5 proxy, or an HTTPS proxy server, the updater stops and explains how to proceed manually; it does not silently switch to direct access.
+
 The standalone CLI uses `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` for model and subscription requests. It does not read desktop Lab settings.
 
 ## Multiple Accounts
@@ -163,7 +165,7 @@ Release packages accept only Powertools sources with a registered digest. Deskto
 
 Under **Accounts and Model Connections → MCP & Plugins**, paste or select MCP JSON you have already cleared of credentials. Preview the entries and choose what to import. The import writes only to local Lab, never overwrites a server with the same name, and does not carry over tool approvals. Environment variables and headers accept only empty strings or variable placeholders. Configure credentials separately in Lab, and import only commands and endpoints you trust.
 
-Lab does not automatically read or sync the original app’s MCP configuration, plugins, or sign-ins. Reinstall plugins from within Lab and sign in there as needed.
+Importing does not restart the language server or interrupt running tasks. If a newly added server does not appear, restart Lab after your task finishes. Lab does not automatically read or sync the original app’s MCP configuration, plugins, or sign-ins. Reinstall plugins from within Lab and sign in there as needed.
 
 ## Local Build
 

@@ -2,7 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 
 const LIMIT = 1024 * 1024;
 const FIELDS = new Set(['command', 'args', 'env', 'headers', 'url', 'serverUrl', 'httpUrl', 'type', 'transport', 'disabled', 'timeout', 'cwd']);
@@ -12,6 +12,7 @@ const SENSITIVE = /(?:^|[^a-z0-9])(?:sk-[a-z0-9_-]+|gh[pousr]_[a-z0-9_]+|glpat-[
 const SECRET_FLAG = /^(?:--(?:api[-_]?key|access[-_]?token|token|secret|password|auth(?:orization)?|bearer|key)|-k)(?:=(.*))?$/i;
 
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const contentId = text => createHash('sha256').update(text, 'utf16le').digest('hex');
 const safeName = value => /^[\p{L}\p{N}_. -]{1,100}$/u.test(value) && value.trim() && !SENSITIVE.test(value);
 
 function parseDocument(text) {
@@ -68,27 +69,38 @@ function validateCleanMcpServer(entry) {
   return transport;
 }
 
-function validateLocalPath(file) {
-  for (const target of [file, path.dirname(file), path.dirname(path.dirname(file))]) {
-    if (fs.lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new Error('Lab MCP 配置路径包含链接，已停止导入。');
-    }
-  }
+function localStat(target) {
+  const stat = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) throw new Error('Lab MCP 配置路径包含链接，无法访问。');
+  return stat;
 }
 
-function readExisting(file) {
-  validateLocalPath(file);
-  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+function localMcpConfig(profile) {
+  const gemini = path.join(profile, 'gemini');
+  const directory = path.join(gemini, 'config');
+  // Check parents before looking at children so a linked directory is never traversed.
+  for (const parent of [profile, gemini, directory]) localStat(parent);
+  const file = path.join(directory, 'mcp_config.json');
+  return { directory, file, stat: localStat(file) };
+}
+
+function ensureMcpConfigDir(profile) {
+  const { directory } = localMcpConfig(profile);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  return directory;
+}
+
+function readExisting({ file, stat }) {
   if (!stat) return { mcpServers: {} };
   if (!stat.isFile() || stat.size > LIMIT) throw new Error('Lab MCP 配置不是受支持的本地 JSON 文件。');
   return parseDocument(fs.readFileSync(file, 'utf8'));
 }
 
-function inspectMcpJson(text, file) {
+function inspectMcpJson(text, profile) {
   const entries = Object.entries(parseDocument(text).mcpServers);
   if (!entries.length) throw new Error('这份配置没有 MCP 服务。');
-  const existing = readExisting(file).mcpServers;
-  return { servers: entries.map(([name, entry]) => {
+  const existing = readExisting(localMcpConfig(profile)).mcpServers;
+  const servers = entries.map(([name, entry]) => {
     if (!safeName(name)) return { blockedReason: '服务名称不适合导入。' };
     const existsInLab = Object.hasOwn(existing, name);
     try {
@@ -96,15 +108,18 @@ function inspectMcpJson(text, file) {
     } catch (error) {
       return { name, existsInLab, blockedReason: error.message };
     }
-  }) };
+  });
+  return { servers, contentId: contentId(text) };
 }
 
-function importMcpJson(text, selected, file) {
+function importMcpJson(text, previewId, selected, profile) {
   const servers = parseDocument(text).mcpServers;
+  if (previewId !== contentId(text)) throw new Error('MCP 配置已更改，请重新预览。');
   if (!Array.isArray(selected) || !selected.length || selected.some(name => typeof name !== 'string' || !safeName(name))) {
     throw new Error('请选择要导入的 MCP 服务。');
   }
-  const updated = readExisting(file);
+  const config = localMcpConfig(profile);
+  const updated = readExisting(config);
   const imported = [...new Set(selected)];
   for (const name of imported) {
     if (!Object.hasOwn(servers, name)) throw new Error('所选 MCP 服务不在这份配置里。');
@@ -114,7 +129,8 @@ function importMcpJson(text, selected, file) {
   }
   const output = JSON.stringify(updated, null, 2) + '\n';
   if (Buffer.byteLength(output, 'utf8') > LIMIT) throw new Error('合并后的 MCP 配置超过 1 MB。');
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const { directory, file } = config;
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     fs.writeFileSync(temporary, output, { flag: 'wx', mode: 0o600 });
@@ -125,4 +141,4 @@ function importMcpJson(text, selected, file) {
   return { imported };
 }
 
-module.exports = { inspectMcpJson, importMcpJson };
+module.exports = { inspectMcpJson, importMcpJson, ensureMcpConfigDir };

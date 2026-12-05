@@ -71,7 +71,12 @@ async function postStream(url, init, {
     try {
       return await send(url, init);
     } catch (error) {
-      if (init.signal?.aborted) throw error;
+      init.signal?.throwIfAborted();
+      const httpStatus = error?.httpStatus;
+      if (Number.isInteger(httpStatus)) {
+        reportTransportFailure(onTransportFailure, { stage: 'http_response', started, error, httpStatus });
+        throw error;
+      }
       const beforeSending = Boolean(error?.cause && failedBeforeSending(error.cause));
       const retry = retryFor({ error, beforeSending, avoidReplay, retriedReadReset, attempt });
       reportTransportFailure(onTransportFailure, {

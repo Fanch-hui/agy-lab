@@ -27,6 +27,7 @@ const {
   OFFICIAL_WATCH_TIMEOUT_MS,
   createOfficialSourceWatcher,
 } = require('./updater-watch.cjs');
+const { resolveProxyForUrl } = require('./proxy-transport.cjs');
 const {
   cleanupStaleStaging,
   consumeSwapResult,
@@ -613,7 +614,7 @@ function createDesktopUpdater(deps) {
 let desktopSingleton;
 function getDesktopSingleton() {
   if (desktopSingleton) return desktopSingleton;
-  const { app, dialog, Menu, net, session, shell } = require('electron');
+  const { app, dialog, Menu, net, shell } = require('electron');
   const getParentWindow = () => {
     try {
       const { getFocusedHubWindow, getHubWindows } = require('../utils');
@@ -633,7 +634,7 @@ function getDesktopSingleton() {
       } catch { /* ignore */ }
     },
     fetchImpl: createElectronFetch(net),
-    resolveProxy: url => session.defaultSession.resolveProxy(url),
+    resolveProxy: resolveProxyForUrl,
     syncMenu: ({ label, enabled }) => {
       try {
         const item = Menu.getApplicationMenu()?.getMenuItemById(MENU_ITEM_ID);

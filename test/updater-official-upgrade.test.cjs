@@ -390,7 +390,9 @@ async function createTestHarness(t, {
   const buildCalls = [];
   let lastState = { type: UpdateState.Idle };
 
-  const makeUpdater = (dialogs, { alterReport = info => info, alterStagedInfo = info => info, ...overrides } = {}) => {
+  const makeUpdater = (dialogs, {
+    alterReport = info => info, alterStagedInfo = info => info, onBuildEnv = () => {}, ...overrides
+  } = {}) => {
     const updater = createDesktopUpdater({
       labDir,
       platform,
@@ -411,7 +413,8 @@ async function createTestHarness(t, {
       officialLauncher: async srcPath => { launchedPaths.push(srcPath); },
       targetDetector: () => ({ path: targetApp, translocated: false, relaunch: targetApp }),
       targetWriteCheck: () => true,
-      buildRunner: async (_py, _script, args) => {
+      buildRunner: async (_py, _script, args, env) => {
+        onBuildEnv(env);
         buildCalls.push({ args, builtWithVersion: sourceState.version });
         const staged = args[args.indexOf('--output-staged') + 1];
         const info = {
@@ -434,6 +437,49 @@ async function createTestHarness(t, {
 
   return { buildCalls, fetchCalls, fetchImpl, launchedPaths, makeUpdater, menuUpdates, officialPath, sourceState, states, targetApp, userData };
 }
+
+test('desktop updater rejects unrepresentable build proxy rules before starting a rebuild', async t => {
+  const direct = { type: 'direct' };
+  const http = { type: 'http', url: 'http://proxy.test:8080' };
+  for (const [name, resolveProxy, expected] of [
+    ['SOCKS5', () => ({ type: 'socks5', url: 'socks5://proxy.test:1080' }), /不支持 SOCKS5/],
+    ['TLS proxy', () => ({ type: 'https', url: 'https://proxy.test:8443' }), /HTTPS 代理服务器/],
+    ['mixed PAC', url => url.includes('registry.npmjs.org') ? direct : http, /不同代理线路/],
+  ]) {
+    await t.test(name, async t => {
+      const h = await createTestHarness(t, { supportedAg: ['2.37.0'] });
+      const errors = [];
+      const updater = h.makeUpdater({
+        promptConfirmUpdate: async () => true,
+        showBuildError: async message => errors.push(message),
+      }, { resolveProxy });
+      await updater.checkForUpdates(false);
+      await updater.applyUpdate();
+      assert.equal(errors.length, 1);
+      assert.match(errors[0], expected);
+      assert.equal(h.fetchCalls.length, 1); // Manifest only; no installer ZIP or dependencies were downloaded.
+      assert.equal(h.buildCalls.length, 0);
+      assert.equal(h.states.at(-1).type, UpdateState.Downloaded);
+      assert.ok(fs.existsSync(h.targetApp));
+    });
+  }
+});
+
+test('desktop updater passes a uniform HTTP proxy to the build process', async t => {
+  const h = await createTestHarness(t, { supportedAg: ['2.37.0'] });
+  const url = 'http://proxy.test:8080';
+  const updater = h.makeUpdater({
+    promptConfirmUpdate: async () => true,
+    showBuildError: async message => assert.fail(message),
+  }, {
+    resolveProxy: () => ({ type: 'http', url }),
+    onBuildEnv({ https_proxy, HTTPS_PROXY }) { assert.equal(https_proxy, url); assert.equal(HTTPS_PROXY, url); },
+  });
+  await updater.checkForUpdates(false);
+  await updater.applyUpdate();
+  assert.equal(h.states.at(-1).type, UpdateState.Ready);
+  assert.equal(h.buildCalls.length, 1);
+});
 
 test('desktop updater launches official app, watches version upgrade, and auto-relays build to Ready', async t => {
   const h = await createTestHarness(t);

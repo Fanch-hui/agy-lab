@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { postStream } = require('../lab/provider-transport.cjs');
 const { generateResponses } = require('../lab/responses.cjs');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
 
 const readReset = () => new TypeError('fetch failed', {
   cause: { code: 'ECONNRESET', syscall: 'read', message: 'read ECONNRESET' },
@@ -24,7 +25,7 @@ test('subscription recovers from a pre-header read reset by resending only the s
   const posts = [];
   const failures = [];
   const chunks = [];
-  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+  mockUpstream(t, async (_url, init) => {
     posts.push({ body: init.body, headers: { ...init.headers } });
     if (posts.length === 1) throw readReset();
     return new Response([
@@ -97,10 +98,29 @@ test('subscription cancellation during the read-reset delay does not send a retr
 
 test('subscription reports an actual upstream HTTP error separately and does not resend it', async t => {
   const failures = [];
-  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { message: 'Service unavailable' } }, { status: 503 }));
+  const fetch = mockUpstream(t, async () => Response.json({ error: { message: 'Service unavailable' } }, { status: 503 }));
   await assert.rejects(generateResponses({
     ...subscription, onChunk() {}, onTransportFailure: error => failures.push(error),
   }), /HTTP 503/);
   assert.equal(fetch.mock.callCount(), 1);
   assert.deepEqual(stableFields(failures), [{ stage: 'http_response', httpStatus: 503 }]);
+});
+
+
+test('stream cancellation keeps the caller reason instead of the socket error', async t => {
+  const controller = new AbortController();
+  const reason = new Error('fixture cancellation');
+  const failures = [];
+  const fetch = mockUpstream(t, async (_url, { signal }) => new Response(new ReadableStream({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"partial"}\n\n'));
+      signal.addEventListener('abort', () => stream.error(new Error('aborted')), { once: true });
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } }));
+  await assert.rejects(generateResponses({
+    ...subscription, signal: controller.signal,
+    onChunk() { controller.abort(reason); }, onTransportFailure: failure => failures.push(failure),
+  }), error => error === reason);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(failures, []);
 });
