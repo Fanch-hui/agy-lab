@@ -20,5 +20,16 @@ Use --output to build a portable copy in an empty directory for the same platfor
 如果命令不在 PATH 上，使用安装器打印的完整路径。
 If the command isn't on PATH, use the full path printed by the installer.
 
+ChatGPT 订阅 / ChatGPT subscriptions:
+  agy-lab chatgpt login
+  agy-lab chatgpt quota
+  agy-lab chatgpt quota --local
+quota 显示各账号可用的剩余额度与本机用量。--local 只看 Lab 的记录，不查询本机 Codex。
+quota shows available account limits and local usage. Use --local to skip the local Codex lookup.
+
+检查并安装更新 / Check for and install updates:
+  agy-lab update --check
+  agy-lab update
+
 使用说明 / Usage: https://github.com/Fanch-hui/agy-lab#独立终端命令-agy-lab
 Official agy 1.5.25: https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25
