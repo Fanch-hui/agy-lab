@@ -35,6 +35,7 @@ function mcpSyncNote({ mode, active, sourceStatus, serverCount }) {
     ? '重启后每次启动将单向同步原版全局 MCP 配置，包括其中的命令和静态凭据；不修改原版。'
     : '重启后停止同步并恢复 Lab 原有的全局 MCP 配置。';
   if (mode === 'separate') return '';
+  if (sourceStatus === 'error') return '未能在当前 WSL 发行版同步全局 MCP 配置，当前保留发行版原有配置。';
   if (sourceStatus === 'missing') return '未找到原版全局 MCP 配置，当前使用空配置。下次启动会重新检查。';
   return `已从原版同步 ${serverCount} 个全局 MCP 服务。请在原版编辑全局配置，Lab 下次启动时更新。`;
 }

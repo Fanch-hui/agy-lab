@@ -191,9 +191,13 @@
           ? txt('重启后每次启动将单向同步原版全局 MCP 配置（不修改原版）。', 'After restart, global MCP will sync one-way from original Antigravity.')
           : txt('重启后停止同步并恢复 Lab 原有的全局 MCP 配置。', 'After restart, global MCP will return to Lab-local config.');
       } else if (state.mode === 'shared') {
-        note = state.sourceStatus === 'missing'
-          ? txt('未找到原版全局 MCP 配置，当前使用空配置。', 'Original global MCP config not found; using empty config.')
-          : txt(`已从原版同步 ${state.serverCount} 个全局 MCP 服务。`, `Synced ${state.serverCount} global MCP server(s) from original.`);
+        if (state.sourceStatus === 'error') {
+          note = txt('未能在当前 WSL 发行版同步全局 MCP 配置，当前保留发行版原有配置。', 'Could not sync global MCP config in this WSL distro; keeping the distro copy.');
+        } else {
+          note = state.sourceStatus === 'missing'
+            ? txt('未找到原版全局 MCP 配置，当前使用空配置。', 'Original global MCP config not found; using empty config.')
+            : txt(`已从原版同步 ${state.serverCount} 个全局 MCP 服务。`, `Synced ${state.serverCount} global MCP server(s) from original.`);
+        }
       }
       mcpSyncNoteEl.textContent = note;
       mcpSyncNoteEl.hidden = !note;

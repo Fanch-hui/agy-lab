@@ -84,6 +84,7 @@ async function prepareServer(distro, proxyEndpoint, officialEndpoint, nat) {
     console.error('[agy-lab] could not share rules and Skills in WSL: ' + error.message);
   }
   await require('./wsl-history.cjs').startWslHistory({ wslExe: wsl.WSL_EXE, distro });
+  await require('./wsl-mcp.cjs').startWslMcp({ wslExe: wsl.WSL_EXE, distro });
   const reachable = await proxyReachable({
     distro,
     proxyUrl: proxyEndpoint,

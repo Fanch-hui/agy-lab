@@ -76,6 +76,21 @@ test('same service names and preview summaries cannot commit different MCP comma
   });
 });
 
+test('imports cleanly when Lab has a 0-byte native config file and accepts JSONC input', t => {
+  const { file, profile, directory } = fixture(t);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(file, '');
+  const jsonc = '\uFEFF{\n  // comment\n  "mcpServers": {\n    "sample": { "command": "npx", "args": ["pkg",], /* keep */ },\n  },\n}\n';
+  const preview = inspectMcpJson(jsonc, profile);
+  assert.deepEqual(preview.servers, [
+    { name: 'sample', transport: 'npx', existsInLab: false, defaultSelected: true },
+  ]);
+  assert.deepEqual(importMcpJson(jsonc, preview.contentId, ['sample'], profile), { imported: ['sample'] });
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {
+    mcpServers: { sample: { command: 'npx', args: ['pkg'] } },
+  });
+});
+
 test('opening the local config folder creates no MCP configuration', t => {
   const { directory, file, profile } = fixture(t);
   assert.equal(ensureMcpConfigDir(profile), directory);

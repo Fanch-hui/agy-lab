@@ -33,7 +33,7 @@ OFFICIAL_REQUIREMENT = (
     'and certificate leaf[field.1.2.840.113635.100.6.1.13] '
     'and certificate leaf[subject.OU] = EQHXZ8M8AV'
 )
-WSL_HELPER_FILES = ("wsl-nat.cjs", "wsl-http-peer.py", "wsl-history.py")
+WSL_HELPER_FILES = ("wsl-nat.cjs", "wsl-http-peer.py", "wsl-history.py", "wsl-mcp.py")
 # Same pattern as install_cli.REQUIRE; the CLI installer ships without this module.
 REQUIRE = re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)""")
 # Written by later build steps when bundling optional servers or build metadata.

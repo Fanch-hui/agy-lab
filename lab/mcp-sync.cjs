@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { isObject, parseMcpConfig } = require('./mcp-json.cjs');
 
 const LIMIT = 1024 * 1024;
 const MODES = ['separate', 'shared'];
@@ -10,7 +11,6 @@ const EMPTY_CONFIG = Buffer.from('{\n  "mcpServers": {}\n}\n');
 const SEPARATE = Object.freeze({ active: 'separate', sourceStatus: 'separate', serverCount: null });
 const BACKUP = 'mcp_config.json.lab-local';
 const EDITED = 'Lab 的 MCP 配置在同步期间被修改。为避免覆盖改动，请先移走修改后的 mcp_config.json，再重启 Lab。';
-const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isSha256 = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
 const settingFile = userData => path.join(userData, 'mcp-sync.json');
@@ -136,12 +136,14 @@ function readOriginalMcpConfig(originalGeminiDir) {
     if (error.code) throw new Error(`无法读取${label}（${error.code}）。`);
     throw error;
   }
-  // The native loader rejects a BOM; preserve the remaining bytes and all native fields.
+  // Native language_server strips UTF-8 BOM, supports JSONC via hujson.Standardize,
+  // and treats empty / comment-only / missing-mcpServers files as zero servers.
   if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) buffer = buffer.subarray(3);
-  let document;
-  try { document = JSON.parse(buffer.toString('utf8')); } catch { throw new Error(`${label}不是有效的 JSON 文件。`); }
-  if (!isObject(document) || !isObject(document.mcpServers)) throw new Error(`${label}缺少 mcpServers 对象。`);
-  return { buffer, serverCount: Object.keys(document.mcpServers).length };
+  const parsed = parseMcpConfig(buffer.toString('utf8'), label);
+  return {
+    buffer: parsed.empty ? EMPTY_CONFIG : buffer,
+    serverCount: parsed.serverCount,
+  };
 }
 
 function isManaged(hash, state) {
@@ -259,8 +261,17 @@ function activeMode() {
   return activeState?.active;
 }
 
+function setWslSyncState(state) {
+  if (!state || !MODES.includes(state.active)) return;
+  activeState = {
+    active: state.active,
+    sourceStatus: state.sourceStatus,
+    serverCount: state.serverCount ?? null,
+  };
+}
+
 function getSyncState(userData) {
   return { mode: readMode(userData), ...(activeState ?? SEPARATE) };
 }
 
-module.exports = { MODES, readMode, writeMode, applyMcpMode, prepareMcpSync, startMcpSync, activeMode, getSyncState };
+module.exports = { MODES, readMode, writeMode, applyMcpMode, prepareMcpSync, startMcpSync, activeMode, setWslSyncState, getSyncState };

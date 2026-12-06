@@ -214,10 +214,50 @@ test('clears the managed snapshot when the original MCP file disappears and rest
   assertSeparate(f);
 });
 
+for (const [label, content, expectedBytes, expectedCount] of [
+  ['empty file', '', '{\n  "mcpServers": {}\n}\n', 0],
+  ['whitespace only', '  \r\n\t ', '{\n  "mcpServers": {}\n}\n', 0],
+  ['BOM only', '\uFEFF', '{\n  "mcpServers": {}\n}\n', 0],
+  ['comment only', '// disabled\n/* none */\n', '{\n  "mcpServers": {}\n}\n', 0],
+  ['empty object', '{}', '{}', 0],
+  ['null server map', '{"mcpServers":null}', '{"mcpServers":null}', 0],
+  [
+    'JSONC with comments, trailing commas, and URL strings',
+    '\uFEFF{\r\n  // line comment\r\n  "mcpServers": {\r\n'
+      + '    "remote-fixture": { "url": "https://service.invalid/a//b/*keep*/", "args": ["escaped \\" // ok",], },\r\n'
+      + '    /* block comment */\r\n'
+      + '    // "disabled-fixture": { "command": "npx" }\r\n'
+      + '  },\r\n}\r\n',
+    '{\r\n  // line comment\r\n  "mcpServers": {\r\n'
+      + '    "remote-fixture": { "url": "https://service.invalid/a//b/*keep*/", "args": ["escaped \\" // ok",], },\r\n'
+      + '    /* block comment */\r\n'
+      + '    // "disabled-fixture": { "command": "npx" }\r\n'
+      + '  },\r\n}\r\n',
+    1,
+  ],
+]) {
+  test(`accepts native MCP input (${label})`, context => {
+    const f = fixture(context);
+    write(f.target, local);
+    write(f.source, content);
+    assert.deepEqual(f.apply('shared'), { active: 'shared', sourceStatus: 'synced', serverCount: expectedCount });
+    assert.equal(read(f.target), expectedBytes);
+    assert.equal(read(f.backup), local);
+    assert.equal(read(f.source), content);
+    assert.deepEqual(f.apply('shared'), { active: 'shared', sourceStatus: 'synced', serverCount: expectedCount });
+    f.apply('separate');
+    assertSeparate(f);
+  });
+}
+
 for (const [label, content] of [
   ['malformed', `{"mcpServers":${invalidText}}`],
-  ['missing server map', '{}'],
+  ['non-object root array', '[]'],
+  ['non-object root null', 'null'],
   ['invalid server map', `{"mcpServers":["${invalidText}"]}`],
+  ['unterminated block comment', `{"mcpServers":{} /* ${invalidText}`],
+  ['leading comma', '{,}'],
+  ['double comma', `{"mcpServers":{"a":{"args":["${invalidText}",,]}}}`],
   ['oversized', `{"mcpServers":{},"extra":"${invalidText}${' '.repeat(1024 * 1024)}"}`],
 ]) {
   test(`rejects original MCP input (${label}) before changing Lab files`, context => {

@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { isObject: object, parseMcpConfig } = require('./mcp-json.cjs');
 
 const LIMIT = 1024 * 1024;
 const FIELDS = new Set(['command', 'args', 'env', 'headers', 'url', 'serverUrl', 'httpUrl', 'type', 'transport', 'disabled', 'timeout', 'cwd']);
@@ -11,16 +12,13 @@ const PLACEHOLDER = /^\$\{[A-Za-z0-9_.:-]+\}$/;
 const SENSITIVE = /(?:^|[^a-z0-9])(?:sk-[a-z0-9_-]+|gh[pousr]_[a-z0-9_]+|glpat-[a-z0-9_-]+|xox[baprs]-[a-z0-9-]+|AIza[a-z0-9_-]+|Bearer\s+\S+)/i;
 const SECRET_FLAG = /^(?:--(?:api[-_]?key|access[-_]?token|token|secret|password|auth(?:orization)?|bearer|key)|-k)(?:=(.*))?$/i;
 
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const contentId = text => createHash('sha256').update(text, 'utf16le').digest('hex');
 const safeName = value => /^[\p{L}\p{N}_. -]{1,100}$/u.test(value) && value.trim() && !SENSITIVE.test(value);
 
 function parseDocument(text) {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > LIMIT) throw new Error('MCP 配置必须为不超过 1 MB 的 JSON。');
-  let doc;
-  try { doc = JSON.parse(text.replace(/^\uFEFF/, '')); } catch { throw new Error('MCP 配置不是有效的 JSON。'); }
-  if (!object(doc) || !object(doc.mcpServers)) throw new Error('MCP 配置必须包含 mcpServers 对象。');
-  return doc;
+  const { document } = parseMcpConfig(text, 'MCP 配置');
+  return object(document.mcpServers) ? document : { ...document, mcpServers: {} };
 }
 
 function cleanUrl(value) {
