@@ -14,6 +14,23 @@ const HOST_METHODS = new Set([
   '/exa.host_bridge_pb.HostBridgeService/GetUpdateStatus',
   '/exa.host_bridge_pb.HostBridgeService/ApplyUpdate',
 ]);
+const CLOUD_DIAGNOSTIC_ROUTES = new Set([
+  '/v1internal:loadCodeAssist',
+  '/v1internal:onboardUser',
+  '/v1internal:fetchUserInfo',
+  '/v1internal:fetchAvailableModels',
+  '/v1internal:listExperiments',
+  '/v1internal:streamGenerateContent',
+]);
+
+function failureLabel({ service, method, path }, error) {
+  const pathname = path.split('?', 1)[0];
+  const routes = service === 'host' ? HOST_METHODS : CLOUD_DIAGNOSTIC_ROUTES;
+  const route = routes.has(pathname) ? pathname : '<redacted>';
+  const code = typeof error.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code)
+    ? error.code : 'UPSTREAM_ERROR';
+  return `${service} ${method} ${route} failed (${code})`;
+}
 
 function localOrigin(endpoint) {
   const url = new URL(endpoint);
@@ -36,7 +53,8 @@ function allowedRequest({ service, method, path: target, headers }, endpoints) {
 
 function requestExchange(endpoints, send) {
   const requests = new Map();
-  const agent = new http.Agent({ keepAlive: true });
+  // Don't reuse idle loopback sockets that the Windows service may have just closed.
+  const agent = new http.Agent({ keepAlive: false });
 
   function discard(id) {
     const call = requests.get(id);
@@ -46,14 +64,16 @@ function requestExchange(endpoints, send) {
     call.request?.destroy();
   }
 
-  async function fail(id) {
-    if (!requests.has(id)) return;
+  async function fail(id, error) {
+    const call = requests.get(id);
+    if (!call) return;
+    if (error) console.error(`[agy-lab] WSL NAT ${failureLabel(call.frame, error)}`);
     discard(id);
     await send({ op: 'error', id });
   }
 
   async function reply(id, call, response) {
-    response.once('error', () => { void fail(id); });
+    response.once('error', error => { void fail(id, error); });
     try {
       await send({ op: 'headers', id, status: response.statusCode, headers: response.headers });
       for await (const bytes of response) {
@@ -68,8 +88,8 @@ function requestExchange(endpoints, send) {
         }
       }
       if (requests.delete(id)) await send({ op: 'end', id });
-    } catch {
-      await fail(id);
+    } catch (error) {
+      await fail(id, error);
     }
   }
 
@@ -80,7 +100,7 @@ function requestExchange(endpoints, send) {
       hostname: target.hostname, port: target.port, agent, method, path, headers,
     }, response => { void reply(id, call, response); });
     call.request = request;
-    request.once('error', () => { void fail(id); });
+    request.once('error', error => { void fail(id, error); });
     for (const chunk of call.body) request.write(chunk);
     call.body = undefined;
     request.end();
@@ -100,12 +120,12 @@ function requestExchange(endpoints, send) {
     if (op === 'body') {
       const chunk = Buffer.from(frame.data, 'base64');
       call.size += chunk.length;
-      if (call.size > MAX_BODY) return fail(id);
+      if (call.size > MAX_BODY) return fail(id, { code: 'BODY_TOO_LARGE' });
       call.body.push(chunk);
     } else if (op === 'end') {
       // Both native services use unary request bodies. Wait for a complete upload before
       // dispatch so cancellation or a truncated body never starts a model generation.
-      try { dispatch(id, call); } catch { await fail(id); }
+      try { dispatch(id, call); } catch (error) { await fail(id, error); }
     }
   }
 

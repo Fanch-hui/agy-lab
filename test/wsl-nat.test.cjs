@@ -212,6 +212,30 @@ test('WSL NAT exposes an interrupted model response after delivering the first e
   assert.equal(catalogue.body.toString(), 'still connected');
 });
 
+test('WSL NAT returns an empty 502 and logs only safe diagnostics when Windows refuses a connection', posixOnly, async context => {
+  const upstream = http.createServer();
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const endpoint = `http://127.0.0.1:${upstream.address().port}`;
+  // Reserve the upstream port until the WSL peer has bound its own listener.
+  const session = await start(context, endpoint).finally(() => new Promise(resolve => upstream.close(resolve)));
+  const diagnostic = context.mock.method(console, 'error', () => {});
+
+  for (const target of [`${GOOGLE_PATH}?project=fixture-private-project`, '/v1internal/fixture-private-segment']) {
+    const response = await fetchBody(session.proxyUrl, session.cloudRequest(target, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fixture-google-token' },
+    }));
+    assert.equal(response.status, 502);
+    assert.equal(response.body.length, 0);
+  }
+
+  assert.deepEqual(diagnostic.mock.calls.map(call => call.arguments), [
+    ['[agy-lab] WSL NAT cloud POST /v1internal:fetchAvailableModels failed (ECONNREFUSED)'],
+    ['[agy-lab] WSL NAT cloud POST <redacted> failed (ECONNREFUSED)'],
+  ]);
+});
+
 test('WSL NAT rejects unauthenticated and unrelated requests before they reach either Windows service', posixOnly, async context => {
   let reachedWindows = 0;
   const endpoint = await listen(context, (_request, response) => {
