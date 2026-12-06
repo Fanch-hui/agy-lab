@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { isObject: object, parseMcpConfig } = require('./mcp-json.cjs');
+const { isObject: object, parseMcpConfig, parseMcpConfigBuffer } = require('./mcp-json.cjs');
 
 const LIMIT = 1024 * 1024;
 const FIELDS = new Set(['command', 'args', 'env', 'headers', 'url', 'serverUrl', 'httpUrl', 'type', 'transport', 'disabled', 'timeout', 'cwd']);
@@ -91,7 +91,8 @@ function ensureMcpConfigDir(profile) {
 function readExisting({ file, stat }) {
   if (!stat) return { mcpServers: {} };
   if (!stat.isFile() || stat.size > LIMIT) throw new Error('Lab MCP 配置不是受支持的本地 JSON 文件。');
-  return parseDocument(fs.readFileSync(file, 'utf8'));
+  const { document } = parseMcpConfigBuffer(fs.readFileSync(file), 'Lab MCP 配置');
+  return object(document.mcpServers) ? document : { ...document, mcpServers: {} };
 }
 
 function inspectMcpJson(text, profile) {

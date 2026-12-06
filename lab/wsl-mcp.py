@@ -263,6 +263,7 @@ def read_state():
     except (UnicodeDecodeError, ValueError):
         raise SyncError("无法读取MCP 同步状态：JSON 无效。")
     if (not isinstance(state, dict)
+            or type(state.get("version")) is not int
             or state.get("version") != 1
             or state.get("managed") is not True
             or not isinstance(state.get("hasBackup"), bool)

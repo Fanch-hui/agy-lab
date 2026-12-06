@@ -258,6 +258,8 @@ for (const [label, content] of [
   ['unterminated block comment', `{"mcpServers":{} /* ${invalidText}`],
   ['leading comma', '{,}'],
   ['double comma', `{"mcpServers":{"a":{"args":["${invalidText}",,]}}}`],
+  ['double UTF-8 BOM', Buffer.from('\uFEFF\uFEFF{"mcpServers":{}}')],
+  ['invalid UTF-8', Buffer.from([0x7b, 0xff, 0x7d])],
   ['oversized', `{"mcpServers":{},"extra":"${invalidText}${' '.repeat(1024 * 1024)}"}`],
 ]) {
   test(`rejects original MCP input (${label}) before changing Lab files`, context => {

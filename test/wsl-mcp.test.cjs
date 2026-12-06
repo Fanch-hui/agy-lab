@@ -107,6 +107,8 @@ for (const [label, content] of [
   ['unterminated comment', `{"mcpServers":{} /* ${invalidText}`],
   ['leading comma', '{,}'],
   ['double comma', `{"mcpServers":{"a":{"args":["${invalidText}",,]}}}`],
+  ['double UTF-8 BOM', Buffer.from('\uFEFF\uFEFF{"mcpServers":{}}')],
+  ['invalid UTF-8', Buffer.from([0x7b, 0xff, 0x7d])],
   ['oversized', `{"mcpServers":{},"extra":"${invalidText}${' '.repeat(1024 * 1024)}"}`],
 ]) {
   test(`rejects invalid WSL original MCP input (${label}) with unchanged exit code and redaction`, posixOnly, async context => {
@@ -160,6 +162,14 @@ test('recovers WSL MCP sync after interruption in pending state', posixOnly, asy
   assert.equal(read(f.target), local);
   assert.equal(exists(f.backup), false);
   assert.equal(exists(f.state), false);
+});
+
+test('rejects boolean version in WSL MCP sync state', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.state, JSON.stringify({
+    version: true, managed: true, hasBackup: false, backupSha256: null, managedSha256: null, pendingSha256: null,
+  }));
+  await assert.rejects(f.apply('separate'), error => /同步状态无效/.test(error.message) && error.unchanged === true);
 });
 
 test('separate WSL MCP needs no Python in a distro that never synced', posixOnly, async context => {

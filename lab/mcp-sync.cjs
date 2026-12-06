@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { isObject, parseMcpConfig } = require('./mcp-json.cjs');
+const { isObject, parseMcpConfigBuffer } = require('./mcp-json.cjs');
 
 const LIMIT = 1024 * 1024;
 const MODES = ['separate', 'shared'];
@@ -136,12 +136,11 @@ function readOriginalMcpConfig(originalGeminiDir) {
     if (error.code) throw new Error(`无法读取${label}（${error.code}）。`);
     throw error;
   }
-  // Native language_server strips UTF-8 BOM, supports JSONC via hujson.Standardize,
+  // Native language_server strips one UTF-8 BOM, supports JSONC via hujson.Standardize,
   // and treats empty / comment-only / missing-mcpServers files as zero servers.
-  if (buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) buffer = buffer.subarray(3);
-  const parsed = parseMcpConfig(buffer.toString('utf8'), label);
+  const parsed = parseMcpConfigBuffer(buffer, label);
   return {
-    buffer: parsed.empty ? EMPTY_CONFIG : buffer,
+    buffer: parsed.empty ? EMPTY_CONFIG : parsed.buffer,
     serverCount: parsed.serverCount,
   };
 }

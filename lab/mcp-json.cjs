@@ -8,6 +8,7 @@
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isSpace = ch => ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n';
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 function stripJsoncComments(text) {
   let out = '';
@@ -78,15 +79,15 @@ function stripTrailingCommas(text) {
   return out;
 }
 
-function standardizeMcpJson(text) {
-  const withoutBom = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-  return stripTrailingCommas(stripJsoncComments(withoutBom));
+function standardizeMcpJson(text, { stripBom = true } = {}) {
+  const source = stripBom && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  return stripTrailingCommas(stripJsoncComments(source));
 }
 
-function parseMcpConfig(text, label = 'MCP 配置') {
+function parseMcpConfig(text, label = 'MCP 配置', { stripBom = true } = {}) {
   let standardized;
   try {
-    standardized = standardizeMcpJson(text);
+    standardized = standardizeMcpJson(text, { stripBom });
   } catch {
     throw new Error(`${label}不是有效的 JSON 文件。`);
   }
@@ -113,4 +114,17 @@ function parseMcpConfig(text, label = 'MCP 配置') {
   };
 }
 
-module.exports = { isObject, standardizeMcpJson, parseMcpConfig };
+function parseMcpConfigBuffer(rawBuffer, label = 'MCP 配置') {
+  const buffer = rawBuffer[0] === 0xef && rawBuffer[1] === 0xbb && rawBuffer[2] === 0xbf
+    ? rawBuffer.subarray(3)
+    : rawBuffer;
+  let text;
+  try {
+    text = utf8Decoder.decode(buffer);
+  } catch {
+    throw new Error(`${label}不是有效的 JSON 文件。`);
+  }
+  return { buffer, ...parseMcpConfig(text, label, { stripBom: false }) };
+}
+
+module.exports = { isObject, standardizeMcpJson, parseMcpConfig, parseMcpConfigBuffer };
