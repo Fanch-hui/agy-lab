@@ -224,7 +224,11 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /function LabEnvHost\(/);
   assert.match(panelsSrc, /pricing\.setOverride/);
   assert.match(panelsSrc, /pricing\.resetOverride/);
+  assert.match(panelsSrc, /agy-price-add/);
+  assert.match(panelsSrc, /agy-price-add-row/);
+  assert.match(panelsSrc, /agy-price-input-model/);
   assert.match(panelsSrc, /agy-price-edit/);
+  assert.match(panelsSrc, /agy-price-delete/);
   assert.match(panelsSrc, /agy-price-reset-all/);
   assert.match(panelsSrc, /\['lab','AGY Lab'\]/);
   assert.match(panelsSrc, /\['models',text\('模型','Models'\)\]/);
@@ -686,6 +690,22 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   assert.equal(estimateCost({ model: 'my-local-model · 127.0.0.1:8000 (Low)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, overriddenRates, { pricingMode: 'standard' }), 2.5);
   pricingStore.setOverride({ model: 'my-local-model · 127.0.0.1:8000', input: 0.5, output: 1.5, cache: 0 });
   assert.equal(estimateCost({ model: 'my-local-model · 127.0.0.1:8000 (Low)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, pricingStore.get().rates, { pricingMode: 'standard' }), 2);
+  // User-added third-party API base model matches across providers, arbitrary vendor/ prefixes, and dated snapshots,
+  // while provider-specific overrides win and distinct speed tiers stay isolated.
+  pricingStore.setOverride({ model: 'kimi-k2', input: 0.6, output: 2.5, cache: 0.15 });
+  pricingStore.setOverride({ model: 'kimi-k2 · openrouter.ai', input: 0.8, output: 3, cache: 0.2 });
+  const thirdPartyRates = pricingStore.get().rates;
+  const kimiBase = thirdPartyRates.find(r => r.custom && r.overrideKey === 'kimi-k2');
+  const neonCustom = thirdPartyRates.find(r => r.custom && r.overrideKey === 'gemini-4-neon');
+  assert.equal(kimiBase.hasDefault, false);
+  assert.equal(neonCustom.hasDefault, true);
+  assert.equal(estimateCost({ model: 'kimi-k2 · api.moonshot.cn (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, thirdPartyRates, { pricingMode: 'standard' }), 0.6);
+  assert.equal(estimateCost({ model: 'moonshotai/kimi-k2 · api.together.xyz (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, thirdPartyRates, { pricingMode: 'standard' }), 0.6);
+  assert.equal(estimateCost({ model: 'kimi-k2-0905 · api.moonshot.cn (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, thirdPartyRates, { pricingMode: 'standard' }), 0.6);
+  assert.equal(estimateCost({ model: 'kimi-k2 · openrouter.ai (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, thirdPartyRates, { pricingMode: 'standard' }), 0.8);
+  assert.equal(estimateCost({ model: 'kimi-k2-fast · api.moonshot.cn (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, thirdPartyRates, { pricingMode: 'standard' }), null);
+  pricingStore.resetOverride({ model: 'kimi-k2' });
+  assert.equal(pricingStore.get().rates.some(r => r.overrideKey === 'kimi-k2'), false);
   // Invalid overrides are rejected.
   assert.throws(() => pricingStore.setOverride({ model: 'gemini-4-neon', input: -1, output: 10 }), /有效数字/);
   assert.throws(() => pricingStore.setOverride({ model: '', input: 1, output: 2 }), /模型名称无效/);

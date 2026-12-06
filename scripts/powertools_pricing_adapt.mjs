@@ -131,19 +131,28 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
   if (!request || !Array.isArray(rates) || !rates.length) return null;
   const exactKey = overrideModelKey(request.model);
   const key = pricingKey(request);
-  let rate = (exactKey && rates.find(candidate => candidate.custom && (candidate.model === exactKey || candidate.overrideKey === exactKey)))
-    || (key && rates.find(candidate => candidate.custom && (candidate.model === key || candidate.overrideKey === key)))
-    || rates.find(candidate => !candidate.custom && key === candidate.model)
-    || null;
-  if (!rate && key) {
+  const tailKey = key && key.includes('/') ? key.slice(key.lastIndexOf('/') + 1) : '';
+  const matchCustomExact = k => k && rates.find(candidate => candidate.custom && (candidate.model === k || candidate.overrideKey === k));
+  let rate = matchCustomExact(exactKey) || matchCustomExact(key) || matchCustomExact(tailKey) || null;
+  const matchPrefix = (k, wantCustom) => {
+    if (!k) return null;
+    let best = null;
     for (const candidate of rates) {
-      if (candidate.custom) continue;
-      const tierSuffix = key.startsWith(\`\${candidate.model}-\`) ? key.slice(candidate.model.length + 1) : '';
-      if (tierSuffix && !PRICING_TIER_RE.test(tierSuffix) && (!rate || candidate.model.length > rate.model.length)) {
-        rate = candidate;
+      if (Boolean(candidate.custom) !== wantCustom) continue;
+      if (wantCustom && candidate.model.includes('·')) continue;
+      const tierSuffix = k.startsWith(\`\${candidate.model}-\`) ? k.slice(candidate.model.length + 1) : '';
+      if (tierSuffix && !PRICING_TIER_RE.test(tierSuffix) && (!best || candidate.model.length > best.model.length)) {
+        best = candidate;
       }
     }
-  }
+    return best;
+  };
+  if (!rate) rate = matchPrefix(key, true) || matchPrefix(tailKey, true);
+  if (!rate) rate = (key && rates.find(candidate => !candidate.custom && key === candidate.model))
+    || (tailKey && rates.find(candidate => !candidate.custom && tailKey === candidate.model))
+    || matchPrefix(key, false)
+    || matchPrefix(tailKey, false)
+    || null;
   if (!rate) return null;
   const date = request.timestampMs ? new Date(request.timestampMs).toISOString().slice(0, 10) : options?.date;
   const pricingMode = options?.pricingMode === 'standard' ? 'standard' : 'promo';
@@ -218,13 +227,16 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
         cache: ov.cache,
         ...(ov.cacheWrite != null ? { cacheWrite: ov.cacheWrite } : {}),
         custom: true,
+        hasDefault: true,
         overrideKey: r.model,
         updatedAt: ov.updatedAt,
       };
     });
     for (const [key, ov] of entries) {
       if (matched.has(key)) continue;
-      const baseMatch = base.rates.find(r => r.model === modelKey(ov.displayModel || key));
+      const baseKey = modelKey(ov.displayModel || key);
+      const baseTail = baseKey && baseKey.includes('/') ? baseKey.slice(baseKey.lastIndexOf('/') + 1) : '';
+      const baseMatch = base.rates.find(r => r.model === baseKey || (baseTail && r.model === baseTail));
       nextRates.push({
         model: key,
         displayModel: ov.displayModel || key,
@@ -235,6 +247,7 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
         ...(ov.cacheWrite != null ? { cacheWrite: ov.cacheWrite } : {}),
         ...(baseMatch?.source ? { source: baseMatch.source } : {}),
         custom: true,
+        hasDefault: Boolean(baseMatch),
         external: true,
         updatedAt: ov.updatedAt,
       });
