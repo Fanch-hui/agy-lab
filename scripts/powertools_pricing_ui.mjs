@@ -1,3 +1,5 @@
+import { PRICING_MATCH_SOURCE } from './powertools_pricing_data.mjs';
+
 // Declarative Pricing panel UI & styles with inline per-model USD rate editing for bundled Agy Powertools.
 
 export const PRICING_PANEL_CSS = `
@@ -19,7 +21,8 @@ export const PRICING_PANEL_CSS = `
       .pt-price-custom-tag{display:inline-flex;align-items:center;font-size:10.5px;line-height:16px;padding:0 6px;border-radius:4px;font-weight:var(--agy-fw-medium,500);white-space:nowrap;border:1px solid color-mix(in srgb,var(--primary) 34%,var(--border));background:color-mix(in srgb,var(--primary) 12%,transparent);color:var(--primary)}
       .pt-price-tier-tag{display:inline-flex;align-items:center;font-size:10.5px;line-height:16px;padding:0 5px;border-radius:4px;white-space:nowrap;border:1px solid var(--border);background:color-mix(in srgb,var(--secondary) 55%,transparent);color:var(--muted-foreground);cursor:help}`;
 
-export const PRICING_PANEL_BODY = `    function Pricing({dashboard}){
+export const PRICING_PANEL_BODY = `${PRICING_MATCH_SOURCE}
+    function Pricing({dashboard}){
       const [busy,setBusy]=R.useState(false),[error,setError]=R.useState('');
       const [editingId,setEditingId]=R.useState(null);
       const [adding,setAdding]=R.useState(false);
@@ -32,71 +35,11 @@ export const PRICING_PANEL_BODY = `    function Pricing({dashboard}){
       const pricingMode=activePricingMode(dashboard);
       const cur=activeCurrency();
       const formatUnitRate=val=>val==null?'-':(cur==='USD'?\`$\${val}\`:money(val));
-      const today=new Date().toISOString().slice(0,10);
-      const extractSpeed=label=>{
-        const clean=String(label||'').replace(/\\([^)]*\\)/g,' ').trim();
-        if(!clean)return '';
-        if(/(?:^|[\\s\\-_·])ultra[\\s\\-_]?fast$/i.test(clean))return 'ultrafast';
-        if(/(?:^|[\\s\\-_·])(?:fast|priority)$/i.test(clean))return 'fast';
-        const dot=clean.indexOf('·');
-        if(dot>=0){
-          const head=clean.slice(0,dot).trim();
-          if(/(?:^|[\\s\\-_])ultra[\\s\\-_]?fast$/i.test(head))return 'ultrafast';
-          if(/(?:^|[\\s\\-_])(?:fast|priority)$/i.test(head))return 'fast';
-        }
-        return '';
-      };
-      const priceBaseKey=label=>{
-        const speed=extractSpeed(label);
-        let s=String(label||'');
-        const dot=s.indexOf('·');
-        if(dot>=0)s=s.slice(0,dot);
-        const base=s.toLowerCase().replace(/\\([^)]*\\)/g,'').trim()
-          .replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//,'')
-          .replace(/\\s+/g,'-')
-          .replace(/(?:-(?:ultra-fast|ultrafast|fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
-          .replace(/(claude-(?:opus|sonnet|haiku)-\\d+)\\.(\\d+)/,'$1-$2');
-        return base&&speed?\`\${base}-\${speed}\`:base;
-      };
-      const priceOverrideKey=label=>{
-        const raw=String(label||'').trim();
-        if(!raw)return '';
-        if(raw.includes('·'))return raw.replace(/\\s*\\([^)]*\\)\\s*/g,' ').split('·').map(p=>p.trim().replace(/\\s+/g,' ')).filter(Boolean).join(' · ').toLowerCase();
-        return priceBaseKey(raw);
-      };
-      const lookupRate=id=>{
-        const exactKey=priceOverrideKey(id);
-        const baseKey=priceBaseKey(id);
-        const tailKey=baseKey&&baseKey.includes('/')?baseKey.slice(baseKey.lastIndexOf('/')+1):'';
-        const matchCustom=k=>k&&rates.find(r=>r.custom&&(r.model===k||r.overrideKey===k));
-        const directCustom=matchCustom(exactKey)||matchCustom(baseKey)||matchCustom(tailKey);
-        if(directCustom)return directCustom;
-        const matchPrefix=(k,wantCustom)=>{
-          if(!k)return null;
-          let best=null;
-          for(const cand of rates){
-            if(Boolean(cand.custom)!==wantCustom)continue;
-            if(wantCustom&&cand.model.includes('·'))continue;
-            const tierSuffix=k.startsWith(\`\${cand.model}-\`)?k.slice(cand.model.length+1):'';
-            if(tierSuffix&&!/^(?:pro|mini|nano|lite|flash|ultra|turbo|codex|spark|sol|terra|luna|astra|opus|sonnet|haiku|fast|ultrafast|priority|flex)(?:-|$)/i.test(tierSuffix)&&(!best||cand.model.length>best.model.length))best=cand;
-          }
-          return best;
-        };
-        const prefixCustom=matchPrefix(baseKey,true)||matchPrefix(tailKey,true);
-        if(prefixCustom)return prefixCustom;
-        const exact=rates.find(r=>!r.custom&&r.model===id);
-        if(exact)return exact;
-        if(!baseKey)return null;
-        return rates.find(r=>!r.custom&&(r.model===baseKey||(tailKey&&r.model===tailKey)))
-          ||matchPrefix(baseKey,false)
-          ||matchPrefix(tailKey,false)
-          ||null;
-      };
       const seenKeys=new Set(),all=[];
       const pushModel=label=>{
         const textId=String(label||'').trim();
         if(!textId)return;
-        const norm=priceOverrideKey(textId)||textId.toLowerCase();
+        const norm=overrideModelKey(textId)||textId.toLowerCase();
         if(seenKeys.has(norm))return;
         seenKeys.add(norm);
         all.push(textId);
@@ -238,12 +181,13 @@ export const PRICING_PANEL_BODY = `    function Pricing({dashboard}){
                     h('button',{type:'button',className:'pt-price-act','data-tone':'primary','data-testid':'agy-price-save','aria-label':text('保存','Save'),'data-pt-tip':text('保存 (USD)','Save (USD)'),disabled:saving,onClick:()=>{void saveEdit(null);}},checkSvg),
                     h('button',{type:'button',className:'pt-price-act','data-testid':'agy-price-cancel','aria-label':text('取消','Cancel'),'data-pt-tip':text('取消','Cancel'),disabled:saving,onClick:cancelEdit},closeSvg)))),
               ...all.map(id=>{
-              const rate=lookupRate(id);
+              const rate=findModelRate(id,rates);
               const isCustom=Boolean(rate?.custom);
-              const exactKey=priceOverrideKey(id);
+              const exactKey=overrideModelKey(id);
               const isDirectCustom=Boolean(isCustom&&(rate.overrideKey===exactKey||rate.model===exactKey));
               const isRemovableOnly=Boolean(isDirectCustom&&!rate.hasDefault&&!models.has(id));
               const hasScheduled=Boolean(!isCustom&&rate?.until&&rate?.next);
+              const today=hasScheduled?pricingDate(Date.now(),rate.timeZone):'';
               const promoActive=Boolean(hasScheduled&&today<rate.until);
               const active=hasScheduled?(pricingMode==='standard'?rate.next:(today>=rate.until?rate.next:rate)):rate;
               const through=promoActive?promoThroughDate(rate.until):'';

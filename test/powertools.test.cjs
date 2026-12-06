@@ -665,6 +665,16 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   assert.equal(estimateCost({ model: 'gpt-6.2-astra · ChatGPT 订阅 Fast (High)', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 50000 }, rates, { pricingMode: 'standard' }), (100000 * 16 + 50000 * 80) / 1e6);
   // serviceTier fallback works even when model name does not carry Fast/Ultra Fast suffix.
   assert.equal(estimateCost({ model: 'gpt-6.2-sol', serviceTier: 'priority', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 50000 }, rates, { pricingMode: 'standard' }), (100000 * 4 + 50000 * 20) / 1e6);
+  assert.equal(estimateCost({
+    model: 'gpt-5.2-2025-12-11 · ChatGPT 订阅 Fast (High)', inputTokens: 1e6,
+  }, rates, { pricingMode: 'standard' }), 3.5);
+  const ultra = { model: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast', inputTokens: 100000 };
+  assert.equal(estimateCost({
+    ...ultra, timestampMs: Date.parse('2027-03-01T07:59:59Z'),
+  }, rates, { pricingMode: 'promo' }), 0.6);
+  assert.equal(estimateCost({
+    ...ultra, timestampMs: Date.parse('2027-03-01T08:00:00Z'),
+  }, rates, { pricingMode: 'promo' }), 1.2);
   // Verified gpt-6-sol cache read ($0.20), gpt-5.4-mini ($0.75/$0.075/$4.5), gpt-5.4-pro ($30/input/$180).
   assert.equal(estimateCost({ model: 'gpt-6-sol · api.openai.com (High)', inputTokens: 0, cacheReadTokens: 100000, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 0.02);
   assert.equal(estimateCost({ model: 'gpt-5.4-mini · api.openai.com (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 0.75);
@@ -686,6 +696,13 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   // Provider+speed scoped override does NOT clobber Standard or other providers, and uses flat custom numbers even >272K.
   assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 Fast (High)', inputTokens: 300000, cacheReadTokens: 100000, outputTokens: 100000 }, overriddenRates, { pricingMode: 'standard' }), (300000 * 5 + 100000 * 0.3 + 100000 * 25) / 1e6);
   assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 0 }, overriddenRates, { pricingMode: 'standard' }), 0.2);
+  assert.equal(estimateCost({
+    model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', serviceTier: 'priority', inputTokens: 1e6,
+  }, overriddenRates, { pricingMode: 'standard' }), 5);
+  pricingStore.setOverride({ model: 'gpt-6.2-sol · ChatGPT 订阅', input: 3, output: 12 });
+  assert.equal(estimateCost({
+    model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', serviceTier: 'ultrafast', inputTokens: 100000,
+  }, pricingStore.get().rates, { pricingMode: 'standard' }), 1.2);
   // Custom unpriced model with blank cache bills cached tokens at input rate; explicit cache: 0 bills at 0.
   assert.equal(estimateCost({ model: 'my-local-model · 127.0.0.1:8000 (Low)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, overriddenRates, { pricingMode: 'standard' }), 2.5);
   pricingStore.setOverride({ model: 'my-local-model · 127.0.0.1:8000', input: 0.5, output: 1.5, cache: 0 });

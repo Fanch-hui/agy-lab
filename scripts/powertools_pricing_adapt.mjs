@@ -1,7 +1,7 @@
 // Adapt bundled Agy Powertools pricing backend (speed tiers, >272K long-context, manual overrides)
 // and Pricing panel inline editor.
 import path from 'node:path';
-import { EXTERNAL_PRICING_BASELINE } from './powertools_pricing_data.mjs';
+import { EXTERNAL_PRICING_BASELINE, PRICING_MATCH_SOURCE } from './powertools_pricing_data.mjs';
 import { PRICING_PANEL_BODY, PRICING_PANEL_CSS } from './powertools_pricing_ui.mjs';
 
 export { EXTERNAL_PRICING_BASELINE };
@@ -10,46 +10,8 @@ const EXTERNAL_BASELINE_JS = JSON.stringify(EXTERNAL_PRICING_BASELINE);
 
 const PRICING_OVERRIDES_HELPERS = `const externalBaseline=${EXTERNAL_BASELINE_JS};
 const PRICING_MAX_RATE=100000;
-const PRICING_TIER_RE=/^(?:pro|mini|nano|lite|flash|ultra|turbo|codex|spark|sol|terra|luna|astra|opus|sonnet|haiku|fast|ultrafast|priority|flex)(?:-|$)/i;
-function extractSpeedTier(label) {
-  const clean=String(label||'').replace(/\\([^)]*\\)/g,' ').trim();
-  if(!clean)return '';
-  if(/(?:^|[\\s\\-_·])ultra[\\s\\-_]?fast$/i.test(clean))return 'ultrafast';
-  if(/(?:^|[\\s\\-_·])(?:fast|priority)$/i.test(clean))return 'fast';
-  const dot=clean.indexOf('·');
-  if(dot>=0){
-    const head=clean.slice(0,dot).trim();
-    if(/(?:^|[\\s\\-_])ultra[\\s\\-_]?fast$/i.test(head))return 'ultrafast';
-    if(/(?:^|[\\s\\-_])(?:fast|priority)$/i.test(head))return 'fast';
-  }
-  return '';
-}
-function normalizeServiceTier(tier) {
-  const s=String(tier||'').trim().toLowerCase();
-  if(s==='ultrafast'||s==='ultra-fast'||s==='ultra fast')return 'ultrafast';
-  if(s==='fast'||s==='priority')return 'fast';
-  return '';
-}
-export function modelKey(label) {
-  const speedTier=extractSpeedTier(label);
-  let raw=String(label||'');
-  const dot=raw.indexOf('·');
-  if(dot>=0)raw=raw.slice(0,dot);
-  const base=raw.toLowerCase().replace(/\\([^)]*\\)/g,'').trim()
-    .replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//,'')
-    .replace(/\\s+/g,'-')
-    .replace(/(?:-(?:ultra-fast|ultrafast|fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
-    .replace(/(claude-(?:opus|sonnet|haiku)-\\d+)\\.(\\d+)/,'$1-$2');
-  return base&&speedTier?\`\${base}-\${speedTier}\`:base;
-}
-export function overrideModelKey(label) {
-  const raw=String(label||'').trim();
-  if(!raw)return '';
-  if(raw.includes('·')){
-    return raw.replace(/\\s*\\([^)]*\\)\\s*/g,' ').split('·').map(p=>p.trim().replace(/\\s+/g,' ')).filter(Boolean).join(' · ').toLowerCase();
-  }
-  return modelKey(raw);
-}
+${PRICING_MATCH_SOURCE}
+export { modelKey, overrideModelKey };
 function parseOverrideNumber(value, { required = false, field = '' } = {}) {
   if(value===undefined||value===null||value===''){
     if(required)throw new Error(\`\${field}价格不能为空\`);
@@ -95,19 +57,9 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
     );
     src = replaceOnce(
       src,
-      `    return 'gemini-4-carbon';
-  }
-  return modelKey(raw);
-}`,
-      `    return 'gemini-4-carbon';
-  }
-  const key = modelKey(raw);
-  if (!key) return key;
-  const tier = normalizeServiceTier(request?.serviceTier);
-  if (tier && !/(?:-fast|-ultrafast)$/.test(key)) return \`\${key}-\${tier}\`;
-  return key;
-}`,
-      'pricing.mjs pricingKey serviceTier fallback',
+      "const day = date || new Date().toISOString().slice(0, 10);",
+      "const day = date || pricingDate(Date.now(), rate.timeZone);",
+      'pricing.mjs current effective date of a rate',
     );
     src = replaceOnce(
       src,
@@ -129,32 +81,9 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
 }`,
       `function resolveActiveRate(request, rates, options = {}) {
   if (!request || !Array.isArray(rates) || !rates.length) return null;
-  const exactKey = overrideModelKey(request.model);
-  const key = pricingKey(request);
-  const tailKey = key && key.includes('/') ? key.slice(key.lastIndexOf('/') + 1) : '';
-  const matchCustomExact = k => k && rates.find(candidate => candidate.custom && (candidate.model === k || candidate.overrideKey === k));
-  let rate = matchCustomExact(exactKey) || matchCustomExact(key) || matchCustomExact(tailKey) || null;
-  const matchPrefix = (k, wantCustom) => {
-    if (!k) return null;
-    let best = null;
-    for (const candidate of rates) {
-      if (Boolean(candidate.custom) !== wantCustom) continue;
-      if (wantCustom && candidate.model.includes('·')) continue;
-      const tierSuffix = k.startsWith(\`\${candidate.model}-\`) ? k.slice(candidate.model.length + 1) : '';
-      if (tierSuffix && !PRICING_TIER_RE.test(tierSuffix) && (!best || candidate.model.length > best.model.length)) {
-        best = candidate;
-      }
-    }
-    return best;
-  };
-  if (!rate) rate = matchPrefix(key, true) || matchPrefix(tailKey, true);
-  if (!rate) rate = (key && rates.find(candidate => !candidate.custom && key === candidate.model))
-    || (tailKey && rates.find(candidate => !candidate.custom && tailKey === candidate.model))
-    || matchPrefix(key, false)
-    || matchPrefix(tailKey, false)
-    || null;
+  const rate = findModelRate(request.model, rates, { key: pricingKey(request), serviceTier: request.serviceTier });
   if (!rate) return null;
-  const date = request.timestampMs ? new Date(request.timestampMs).toISOString().slice(0, 10) : options?.date;
+  const date = request.timestampMs ? pricingDate(request.timestampMs, rate.timeZone) : options?.date;
   const pricingMode = options?.pricingMode === 'standard' ? 'standard' : 'promo';
   const active = resolveRate(rate, { pricingMode, date })?.active || null;
   if (!active) return null;
@@ -219,7 +148,7 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
       const ov = byKey.get(r.model);
       if (!ov) return r;
       matched.add(r.model);
-      const { until: _u, next: _n, longContext: _lc, longContextThreshold: _lt, cacheWrite: _cw, cacheWriteTtl: _cwt, ...rest } = r;
+      const { until: _u, next: _n, timeZone: _tz, longContext: _lc, longContextThreshold: _lt, cacheWrite: _cw, cacheWriteTtl: _cwt, ...rest } = r;
       return {
         ...rest,
         input: ov.input,
@@ -234,9 +163,7 @@ export async function adaptPricingBackend(libDir, { patchFile, replaceOnce }) {
     });
     for (const [key, ov] of entries) {
       if (matched.has(key)) continue;
-      const baseKey = modelKey(ov.displayModel || key);
-      const baseTail = baseKey && baseKey.includes('/') ? baseKey.slice(baseKey.lastIndexOf('/') + 1) : '';
-      const baseMatch = base.rates.find(r => r.model === baseKey || (baseTail && r.model === baseTail));
+      const baseMatch = findModelRate(ov.displayModel || key, base.rates);
       nextRates.push({
         model: key,
         displayModel: ov.displayModel || key,
