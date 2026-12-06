@@ -39,4 +39,7 @@ contextBridge.exposeInMainWorld('modelConnections', {
   mcpImportPreview: text => ipcRenderer.invoke('agy-lab:mcp-import-preview', text),
   mcpImportApply: (text, previewId, names) => ipcRenderer.invoke('agy-lab:mcp-import-apply', text, previewId, names),
   openLabConfigDir: () => ipcRenderer.invoke('agy-lab:open-lab-config-dir'),
+  showCloudInventory: () => ipcRenderer.invoke('agy-lab:show-cloud-inventory'),
+  exportErrors: () => ipcRenderer.invoke('agy-lab:export-errors'),
+  checkForUpdates: () => ipcRenderer.invoke('agy-lab:check-for-updates'),
 });

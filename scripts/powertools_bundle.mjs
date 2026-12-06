@@ -11,6 +11,7 @@ import { adaptSpeedCore } from './powertools_speed_adapt.mjs';
 import { adaptExternalProgress } from './powertools_progress_adapt.mjs';
 import { adaptChatgptQuota } from './powertools_quota_adapt.mjs';
 import { adaptOverviewSources } from './powertools_overview_adapt.mjs';
+import { adaptLabIntegration } from './powertools_lab_adapt.mjs';
 
 const REQUIRED_SOURCE_FILES = JSON.parse(readFileSync(new URL('./powertools-required.json', import.meta.url), 'utf8'));
 
@@ -313,8 +314,14 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       "    const SETTINGS_CATS=['general','beams','features','accounts','system','beta'];",
-      "    const SETTINGS_CATS=globalThis.__agyLabManaged?['general','beams','features','system']:['general','beams','features','accounts','system','beta'];",
+      "    const SETTINGS_CATS=globalThis.__agyLabManaged?['general','lab','beams','features','system']:['general','beams','features','accounts','system','beta'];",
       'native-panels.js SETTINGS_CATS',
+    );
+    src = replaceOnce(
+      src,
+      "        ['general',text('常规与外观','General')],",
+      "        ['general',text('常规与外观','General')],\n        ...(globalThis.__agyLabManaged?[['lab','AGY Lab']]:[]),",
+      'native-panels.js settingsCategories lab tab',
     );
     src = replaceOnce(
       src,
@@ -568,6 +575,7 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   await adaptExternalProgress(libDir, { patchFile, replaceOnce });
   await adaptChatgptQuota(libDir, { patchFile, replaceOnce });
   await adaptOverviewSources(libDir, { patchFile, replaceOnce });
+  await adaptLabIntegration(libDir, { patchFile, replaceOnce });
 
   const pkg = JSON.parse(await readFile(path.join(outputDir, 'package.json'), 'utf8'));
   const sourceHash = createHash('sha256').update(rendererSource).digest('hex');

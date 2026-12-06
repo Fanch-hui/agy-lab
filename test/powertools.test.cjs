@@ -218,6 +218,12 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /agy-overview-source-filter/);
   assert.match(panelsSrc, /agy-overview-source-breakdown/);
   assert.match(panelsSrc, /const labModelSource=model=>/);
+  assert.match(panelsSrc, /function LabGoogleAccountsHost\(/);
+  assert.match(panelsSrc, /function LabChatgptAccountsHost\(/);
+  assert.match(panelsSrc, /function LabModelsHost\(/);
+  assert.match(panelsSrc, /function LabEnvHost\(/);
+  assert.match(panelsSrc, /\['lab','AGY Lab'\]/);
+  assert.match(panelsSrc, /\['models',text\('模型','Models'\)\]/);
   assert.match(panelsSrc, /globalThis\.__agyLabManaged&&\(sec\.category==='beta'\|\|labHiddenSections\.has\(sec\.id\)\)\)continue/);
   const recoveryCopy = /'data-testid':'agy-custom-css-safety-hint'\},\s*text\(([^\n]+)\)/.exec(panelsSrc)?.[1];
   assert.match(recoveryCopy, /AGY Lab 数据目录中的 powertools\/custom\.css/);
@@ -235,6 +241,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(uiSrc, /ContextDetails, \{ data, extrasOnly: true \}/);
   assert.match(uiSrc, /const showContext = Boolean\(!globalThis\.__agyLabManaged && hasConversation && options\.contextRing\);/);
   assert.match(uiSrc, /const showQuota = Boolean\(!globalThis\.__agyLabManaged && options\.composerQuota && resolvedQuotaItems\.length\);/);
+  assert.match(uiSrc, /__agyLabBridge\?\.on==='function'/);
+  assert.match(uiSrc, /offLabOpenPanel\?\.\(\)/);
   // Syntax-verify all patched renderer scripts.
   for (const [name, src] of [['native-panels.js', panelsSrc], ['native-client.js', clientSrc], ['native-ui.js', uiSrc]]) {
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must remain valid JS`);

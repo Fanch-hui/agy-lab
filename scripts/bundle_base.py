@@ -124,6 +124,59 @@ def bundle_powertools(project, renderer_source, scratch, app_root):
         raise RuntimeError(f"Agy Powertools 打包未生成预期产物：{output_dir / 'declared-names.json'}")
 
 
+LAB_PRELOAD_MARKER = "// AGY Lab native UI IPC bridge (top-level loopback Hub only)."
+LAB_PRELOAD_SNIPPET = f"""
+{LAB_PRELOAD_MARKER}
+(() => {{
+    const {{ contextBridge, ipcRenderer }} = require('electron');
+    if (typeof window === 'undefined' || window !== window.top) return;
+    const isLoopbackHttps = () => location.protocol === 'https:'
+        && ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
+    const COMMANDS = new Set([
+        'google-accounts', 'google-switch', 'google-add', 'google-backup-preview',
+        'google-backup-import', 'google-remove', 'storage-warning',
+        'siwc-accounts', 'siwc-add', 'siwc-signin', 'siwc-activate', 'siwc-remove',
+        'siwc-cancel-signin', 'siwc-quota', 'siwc-set-codex-bridge', 'siwc-open-usage',
+        'list', 'discover', 'save-discovered', 'test', 'remove',
+        'set-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only',
+        'set-subscription-speed', 'history-mode', 'set-history-mode',
+        'proxy-state', 'set-proxy', 'refresh-proxy',
+        'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
+        'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
+    ]);
+    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'open-panel']);
+    contextBridge.exposeInMainWorld('__agyLabBridge', {{
+        invoke(command, ...args) {{
+            if (!isLoopbackHttps() || !COMMANDS.has(command)) {{
+                return Promise.reject(new Error('此操作仅限 AGY Lab 本地主窗口。'));
+            }}
+            return ipcRenderer.invoke('agy-lab:' + command, ...args);
+        }},
+        on(eventName, listener) {{
+            if (!isLoopbackHttps() || !EVENTS.has(eventName) || typeof listener !== 'function') {{
+                return () => {{}};
+            }}
+            const channel = 'agy-lab:' + eventName;
+            const wrapped = (_event, payload) => listener(payload);
+            ipcRenderer.on(channel, wrapped);
+            return () => ipcRenderer.removeListener(channel, wrapped);
+        }},
+    }});
+}})();
+"""
+
+
+def patch_preload_lab(app_root):
+    path = app_root / "dist" / "preload.js"
+
+    def transform(source):
+        if LAB_PRELOAD_MARKER in source:
+            return source
+        return source.rstrip() + "\n" + LAB_PRELOAD_SNIPPET
+
+    update_file(path, transform)
+
+
 POWERTOOLS_PRELOAD_MARKER = "// AGY Lab Powertools IPC bridge (no CDP port)."
 POWERTOOLS_PRELOAD_SNIPPET = f"""
 {POWERTOOLS_PRELOAD_MARKER}
@@ -705,6 +758,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=Fal
     copy_lab(lab_dir, app_root / "dist" / "lab", wsl_nat=wsl_nat)
     bundle_google_oauth_client(app_root / "dist" / "lab")
     patch_main(app_root, linux_desktop=linux_desktop)
+    patch_preload_lab(app_root)
     patch_paths(app_root)
     patch_language_server(app_root, wsl_nat=wsl_nat)
     patch_error_backend(app_root)

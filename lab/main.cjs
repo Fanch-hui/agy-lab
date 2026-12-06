@@ -10,7 +10,8 @@ const { storageWarning } = require('./linux-storage-warning.cjs');
 const proxy = require('./proxy-desktop.cjs').initProxy(app, session);
 const mcpImport = require('./mcp-import.cjs');
 require('./zh.cjs').enableChinese(app, session);
-require('./powertools.cjs').enablePowertools(app, session, ipcMain);
+const powertoolsEnabled = Boolean(require('./powertools.cjs').enablePowertools(app, session, ipcMain));
+const labShell = require('./lab-shell.cjs').createLabShell({ app, session, BrowserWindow, powertoolsEnabled });
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
@@ -57,12 +58,17 @@ if (process.platform === 'linux') {
   });
 }
 
+function broadcastUiEvent(channel, payload) {
+  settingsWindow?.webContents.send(channel, payload);
+  labShell.broadcast(channel, payload);
+}
+
 app.once('ready', () => {
   const unsubscribe = google.onRenewalChange(() => {
-    settingsWindow?.webContents.send('agy-lab:google-renewal-changed');
+    broadcastUiEvent('agy-lab:google-renewal-changed');
     googleQuota.notifyChanged();
   });
-  const unsubscribeSiwcQuota = chatgptQuota.subscribe(() => settingsWindow?.webContents.send('agy-lab:siwc-quota-changed'));
+  const unsubscribeSiwcQuota = chatgptQuota.subscribe(() => broadcastUiEvent('agy-lab:siwc-quota-changed'));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
@@ -74,16 +80,21 @@ app.once('ready', () => {
     powerMonitor.off('resume', renew);
     unsubscribe();
     unsubscribeSiwcQuota();
+    labShell.dispose();
   });
   renew();
 });
 
+function isAuthorizedSettingsWindow(event) {
+  return Boolean(settingsWindow && event.sender === settingsWindow.webContents &&
+    event.senderFrame === event.sender.mainFrame &&
+    event.senderFrame.url === pathToFileURL(settingsFile).href);
+}
+
 function register(command, fn) {
   ipcMain.handle('agy-lab:' + command, async (event, ...args) => {
-    if (!settingsWindow || event.sender !== settingsWindow.webContents ||
-        event.senderFrame !== event.sender.mainFrame ||
-        event.senderFrame.url !== pathToFileURL(settingsFile).href) {
-      throw new Error('此操作仅限本地模型连接设置窗口。');
+    if (!isAuthorizedSettingsWindow(event) && !labShell.isEligibleHubSender(event)) {
+      throw new Error('此操作仅限 AGY Lab 本地主窗口或设置窗口。');
     }
     return fn(...args);
   });
@@ -238,6 +249,9 @@ register('open-lab-config-dir', async () => {
   const directory = mcpImport.ensureMcpConfigDir(app.getPath('userData'));
   if (await shell.openPath(directory)) throw new Error('无法打开 Lab 配置目录。');
 });
+register('show-cloud-inventory', () => showCloudInventory());
+register('export-errors', () => showErrorExport());
+register('check-for-updates', () => require('./updater-desktop.cjs').handleMenuClick());
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();
@@ -262,7 +276,7 @@ register('test', async (id, mode) => {
   }
 });
 
-function openConnections() {
+function openConnectionsWindow() {
   if (settingsWindow) {
     settingsWindow.show();
     settingsWindow.focus();
@@ -291,9 +305,16 @@ function openConnections() {
   void settingsWindow.loadFile(settingsFile);
 }
 
+function openConnections(tab) {
+  if (!proxyRecovery && labShell.openInHub({ tab: tab || (powertoolsEnabled ? 'quota' : 'accounts') })) {
+    return;
+  }
+  openConnectionsWindow();
+}
+
 function openProxyRecovery(message) {
   proxyRecovery = true;
-  openConnections();
+  openConnectionsWindow();
   return dialog.showMessageBox(settingsWindow, {
     type: 'warning', title: '语言服务未启动', message,
     detail: '请在「网络代理」中保存设置，然后退出并重新打开 Lab。',
@@ -307,7 +328,7 @@ function showCloudInventory() {
 }
 
 const menuHandlers = {
-  Connections: openConnections,
+  Connections: () => openConnections(),
   CloudInventory: showCloudInventory,
   ExportErrors: showErrorExport,
   CheckForUpdates: () => require('./updater-desktop.cjs').handleMenuClick(),

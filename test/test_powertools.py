@@ -127,6 +127,19 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         bundle_base.patch_preload_powertools(app_root)
         self.assertEqual(preload.read_text(encoding="utf-8"), once)
 
+    def test_patch_preload_lab_is_idempotent(self):
+        app_root = self.root / "app-lab"
+        preload = app_root / "dist" / "preload.js"
+        preload.parent.mkdir(parents=True)
+        preload.write_text('"use strict";\nconst electron_1 = require("electron");\n', encoding="utf-8")
+        bundle_base.patch_preload_lab(app_root)
+        once = preload.read_text(encoding="utf-8")
+        self.assertIn("__agyLabBridge", once)
+        self.assertIn("isLoopbackHttps", once)
+        self.assertIn("show-cloud-inventory", once)
+        bundle_base.patch_preload_lab(app_root)
+        self.assertEqual(preload.read_text(encoding="utf-8"), once)
+
     def test_bundled_resources_and_package_installer_embed_powertools(self):
         pt = make_powertools_fixture(self.root / "agy-powertools", version="2.19.15")
         self.assertTrue(bundled_resources.has_powertools_files(pt))
