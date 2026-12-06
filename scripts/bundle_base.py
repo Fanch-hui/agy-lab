@@ -382,7 +382,6 @@ def patch_paths(app_root):
 def patch_language_server(app_root, *, wsl_nat=False):
     path = app_root / "dist" / "languageServer.js"
     wsl_options = ", { hostBridgeUrl }" if wsl_nat else ""
-    proxy_env = ", labWsl.proxyEnv" if wsl_nat else ""
 
     def transform(source):
         source = replace_once(
@@ -434,15 +433,13 @@ def patch_language_server(app_root, *, wsl_nat=False):
         source = replace_once(
             source,
             "            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);",
-            f"""            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
-            require('./lab/wsl.cjs').forwardEnv(env{proxy_env});""",
+            """            (0, authBootstrap_1.appendWslAuthEnvForwarding)(env);
+            require('./lab/wsl.cjs').forwardEnv(env);""",
             "WSL environment forwarding",
         )
         source = patch_wsl_auth_app(source)
         if wsl_nat:
             source = patch_wsl_language_server_lifetime(source)
-            if "WSL_ENV_EXPORTS_VAR" in source:
-                source = keep_wsl_nat_proxy(source)
         return replace_once(
             source,
             "        const isSelfRestart = code === LS_RESTART_EXIT_CODE && !signal;",
@@ -461,22 +458,6 @@ def patch_wsl_auth_app(source):
     if count != expected:
         raise RuntimeError(f"Unsupported runtime: expected {expected} WSL language-server exec hooks, found {count}")
     return source.replace(wsl_exec, f"ANTIGRAVITY_AUTH_SUCCESS_APP={AUTH_SUCCESS_APP} " + wsl_exec)
-
-
-def keep_wsl_nat_proxy(source):
-    """Reassert Lab's Cloud Code proxy after 2.38.0 evaluates the distro's exported environment.
-
-    Those exports carry the login shell's or Windows' proxy settings, which would otherwise
-    replace the HTTP_PROXY that routes the language server to Lab's WSL helper.
-    """
-    return replace_once(
-        source,
-        'eval "$${wsl_1.WSL_ENV_EXPORTS_VAR}"; unset ${wsl_1.WSL_ENV_EXPORTS_VAR}; ',
-        "${labWsl?.proxyEnv ? 'agy_lab_proxy=$HTTP_PROXY; ' : ''}"
-        'eval "$${wsl_1.WSL_ENV_EXPORTS_VAR}"; unset ${wsl_1.WSL_ENV_EXPORTS_VAR}; '
-        "${labWsl?.proxyEnv ? 'HTTP_PROXY=$agy_lab_proxy; export HTTP_PROXY; unset agy_lab_proxy; ' : ''}",
-        "WSL environment exports",
-    )
 
 
 def patch_wsl_language_server_lifetime(source):

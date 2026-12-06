@@ -1,13 +1,11 @@
 'use strict';
 
 const { spawn } = require('node:child_process');
-const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { MAX_BODY } = require('./http-body.cjs');
-const { CLOUD_HOST } = require('./ssh-proxy.cjs');
 
 const CHUNK = 32 * 1024;
 const HOST_METHODS = new Set([
@@ -143,7 +141,6 @@ async function startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl }) {
     stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
   });
   const ready = Promise.withResolvers();
-  const token = randomBytes(32).toString('hex');
   let closed = false;
   let disconnected = false;
   let onDisconnect;
@@ -197,12 +194,12 @@ async function startWslNat({ wslExe, distro, proxyEndpoint, hostBridgeUrl }) {
     peerStopped();
   }
   void readPeer().catch(peerStopped);
-  void send({ op: 'init', token, hostBridge: Boolean(endpoints.host) });
+  void send({ op: 'init', hostBridge: Boolean(endpoints.host) });
   const port = await ready.promise;
+  const peerUrl = `http://127.0.0.1:${port}`;
   return {
-    cloudEndpoint: `http://${CLOUD_HOST}`,
-    hostBridgeUrl: endpoints.host ? `http://127.0.0.1:${port}` : undefined,
-    proxyEnv: `http://lab:${token}@127.0.0.1:${port}`,
+    cloudEndpoint: peerUrl,
+    hostBridgeUrl: endpoints.host ? peerUrl : undefined,
     close: () => close(),
     onDisconnect(stop) {
       if (disconnected) stop();
