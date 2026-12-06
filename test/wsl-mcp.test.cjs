@@ -164,12 +164,38 @@ test('recovers WSL MCP sync after interruption in pending state', posixOnly, asy
   assert.equal(exists(f.state), false);
 });
 
-test('rejects boolean version in WSL MCP sync state', posixOnly, async context => {
+test('rejects invalid WSL MCP sync state before touching the config or backup', posixOnly, async context => {
   const f = fixture(context);
-  write(f.state, JSON.stringify({
-    version: true, managed: true, hasBackup: false, backupSha256: null, managedSha256: null, pendingSha256: null,
-  }));
-  await assert.rejects(f.apply('separate'), error => /同步状态无效/.test(error.message) && error.unchanged === true);
+  write(f.target, oldSource);
+  write(f.backup, local);
+  const state = {
+    version: 1, managed: true, hasBackup: true, backupSha256: digest(local),
+    managedSha256: digest(oldSource), pendingSha256: null,
+  };
+  for (const invalid of [
+    { ...state, version: true },
+    { ...state, pendingSha256: undefined },
+    { ...state, managedSha256: undefined },
+    { ...state, managedSha256: digest(oldSource) + '\n' },
+  ]) {
+    write(f.state, JSON.stringify(invalid));
+    await assert.rejects(f.apply('separate'), error => /同步状态无效/.test(error.message) && error.unchanged === true);
+    assert.equal(read(f.target), oldSource);
+    assert.equal(read(f.backup), local);
+  }
+});
+
+test('does not report WSL MCP as separate while a backup lacks its sync state', posixOnly, async context => {
+  const f = fixture(context);
+  write(f.target, local);
+  write(f.source, originalJsonc);
+  await f.apply('shared');
+  fs.unlinkSync(f.state);
+
+  await assert.rejects(f.apply('separate'), error => /缺少对应的同步状态/.test(error.message) && error.unchanged === true);
+  assert.equal(read(f.target), expectedBytes);
+  assert.equal(read(f.backup), local);
+  assert.equal(read(f.source), originalJsonc);
 });
 
 test('separate WSL MCP needs no Python in a distro that never synced', posixOnly, async context => {

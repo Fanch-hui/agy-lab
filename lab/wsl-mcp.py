@@ -20,7 +20,7 @@ LIMIT = 1024 * 1024
 EMPTY_CONFIG = b'{\n  "mcpServers": {}\n}\n'
 BACKUP_NAME = "mcp_config.json.lab-local"
 EDITED = "Lab 的 MCP 配置在同步期间被修改。为避免覆盖改动，请先移走修改后的 mcp_config.json，再重启 Lab。"
-SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SHA256_RE = re.compile(r"[0-9a-f]{64}")
 READ_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 HOME = os.path.expanduser("~")
@@ -39,7 +39,7 @@ def sha256_bytes(data):
 
 
 def is_sha256(value):
-    return isinstance(value, str) and bool(SHA256_RE.match(value))
+    return isinstance(value, str) and bool(SHA256_RE.fullmatch(value))
 
 
 def errno_label(error):
@@ -267,9 +267,10 @@ def read_state():
             or state.get("version") != 1
             or state.get("managed") is not True
             or not isinstance(state.get("hasBackup"), bool)
-            or not (is_sha256(state.get("backupSha256")) if state["hasBackup"] else state.get("backupSha256") is None)
+            or not all(key in state for key in ("backupSha256", "managedSha256", "pendingSha256"))
+            or not (is_sha256(state["backupSha256"]) if state["hasBackup"] else state["backupSha256"] is None)
             or not all(value is None or is_sha256(value)
-                       for value in (state.get("managedSha256"), state.get("pendingSha256")))):
+                       for value in (state["managedSha256"], state["pendingSha256"]))):
         raise SyncError("MCP 同步状态无效。")
     return state
 
@@ -309,9 +310,11 @@ def verify_backup(state, backup_hash):
 
 def apply_separate(mark_mutated):
     state = read_state()
-    if state is None:
-        return {"active": "separate", "sourceStatus": "separate", "serverCount": None}
     target, backup = lab_config_paths()
+    if state is None:
+        if checked_stat(backup, "Lab MCP 备份") is not None:
+            raise SyncError("无法恢复 MCP 配置：存在备份 {}，但缺少对应的同步状态。".format(BACKUP_NAME))
+        return {"active": "separate", "sourceStatus": "separate", "serverCount": None}
     target_hash = read_lab_hash(target, "Lab MCP 配置")
     backup_hash = read_lab_hash(backup, "Lab MCP 备份")
     if not backup_is_at_target(state, target_hash, backup_hash):
