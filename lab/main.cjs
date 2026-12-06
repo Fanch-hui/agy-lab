@@ -141,6 +141,8 @@ register('siwc-remove', async id => {
 });
 register('siwc-cancel-signin', () => pendingSignIn?.abort());
 register('siwc-quota', force => chatgptQuota.getSnapshot({ force: force === true }));
+register('siwc-quota-authorize', id => runSiwcSignIn(options => chatgptQuota.authorizeQuota(accountId(id), options)));
+register('siwc-quota-disconnect', id => chatgptQuota.disconnectQuota(accountId(id)));
 register('siwc-set-codex-bridge', enabled => chatgptQuota.setCodexBridgeEnabled(Boolean(enabled)));
 register('siwc-open-usage', () => shell.openExternal(CHATGPT_USAGE_URL));
 function googleEmail(email) {

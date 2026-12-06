@@ -60,7 +60,10 @@
 
     function syncControls() {
       const hasAccounts = accounts.length > 0;
-      const hasSharing = accounts.some(a => a.status === 'connected' && a.sharing);
+      const sharingAccounts = accounts.filter(a => a.status === 'connected' && a.sharing);
+      const hasSharing = sharingAccounts.length > 0;
+      const quotaById = new Map((quotaSnapshot?.accounts || []).map(a => [a.accountId, a]));
+      const allOauthReady = hasSharing && sharingAccounts.every(a => quotaById.get(a.id)?.quotaAuthStatus === 'connected');
       refreshBtn.hidden = !hasSharing;
       refreshBtn.disabled = busy || refreshingQuota;
       usageBtn.hidden = !hasAccounts;
@@ -71,7 +74,7 @@
       cancelBtn.disabled = false;
       addBtn.textContent = hasAccounts ? txt('添加账号', 'Add account') : 'Sign in with ChatGPT';
       addBtn.disabled = busy;
-      bridgeBar.hidden = !hasAccounts;
+      bridgeBar.hidden = !hasAccounts || allOauthReady;
       if (quotaSnapshot) {
         bridgeBox.checked = quotaSnapshot.bridgeEnabled !== false;
         const notePair = quotaSnapshot.bridgeEnabled ? BRIDGE_NOTES[quotaSnapshot.bridgeStatus] : null;
@@ -134,8 +137,42 @@
           el('span', null, footRight)));
     }
 
-    function accountActionButtons(acct) {
+    function authorizeQuota(acct) {
+      if (!api.siwcQuotaAuthorize) return;
+      return runBusy(txt(`请在系统浏览器完成 ${accountLabel(acct)} 的额度查询授权…`, `Authorize quota access for ${accountLabel(acct)} in your browser…`), async () => {
+        signingIn = true;
+        syncControls();
+        try {
+          quotaSnapshot = await api.siwcQuotaAuthorize(acct.id);
+          statusEl.textContent = txt(`已连接 ${accountLabel(acct)} 的实时额度查询。`, `Connected live quota for ${accountLabel(acct)}.`);
+          render();
+          onChanged?.();
+        } finally {
+          signingIn = false;
+          syncControls();
+        }
+      });
+    }
+
+    function accountActionButtons(acct, info, isReady) {
       const items = [];
+      if (isReady && api.siwcQuotaAuthorize) {
+        const authStatus = info?.quotaAuthStatus || 'disconnected';
+        if (authStatus === 'connected') {
+          items.push(btn(txt('断开额度', 'Disconnect quota'), () => void runBusy(txt('正在断开额度授权…', 'Disconnecting quota…'), async () => {
+            quotaSnapshot = await api.siwcQuotaDisconnect(acct.id);
+            statusEl.textContent = txt(`已断开 ${accountLabel(acct)} 的额度授权。`, `Disconnected quota for ${accountLabel(acct)}.`);
+            render();
+            onChanged?.();
+          }), 'ghost'));
+        } else {
+          items.push(btn(
+            authStatus === 'reauth_required' ? txt('重连额度', 'Reconnect quota') : txt('授权查额度', 'Authorize quota'),
+            () => void authorizeQuota(acct),
+            authStatus === 'reauth_required' ? 'primary' : '',
+          ));
+        }
+      }
       if (!acct.active) {
         items.push(btn(txt('切换', 'Switch'), () => void runBusy(txt('正在切换账号…', 'Switching account…'), async () => {
           accounts = await api.siwcActivate(acct.id);
@@ -173,8 +210,9 @@
       cardsHost.replaceChildren(...sorted.map(acct => {
         const info = quotaById.get(acct.id);
         const isReady = acct.status === 'connected' && acct.sharing;
-        const srcBadge = info?.source === 'codex-bridge' ? txt('本机 Codex', 'Local Codex')
-          : info?.source === 'siwc-header' ? 'SIWC' : txt('本机统计', 'Local');
+        const srcBadge = info?.source === 'wham-oauth' ? txt('实时额度', 'Live quota')
+          : info?.source === 'codex-bridge' ? txt('本机 Codex', 'Local Codex')
+            : info?.source === 'siwc-header' ? 'SIWC' : txt('本机统计', 'Local');
         const headTitle = el('div', { className: 'agy-lab-card-title' },
           el('span', null, accountLabel(acct)),
           acct.active && el('span', { className: 'agy-lab-pill', dataset: { tone: 'active' } }, txt('当前', 'Active')),
@@ -187,13 +225,14 @@
           return el('section', { className: 'agy-lab-card' },
             el('div', { className: 'agy-lab-row agy-lab-row-between' },
               el('div', { className: 'agy-lab-grow' }, headTitle, el('div', { className: 'agy-lab-sub' }, reason)),
-              accountActionButtons(acct)));
+              accountActionButtons(acct, info, false)));
         }
         return el('section', { className: 'agy-lab-card' },
-          el('div', { className: 'agy-lab-card-head' }, headTitle, accountActionButtons(acct)),
+          el('div', { className: 'agy-lab-card-head' }, headTitle, accountActionButtons(acct, info, true)),
           el('div', { className: 'agy-lab-qgrid' },
             renderQuotaCell(txt('周限额', 'Weekly limit'), info?.weekly, info?.localUsage?.window7d, false, info),
-            renderQuotaCell(txt('5 小时限额', '5-hour limit'), info?.fiveHour, info?.localUsage?.window5h, true, info)));
+            renderQuotaCell(txt('5 小时限额', '5-hour limit'), info?.fiveHour, info?.localUsage?.window5h, true, info)),
+          info?.quotaAuthError && el('div', { className: 'agy-lab-error-text', style: { padding: '0 16px 12px' } }, info.quotaAuthError));
       }));
       syncControls();
     }

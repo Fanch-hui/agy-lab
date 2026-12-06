@@ -218,9 +218,10 @@ function patchPanels(src, replaceOnce) {
         const t5=(w5.inputTokens||0)+(w5.outputTokens||0),t7=(w7.inputTokens||0)+(w7.outputTokens||0);
         const tipLines=[
           [codexQuota.email||'',codexQuota.planLabel?(\`(\${codexQuota.planLabel})\`):''].filter(Boolean).join(' '),
-          codexQuota.source==='codex-bridge'?text('来源：本机 Codex（邮箱匹配）','Source: local Codex (matched)')
-            :codexQuota.source==='siwc-header'?text('来源：SIWC 响应头','Source: SIWC headers')
-              :text('来源：本机统计','Source: local usage'),
+          codexQuota.source==='wham-oauth'?text('来源：ChatGPT 实时额度','Source: ChatGPT live quota')
+            :codexQuota.source==='codex-bridge'?text('来源：本机 Codex（邮箱匹配）','Source: local Codex (matched)')
+              :codexQuota.source==='siwc-header'?text('来源：SIWC 响应头','Source: SIWC headers')
+                :text('来源：本机统计','Source: local usage'),
           w5.requests>0?text(\`本机 5h：\${fmtTok(t5)} tok（\${w5.requests} 次）\`,\`Local 5h: \${fmtTok(t5)} tok (\${w5.requests})\`):'',
           w7.requests>0?text(\`本机 7d：\${fmtTok(t7)} tok（\${w7.requests} 次）\`,\`Local 7d: \${fmtTok(t7)} tok (\${w7.requests})\`):'',
           codexQuota.codexAccountMismatch?text('本机 Codex 登录了其他账号','Local Codex uses another account'):'',
@@ -398,9 +399,10 @@ function patchPanels(src, replaceOnce) {
               h(Uy,{variant:'ghost',size:'sm',type:'button','data-testid':'agy-lab-chatgpt-open-usage',onClick:()=>{env.openCodexUsage?.();}},
                 h('span',null,text('官网用量','Usage')),icon('open_in_new',13)))),
           ...sorted.map(acct=>{
-            const srcBadge=acct.source==='codex-bridge'?text('本机 Codex','Local Codex')
-              :acct.source==='siwc-header'?'SIWC'
-                :text('本机统计','Local');
+            const srcBadge=acct.source==='wham-oauth'?text('实时额度','Live quota')
+              :acct.source==='codex-bridge'?text('本机 Codex','Local Codex')
+                :acct.source==='siwc-header'?'SIWC'
+                  :text('本机统计','Local');
             const titleNode=h('div',{style:{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}},
               h('h2',null,acct.email||text('ChatGPT 账号','ChatGPT Account')),
               acct.active&&h('span',{className:'pt-acct-pill','data-tone':'active'},text('当前','Active')),

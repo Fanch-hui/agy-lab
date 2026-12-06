@@ -138,6 +138,13 @@ async function detectCodexBinary({
     if (platform === 'darwin') {
       add('/Applications/Codex.app/Contents/Resources/codex', true);
       add(path.join(home, 'Applications', 'Codex.app', 'Contents', 'Resources', 'codex'), true);
+      add('/opt/homebrew/bin/codex', true);
+      add('/usr/local/bin/codex', true);
+      add(path.join(home, '.local', 'bin', 'codex'), true);
+      add(path.join(home, '.npm-global', 'bin', 'codex'), true);
+      add(path.join(home, '.bun', 'bin', 'codex'), true);
+      add(path.join(home, '.volta', 'bin', 'codex'), true);
+      add(path.join(home, 'Library', 'pnpm', 'codex'), true);
     } else {
       add(path.join(home, '.local', 'bin', 'codex'), true);
       add(path.join(home, '.npm-global', 'bin', 'codex'), true);

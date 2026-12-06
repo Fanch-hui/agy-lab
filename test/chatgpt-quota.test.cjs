@@ -19,6 +19,12 @@ const {
   createCodexQuotaBridge,
   queryCodexAppServer,
 } = require('../lab/codex-quota-bridge.cjs');
+const {
+  CODEX_CLIENT_ID,
+  createChatgptQuotaOAuth,
+  extractJwtMeta,
+  parseWhamUsage,
+} = require('../lab/chatgpt-quota-oauth.cjs');
 const { createDesktopChatgptQuota } = require('../lab/chatgpt-quota-desktop.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { SignatureStore } = require('../lab/native-signatures.cjs');
@@ -406,4 +412,228 @@ test('CLI chatgpt quota command displays matched Codex limits, mismatch hints, a
   await runChatgptCommand(['quota', '--local'], chatgpt, line => printed.push(line));
   assert.equal(bridgeCalls, 1);
   assert.doesNotMatch(printed[0], /5h 剩余 80%/);
+});
+
+function fakeJwt(payload) {
+  const h = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const p = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${h}.${p}.sig`;
+}
+
+test('parseWhamUsage and extractJwtMeta handle standard Plus, Pro weekly-only, and reset_after_seconds', () => {
+  const now = 1_800_000_000_000;
+  const plus = parseWhamUsage({
+    plan_type: 'plus',
+    rate_limit: {
+      limit_reached: false,
+      primary_window: { used_percent: 25, limit_window_seconds: 18000, reset_at: 1_800_010_000 },
+      secondary_window: { used_percent: 60, limit_window_seconds: 604800, reset_after_seconds: 300_000 },
+    },
+  }, now);
+  assert.equal(plus.planType, 'plus');
+  assert.equal(plus.fiveHour.remainingFraction, 0.75);
+  assert.equal(plus.fiveHour.resetsAt, 1_800_010_000);
+  assert.equal(plus.weekly.remainingFraction, 0.4);
+  assert.equal(plus.weekly.resetsAt, Math.floor(now / 1000 + 300_000));
+  assert.equal(plus.limitReached, false);
+
+  const proWeeklyOnly = parseWhamUsage({
+    plan_type: 'pro',
+    rate_limit: {
+      limit_reached: true,
+      primary_window: null,
+      secondary_window: { used_percent: 100, limit_window_seconds: 604800, reset_at: 1_800_500_000 },
+    },
+  }, now);
+  assert.equal(proWeeklyOnly.planType, 'pro');
+  assert.equal(proWeeklyOnly.fiveHour, null);
+  assert.equal(proWeeklyOnly.weekly.remainingFraction, 0);
+  assert.equal(proWeeklyOnly.limitReached, true);
+
+  const jwt = fakeJwt({
+    email: 'User@iCloud.com',
+    exp: 1_800_003_600,
+    'https://api.openai.com/auth': { chatgpt_account_id: 'acct-uuid-123', chatgpt_plan_type: 'pro' },
+  });
+  const meta = extractJwtMeta(jwt, jwt);
+  assert.equal(meta.email, 'user@icloud.com');
+  assert.equal(meta.chatgptAccountId, 'acct-uuid-123');
+  assert.equal(meta.planType, 'pro');
+  assert.equal(meta.expMs, 1_800_003_600_000);
+});
+
+test('createChatgptQuotaOAuth completes PKCE authorize, encrypts tokens, enforces email match, refreshes and disconnects', async t => {
+  const dir = makeTempDir(t);
+  const storageFile = path.join(dir, 'chatgpt-quota-auth.json');
+  let clock = 1_800_000_000_000;
+  // Simple reversible XOR encryption to verify plaintext never touches disk.
+  const encryption = {
+    isAvailable: () => true,
+    encrypt: text => Buffer.from(text, 'utf8').map(b => b ^ 0x5a),
+    decrypt: buf => Buffer.from(buf).map(b => b ^ 0x5a).toString('utf8'),
+  };
+
+  let tokenExchangeCount = 0;
+  let refreshCount = 0;
+  let usageRequests = [];
+  let nextUsageStatus = 200;
+  let nextRefreshFail = false;
+  let currentUsed5h = 20;
+
+  const mockFetch = async (url, init = {}) => {
+    if (url.includes('/oauth/token')) {
+      const form = new URLSearchParams(String(init.body || ''));
+      if (form.get('grant_type') === 'authorization_code') {
+        tokenExchangeCount += 1;
+        const email = form.get('code') === 'code-mismatch' ? 'wrong@example.com' : 'a@icloud.com';
+        const idToken = fakeJwt({
+          email,
+          exp: Math.floor(clock / 1000) + 3600,
+          'https://api.openai.com/auth': { chatgpt_account_id: 'org-acct-a', chatgpt_plan_type: 'plus' },
+        });
+        return new Response(JSON.stringify({
+          access_token: 'access-v1',
+          refresh_token: 'refresh-v1',
+          id_token: idToken,
+          expires_in: 3600,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+      if (form.get('grant_type') === 'refresh_token') {
+        refreshCount += 1;
+        if (nextRefreshFail) {
+          return new Response(JSON.stringify({ error: 'invalid_grant' }), { status: 400, headers: { 'content-type': 'application/json' } });
+        }
+        assert.equal(form.get('refresh_token'), 'refresh-v1');
+        return new Response(JSON.stringify({
+          access_token: 'access-v2',
+          refresh_token: 'refresh-v2',
+          expires_in: 3600,
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      }
+    }
+    if (url.includes('/wham/usage')) {
+      usageRequests.push({ auth: init.headers?.Authorization, acct: init.headers?.['ChatGPT-Account-Id'] });
+      if (nextUsageStatus === 401) {
+        nextUsageStatus = 200;
+        return new Response(JSON.stringify({ detail: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({
+        plan_type: 'plus',
+        rate_limit: {
+          limit_reached: false,
+          primary_window: { used_percent: currentUsed5h, limit_window_seconds: 18000, reset_at: Math.floor(clock / 1000) + 10_000 },
+          secondary_window: { used_percent: 35, limit_window_seconds: 604800, reset_at: Math.floor(clock / 1000) + 400_000 },
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const oauth = createChatgptQuotaOAuth({
+    storageFile,
+    encryption,
+    callbackPort: 0,
+    fetch: mockFetch,
+    now: () => clock,
+  });
+
+  const hitCallback = (authHref, code) => {
+    const u = new URL(authHref);
+    assert.equal(u.searchParams.get('client_id'), CODEX_CLIENT_ID);
+    assert.equal(u.searchParams.get('code_challenge_method'), 'S256');
+    assert.equal(u.searchParams.get('codex_cli_simplified_flow'), 'true');
+    const cb = new URL(u.searchParams.get('redirect_uri'));
+    cb.searchParams.set('code', code);
+    cb.searchParams.set('state', u.searchParams.get('state'));
+    const target = cb.href.replace('://localhost:', '://127.0.0.1:');
+    void fetch(target).catch(() => {});
+  };
+
+  // Mismatched browser email must fail and not persist credentials.
+  await assert.rejects(
+    () => oauth.authorize('acct-a', {
+      expectedEmail: 'a@icloud.com',
+      openBrowser: href => hitCallback(href, 'code-mismatch'),
+    }),
+    /不一致/,
+  );
+  assert.equal(oauth.getAuthStates()['acct-a'], undefined);
+
+  // Matching email succeeds, encrypts on disk, and fetches live wham/usage.
+  const res = await oauth.authorize('acct-a', {
+    expectedEmail: 'a@icloud.com',
+    openBrowser: href => hitCallback(href, 'code-ok'),
+  });
+  assert.equal(tokenExchangeCount, 2);
+  assert.equal(res.snapshot.fiveHour.remainingFraction, 0.8);
+  assert.equal(res.snapshot.weekly.remainingFraction, 0.65);
+  assert.equal(usageRequests[0].auth, 'Bearer access-v1');
+  assert.equal(usageRequests[0].acct, 'org-acct-a');
+  const rawDisk = fs.readFileSync(storageFile, 'utf8');
+  assert.doesNotMatch(rawDisk, /access-v1|refresh-v1/);
+
+  // Within cooldown, fetchUsage returns cached value without hitting network.
+  const cached = await oauth.fetchUsage('acct-a');
+  assert.equal(cached.fiveHour.remainingFraction, 0.8);
+  assert.equal(usageRequests.length, 1);
+
+  // On 401 with force=true, refreshes token (rotating refresh-v1 -> refresh-v2) and retries once.
+  currentUsed5h = 30;
+  nextUsageStatus = 401;
+  const refreshed = await oauth.fetchUsage('acct-a', { force: true });
+  assert.equal(refreshCount, 1);
+  assert.equal(refreshed.fiveHour.remainingFraction, 0.7);
+  assert.equal(usageRequests.at(-1).auth, 'Bearer access-v2');
+
+  // Disconnect deletes stored credentials cleanly.
+  oauth.disconnect('acct-a');
+  assert.equal(oauth.getAuthStates()['acct-a'], undefined);
+  assert.equal(await oauth.fetchUsage('acct-a', { force: true }), null);
+});
+
+test('desktop quota coordinator supports multi-account wham-oauth independently and skips Codex bridge when covered', async t => {
+  const dir = makeTempDir(t);
+  const store = createChatgptQuotaStore({ file: path.join(dir, 'chatgpt-quota.json') });
+  let bridgeReads = 0;
+  const disconnected = [];
+  const future5h = Math.floor(Date.now() / 1000) + 7200;
+  const future7d = Math.floor(Date.now() / 1000) + 300_000;
+  const quotaOAuth = {
+    fetchAll: async ids => ({
+      snapshots: {
+        default: { planType: 'plus', fiveHour: { remainingFraction: 0.88, resetsAt: future5h }, weekly: { remainingFraction: 0.72, resetsAt: future7d }, observedAt: Date.now() },
+        second: { planType: 'pro', fiveHour: { remainingFraction: 0.55, resetsAt: future5h }, weekly: { remainingFraction: 0.91, resetsAt: future7d }, observedAt: Date.now() },
+      },
+      authStates: Object.fromEntries(ids.map(id => [id, { status: 'connected', email: '', error: '' }])),
+    }),
+    peekAll: () => ({ snapshots: {}, authStates: {} }),
+    getAuthStates: () => ({ default: { status: 'connected' }, second: { status: 'connected' } }),
+    disconnect: id => disconnected.push(id),
+  };
+  const coordinator = createDesktopChatgptQuota({
+    store,
+    quotaOAuth,
+    bridge: { peek: () => ({ snapshot: null, status: 'idle' }), read: async () => { bridgeReads += 1; return { snapshot: null, status: 'not_found' }; } },
+    listAccounts: () => [
+      { id: 'default', active: true, status: 'connected', sharing: true, account: { email: 'one@icloud.com' } },
+      { id: 'second', active: false, status: 'connected', sharing: true, account: { email: 'two@privaterelay.appleid.com' } },
+    ],
+  });
+
+  const snap = await coordinator.getSnapshot({ force: true });
+  assert.equal(bridgeReads, 0, 'Codex bridge must be skipped when every connected account already has wham-oauth');
+  assert.equal(snap.accounts[0].source, 'wham-oauth');
+  assert.equal(snap.accounts[0].planLabel, 'Plus');
+  assert.equal(snap.accounts[0].fiveHour.remainingFraction, 0.88);
+  assert.equal(snap.accounts[0].quotaAuthStatus, 'connected');
+  assert.equal(snap.accounts[1].source, 'wham-oauth');
+  assert.equal(snap.accounts[1].planLabel, 'Pro');
+  assert.equal(snap.accounts[1].fiveHour.remainingFraction, 0.55);
+
+  const overview = await coordinator.getOverviewQuota();
+  assert.equal(overview.source, 'wham-oauth');
+  assert.equal(overview.fiveHour.remainingFraction, 0.88);
+
+  coordinator.removeAccount('second');
+  assert.deepEqual(disconnected, ['second']);
 });

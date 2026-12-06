@@ -42,7 +42,8 @@
     const total5 = (w5.inputTokens || 0) + (w5.outputTokens || 0);
     const total7 = (w7.inputTokens || 0) + (w7.outputTokens || 0);
     const parts = [];
-    if (info.source === 'codex-bridge') parts.push('来源：本机 Codex（邮箱匹配）');
+    if (info.source === 'wham-oauth') parts.push('来源：ChatGPT 实时额度');
+    else if (info.source === 'codex-bridge') parts.push('来源：本机 Codex（邮箱匹配）');
     else if (info.source === 'siwc-header') parts.push('来源：SIWC 响应头');
     else parts.push('来源：本机统计');
     if (w5.requests > 0) parts.push(`本机近 5h：${formatCompact(total5)} tok（${w5.requests} 次）`);
@@ -172,6 +173,36 @@
         name.append(tag);
       }
       title.append(renderQuotaRow(info));
+      item.querySelector('.quota-auth-btn')?.remove();
+      if (quotaApi?.siwcQuotaAuthorize) {
+        const authBtn = document.createElement('button');
+        authBtn.type = 'button';
+        authBtn.className = 'quiet quota-auth-btn';
+        authBtn.disabled = isBusy();
+        if (info.quotaAuthStatus === 'connected') {
+          authBtn.textContent = '断开额度';
+          authBtn.onclick = () => {
+            refreshing = true;
+            decorateAccounts();
+            void quotaApi.siwcQuotaDisconnect(info.accountId)
+              .then(snap => { latestSnapshot = snap; })
+              .catch(() => {})
+              .finally(() => { refreshing = false; decorateAccounts(); });
+          };
+        } else {
+          authBtn.textContent = info.quotaAuthStatus === 'reauth_required' ? '重连额度' : '授权查额度';
+          authBtn.onclick = () => {
+            refreshing = true;
+            decorateAccounts();
+            void quotaApi.siwcQuotaAuthorize(info.accountId)
+              .then(snap => { latestSnapshot = snap; })
+              .catch(err => { if (byId('status')) byId('status').textContent = err?.message || String(err); })
+              .finally(() => { refreshing = false; decorateAccounts(); });
+          };
+        }
+        const firstBtn = item.querySelector('button');
+        item.insertBefore(authBtn, firstBtn || null);
+      }
     }
   }
 

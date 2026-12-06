@@ -136,7 +136,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'google-accounts', 'google-switch', 'google-add', 'google-backup-preview',
         'google-backup-import', 'google-remove', 'storage-warning',
         'siwc-accounts', 'siwc-add', 'siwc-signin', 'siwc-activate', 'siwc-remove',
-        'siwc-cancel-signin', 'siwc-quota', 'siwc-set-codex-bridge', 'siwc-open-usage',
+        'siwc-cancel-signin', 'siwc-quota', 'siwc-quota-authorize', 'siwc-quota-disconnect', 'siwc-set-codex-bridge', 'siwc-open-usage',
         'list', 'discover', 'save-discovered', 'test', 'remove',
         'set-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only',
         'set-subscription-speed', 'history-mode', 'set-history-mode',

@@ -24,6 +24,8 @@
         siwcRemove: id => call('siwc-remove', id),
         siwcCancelSignIn: () => call('siwc-cancel-signin'),
         siwcQuota: force => call('siwc-quota', force),
+        siwcQuotaAuthorize: id => call('siwc-quota-authorize', id),
+        siwcQuotaDisconnect: id => call('siwc-quota-disconnect', id),
         siwcSetCodexBridge: enabled => call('siwc-set-codex-bridge', enabled),
         siwcOpenUsage: () => call('siwc-open-usage'),
         onSiwcQuotaChange: fn => bridge.on('siwc-quota-changed', fn),

@@ -4,6 +4,7 @@
 // optional read-only local Codex CLI bridge and notifies Connections UI & Powertools.
 const path = require('node:path');
 const { CHATGPT_USAGE_URL, createChatgptQuotaStore } = require('./chatgpt-quota.cjs');
+const { createChatgptQuotaOAuth } = require('./chatgpt-quota-oauth.cjs');
 const { createCodexQuotaBridge } = require('./codex-quota-bridge.cjs');
 const siwcAccounts = require('./siwc-desktop.cjs');
 const { childProxyEnvFor } = require('./proxy-desktop.cjs');
@@ -15,6 +16,7 @@ let singleton;
 function createDesktopChatgptQuota({
   store,
   bridge,
+  quotaOAuth = null,
   listAccounts = () => siwcAccounts.list(),
 } = {}) {
   const listeners = new Set();
@@ -29,12 +31,12 @@ function createDesktopChatgptQuota({
     try { return listAccounts(); } catch { return []; }
   }
 
-  function buildSnapshot(accounts, { snapshot, status }, bridgeEnabled) {
+  function buildSnapshot(accounts, { snapshot, status }, bridgeEnabled, oauthData = null) {
     return {
       bridgeEnabled,
       bridgeStatus: bridgeEnabled ? status : 'disabled',
       usageUrl: CHATGPT_USAGE_URL,
-      accounts: store.summarizeAll(accounts, bridgeEnabled ? snapshot : null),
+      accounts: store.summarizeAll(accounts, bridgeEnabled ? snapshot : null, undefined, oauthData),
     };
   }
 
@@ -53,6 +55,7 @@ function createDesktopChatgptQuota({
       limitHitAt: active.limitHitAt,
       limitRetryAt: active.limitRetryAt,
       codexAccountMismatch: active.codexAccountMismatch,
+      quotaAuthStatus: active.quotaAuthStatus,
       localUsage: active.localUsage,
       bridgeEnabled: snapshotData.bridgeEnabled,
       bridgeStatus: snapshotData.bridgeStatus,
@@ -60,11 +63,15 @@ function createDesktopChatgptQuota({
     };
   }
 
-  async function readBridge(accounts, force) {
+  async function readBridge(accounts, force, oauthData) {
     const { codexBridgeEnabled } = store.getSettings();
-    const hasConnected = accounts.some(item => item.status === 'connected' && item.sharing);
-    if (!codexBridgeEnabled || !hasConnected) {
-      return { bridgeEnabled: codexBridgeEnabled, result: { snapshot: null, status: hasConnected ? 'disabled' : 'idle' } };
+    const connected = accounts.filter(item => item.status === 'connected' && item.sharing);
+    const needsBridge = connected.some(item => !oauthData?.snapshots?.[item.id]);
+    if (!codexBridgeEnabled || !connected.length) {
+      return { bridgeEnabled: codexBridgeEnabled, result: { snapshot: null, status: connected.length ? 'disabled' : 'idle' } };
+    }
+    if (!needsBridge) {
+      return { bridgeEnabled: true, result: { snapshot: null, status: 'idle' } };
     }
     const result = await bridge.read({ force });
     return { bridgeEnabled: true, result };
@@ -74,13 +81,16 @@ function createDesktopChatgptQuota({
     const accounts = safeAccounts();
     const { codexBridgeEnabled } = store.getSettings();
     const peeked = codexBridgeEnabled ? bridge.peek() : { snapshot: null, status: 'disabled' };
-    return buildSnapshot(accounts, peeked, codexBridgeEnabled);
+    const oauthData = quotaOAuth ? quotaOAuth.peekAll() : null;
+    return buildSnapshot(accounts, peeked, codexBridgeEnabled, oauthData);
   }
 
   async function getSnapshot({ force = false } = {}) {
     const accounts = safeAccounts();
-    const { bridgeEnabled, result } = await readBridge(accounts, force);
-    return buildSnapshot(accounts, result, bridgeEnabled);
+    const connectedIds = accounts.filter(item => item.status === 'connected' && item.sharing).map(item => item.id);
+    const oauthData = quotaOAuth ? await quotaOAuth.fetchAll(connectedIds, { force }) : null;
+    const { bridgeEnabled, result } = await readBridge(accounts, force, oauthData);
+    return buildSnapshot(accounts, result, bridgeEnabled, oauthData);
   }
 
   async function getOverviewQuota({ force = false } = {}) {
@@ -94,11 +104,32 @@ function createDesktopChatgptQuota({
     return snapshot;
   }
 
+  async function authorizeQuota(accountId, options = {}) {
+    if (!quotaOAuth) throw new Error('额度授权模块不可用。');
+    const target = safeAccounts().find(item => item.id === accountId);
+    if (!target) throw new Error('该 ChatGPT 账号已移除。');
+    await quotaOAuth.authorize(accountId, {
+      expectedEmail: target.account?.email || '',
+      ...options,
+    });
+    const snapshot = await getSnapshot({ force: false });
+    emit({ overview: buildOverviewQuota(snapshot), snapshot });
+    return snapshot;
+  }
+
+  async function disconnectQuota(accountId) {
+    quotaOAuth?.disconnect(accountId);
+    const snapshot = await getSnapshot({ force: false });
+    emit({ overview: buildOverviewQuota(snapshot), snapshot });
+    return snapshot;
+  }
+
   function refreshInBackground(previous) {
-    if (!store.getSettings().codexBridgeEnabled) return;
-    const prevKey = JSON.stringify([previous.bridgeStatus, previous.accounts.map(a => [a.accountId, a.observedAt, a.source])]);
+    const hasOauth = Boolean(quotaOAuth && Object.values(quotaOAuth.getAuthStates()).some(s => s.status === 'connected'));
+    if (!store.getSettings().codexBridgeEnabled && !hasOauth) return;
+    const prevKey = JSON.stringify([previous.bridgeStatus, previous.accounts.map(a => [a.accountId, a.observedAt, a.source, a.quotaAuthStatus])]);
     void getSnapshot({ force: false }).then(fresh => {
-      const nextKey = JSON.stringify([fresh.bridgeStatus, fresh.accounts.map(a => [a.accountId, a.observedAt, a.source])]);
+      const nextKey = JSON.stringify([fresh.bridgeStatus, fresh.accounts.map(a => [a.accountId, a.observedAt, a.source, a.quotaAuthStatus])]);
       if (nextKey !== prevKey) emit({ overview: buildOverviewQuota(fresh), snapshot: fresh });
     }).catch(() => {});
   }
@@ -109,12 +140,13 @@ function createDesktopChatgptQuota({
     store.recordGeneration({ ...event, accountId });
     const immediate = peekSnapshot();
     emit({ overview: buildOverviewQuota(immediate), snapshot: immediate });
-    // After a request finishes, opportunistically refresh the Codex bridge (subject to 3-min cooldown).
+    // After a request finishes, opportunistically refresh wham/usage or Codex bridge (subject to cooldown).
     refreshInBackground(immediate);
   }
 
   function removeAccount(accountId) {
     store.removeAccount(accountId);
+    quotaOAuth?.disconnect(accountId);
     notifyChanged();
   }
 
@@ -134,6 +166,8 @@ function createDesktopChatgptQuota({
     getOverviewQuota,
     peekSnapshot,
     setCodexBridgeEnabled,
+    authorizeQuota,
+    disconnectQuota,
     recordGeneration,
     removeAccount,
     notifyChanged,
@@ -143,9 +177,18 @@ function createDesktopChatgptQuota({
 
 function defaults() {
   if (!singleton) {
-    const { app } = require('electron');
+    const { app, safeStorage } = require('electron');
+    const userData = app.getPath('userData');
     singleton = createDesktopChatgptQuota({
-      store: createChatgptQuotaStore({ file: path.join(app.getPath('userData'), 'chatgpt-quota.json') }),
+      store: createChatgptQuotaStore({ file: path.join(userData, 'chatgpt-quota.json') }),
+      quotaOAuth: createChatgptQuotaOAuth({
+        storageFile: path.join(userData, 'chatgpt-quota-auth.json'),
+        encryption: {
+          isAvailable: () => safeStorage.isEncryptionAvailable(),
+          encrypt: s => safeStorage.encryptString(s),
+          decrypt: b => safeStorage.decryptString(b),
+        },
+      }),
       bridge: createCodexQuotaBridge({ getProxyEnv: () => childProxyEnvFor(CODEX_ORIGINS) }),
     });
   }
@@ -154,7 +197,7 @@ function defaults() {
 
 const METHODS = [
   'getSnapshot', 'getOverviewQuota', 'peekSnapshot', 'setCodexBridgeEnabled',
-  'recordGeneration', 'removeAccount', 'notifyChanged', 'subscribe',
+  'authorizeQuota', 'disconnectQuota', 'recordGeneration', 'removeAccount', 'notifyChanged', 'subscribe',
 ];
 
 module.exports = {
