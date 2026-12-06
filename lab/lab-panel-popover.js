@@ -18,10 +18,12 @@
   const MARKER_ATTR = 'data-agy-lab-quota-popover';
 
   let latestSnapshot = null;
+  let open = false;
+  let revision = 0;
   let fetching = false;
 
-  function detectChinese(panel) {
-    const sample = String(panel?.textContent || '');
+  function detectChinese(panel, existing) {
+    const sample = Array.from(panel.children, child => child === existing ? '' : child.textContent).join(' ');
     if (/[\u4e00-\u9fff]/.test(sample)) return true;
     if (/Weekly limit|5-hour limit/i.test(sample)) return false;
     if (globalThis.__agyLocalePack && typeof globalThis.__agyLocalePack === 'object') {
@@ -90,11 +92,10 @@
     }, svg);
   }
 
-  function buildBucketRow(title, win, isZh) {
+  function buildBucketRow(title, win, resetText) {
     const frac = Math.max(0, Math.min(1, Number(win.remainingFraction)));
     const pct = Math.round(frac * 100);
     const low = pct <= 20;
-    const resetText = formatResetLine(win.resetsAt, isZh);
     return el('div', { className: 'grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-2 py-1 rounded-md text-sm' },
       el('span', { className: 'truncate text-muted-foreground' }, title),
       el('span', { className: 'flex items-center justify-end gap-1.5' },
@@ -120,22 +121,9 @@
       existing?.remove();
       return;
     }
-    // Wait until native loading spinner finishes (or render right below native list).
-    const isZh = detectChinese(panel);
+    const isZh = detectChinese(panel, existing);
     const weeklyReset = Number.isFinite(acct.weekly?.remainingFraction) ? formatResetLine(acct.weekly.resetsAt, isZh) : '';
     const fiveReset = Number.isFinite(acct.fiveHour?.remainingFraction) ? formatResetLine(acct.fiveHour.resetsAt, isZh) : '';
-    const rows = [];
-    if (Number.isFinite(acct.weekly?.remainingFraction)) {
-      rows.push(buildBucketRow(isZh ? '周限额' : 'Weekly limit', acct.weekly, isZh));
-    }
-    if (Number.isFinite(acct.fiveHour?.remainingFraction)) {
-      rows.push(buildBucketRow(isZh ? '5 小时限额' : '5-hour limit', acct.fiveHour, isZh));
-    }
-    if (!rows.length) {
-      existing?.remove();
-      return;
-    }
-
     const sig = JSON.stringify([
       isZh,
       acct.email || '',
@@ -147,6 +135,13 @@
     ]);
     if (existing && existing.dataset.sig === sig && existing.parentElement === panel) return;
 
+    const rows = [];
+    if (Number.isFinite(acct.weekly?.remainingFraction)) {
+      rows.push(buildBucketRow(isZh ? '周限额' : 'Weekly limit', acct.weekly, weeklyReset));
+    }
+    if (Number.isFinite(acct.fiveHour?.remainingFraction)) {
+      rows.push(buildBucketRow(isZh ? '5 小时限额' : '5-hour limit', acct.fiveHour, fiveReset));
+    }
     const heading = isZh ? 'ChatGPT 订阅' : 'ChatGPT Subscription';
     const host = existing || el('div', { className: 'flex flex-col mt-1' });
     host.setAttribute(MARKER_ATTR, 'true');
@@ -169,32 +164,47 @@
     }
   }
 
-  function syncPanels() {
-    const panels = document.querySelectorAll('[data-testid="model-quota-panel"]');
-    if (!panels.length) return false;
-    panels.forEach(renderIntoPanel);
-    return true;
-  }
+  const getPanels = () => document.querySelectorAll('[data-testid="model-quota-panel"]');
 
   async function refreshSnapshot() {
-    if (fetching) return;
+    const requested = ++revision;
+    if (!open || fetching) return;
     fetching = true;
     try {
-      latestSnapshot = await api.siwcQuota(false);
-      syncPanels();
-    } catch { /* ignore transient error */ }
-    finally { fetching = false; }
+      const snapshot = await api.siwcQuota(false);
+      if (open && requested === revision) {
+        latestSnapshot = snapshot;
+        getPanels().forEach(renderIntoPanel);
+      }
+    } catch {
+      if (open && requested === revision) {
+        latestSnapshot = null;
+        getPanels().forEach(renderIntoPanel);
+      }
+    } finally {
+      fetching = false;
+      // Account switches can invalidate a quota lookup while it is still in flight.
+      if (open && requested !== revision) void refreshSnapshot();
+    }
   }
 
-  let wasOpen = false;
-  const checkDom = () => {
-    const open = syncPanels();
-    if (open && !wasOpen) void refreshSnapshot();
-    wasOpen = open;
-  };
+  function checkDom() {
+    const panels = getPanels();
+    const wasOpen = open;
+    open = panels.length > 0;
+    if (!open) {
+      if (wasOpen) {
+        revision++;
+        latestSnapshot = null;
+      }
+      return;
+    }
+    panels.forEach(renderIntoPanel);
+    if (!wasOpen) void refreshSnapshot();
+  }
 
   const observer = new MutationObserver(checkDom);
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  api.onSiwcQuotaChange?.(() => { void refreshSnapshot(); });
-  void refreshSnapshot();
+  api.onSiwcQuotaChange?.(() => { if (open) void refreshSnapshot(); });
+  checkDom();
 })();

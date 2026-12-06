@@ -288,7 +288,13 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
   }
 
   const panel = new FakeNode('div');
-  panel._text = '用量 Gemini 模型 周限额';
+  const nativeQuota = new FakeNode('div');
+  nativeQuota._text = '用量 Gemini 模型 周限额';
+  panel.append(nativeQuota);
+  let open = false;
+  let reads = 0;
+  let svgNodes = 0;
+  let pendingRead;
   let currentQuota = {
     accounts: [{ accountId: 'default', active: true, status: 'connected', sharing: true, source: 'local-only', fiveHour: null, weekly: null }],
   };
@@ -309,12 +315,16 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
     document: {
       documentElement: { lang: 'zh-CN' },
       createElement: tag => new FakeNode(tag),
-      createElementNS: (_ns, tag) => new FakeNode(tag),
+      createElementNS: (_ns, tag) => { svgNodes++; return new FakeNode(tag); },
       createTextNode: text => String(text),
-      querySelectorAll: sel => (sel === '[data-testid="model-quota-panel"]' ? [panel] : []),
+      querySelectorAll: sel => (open && sel === '[data-testid="model-quota-panel"]' ? [panel] : []),
     },
     __agyLabBridge: {
-      invoke: async cmd => (cmd === 'siwc-quota' ? currentQuota : null),
+      invoke: async cmd => {
+        assert.equal(cmd, 'siwc-quota');
+        reads++;
+        return pendingRead ?? currentQuota;
+      },
       on: (ev, fn) => { if (ev === 'siwc-quota-changed') quotaChangeCb = fn; return () => {}; },
     },
   };
@@ -324,6 +334,10 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
 
   vm.runInNewContext(coreSrc, sandbox);
   vm.runInNewContext(popoverSrc, sandbox);
+  quotaChangeCb();
+  assert.equal(reads, 0, 'closed popovers do not query account quota');
+  open = true;
+  mutationCb();
   await new Promise(resolve => setImmediate(resolve));
 
   // Local-only (no real % connected yet) must NOT inject anything into the native Usage popover.
@@ -350,5 +364,21 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
   assert.match(injected.textContent, /5 小时限额/);
   assert.match(injected.textContent, /15% left/);
   assert.match(injected.textContent, /天后重置|小时后重置/);
-  assert.equal(typeof mutationCb, 'function');
+  const previousCount = svgNodes;
+  mutationCb();
+  assert.equal(svgNodes, previousCount, 'unrelated DOM updates do not rebuild unchanged rings');
+  nativeQuota._text = 'Usage Weekly limit';
+  mutationCb();
+  assert.match(injected.textContent, /ChatGPT Subscription/);
+
+  let resolveOldAccount;
+  pendingRead = new Promise(resolve => { resolveOldAccount = resolve; });
+  quotaChangeCb();
+  quotaChangeCb();
+  pendingRead = null;
+  const oldAccount = currentQuota;
+  currentQuota = { accounts: [] };
+  resolveOldAccount(oldAccount);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null, 'the latest account selection wins');
 });
