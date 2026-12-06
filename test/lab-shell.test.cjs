@@ -49,6 +49,7 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     'lab-panel-chatgpt.js',
     'lab-panel-models.js',
     'lab-panel-env.js',
+    'lab-panel-popover.js',
     'lab-standalone-host.js',
   ]) {
     const src = fs.readFileSync(path.join(LAB_DIR, name), 'utf8');
@@ -225,4 +226,129 @@ test('createLabShell injects only eligible Hub windows, routes openInHub, and br
   assert.equal(shell.openInHub({ tab: 'accounts' }), false);
 
   shell.dispose();
+});
+
+test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only when live limits exist', async () => {
+  const coreSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-core.js'), 'utf8');
+  const popoverSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-popover.js'), 'utf8');
+
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = tag;
+      this.children = [];
+      this.attrs = {};
+      this.dataset = {};
+      this.style = {};
+      this.parentElement = null;
+      this.className = '';
+      this._text = '';
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k]; }
+    append(...items) {
+      for (const item of items) {
+        if (item == null) continue;
+        if (typeof item === 'string') { this._text += item; continue; }
+        item.parentElement = this;
+        this.children.push(item);
+      }
+    }
+    appendChild(item) { this.append(item); return item; }
+    insertBefore(item, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      item.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, item);
+      else this.children.push(item);
+      return item;
+    }
+    replaceChildren(...items) { this.children = []; this._text = ''; this.append(...items); }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      this.parentElement = null;
+    }
+    get lastElementChild() { return this.children[this.children.length - 1] || null; }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+    }
+    get textContent() {
+      return this._text + this.children.map(c => c.textContent).join(' ');
+    }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (sel === '[data-agy-lab-quota-popover]' && child.attrs['data-agy-lab-quota-popover']) return child;
+        if (sel === '[data-testid="model-quota-plan-footer"]' && child.attrs['data-testid'] === 'model-quota-plan-footer') return child;
+        const found = child.querySelector(sel);
+        if (found) return found;
+      }
+      return null;
+    }
+  }
+
+  const panel = new FakeNode('div');
+  panel._text = '用量 Gemini 模型 周限额';
+  let currentQuota = {
+    accounts: [{ accountId: 'default', active: true, status: 'connected', sharing: true, source: 'local-only', fiveHour: null, weekly: null }],
+  };
+  let quotaChangeCb = null;
+  let mutationCb = null;
+  const sandbox = {
+    window: null, top: null, globalThis: null,
+    location: { protocol: 'https:', hostname: '127.0.0.1' },
+    navigator: { language: 'zh-CN' },
+    Date,
+    Math,
+    Number,
+    String,
+    JSON,
+    Array,
+    Object,
+    MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
+    document: {
+      documentElement: { lang: 'zh-CN' },
+      createElement: tag => new FakeNode(tag),
+      createElementNS: (_ns, tag) => new FakeNode(tag),
+      createTextNode: text => String(text),
+      querySelectorAll: sel => (sel === '[data-testid="model-quota-panel"]' ? [panel] : []),
+    },
+    __agyLabBridge: {
+      invoke: async cmd => (cmd === 'siwc-quota' ? currentQuota : null),
+      on: (ev, fn) => { if (ev === 'siwc-quota-changed') quotaChangeCb = fn; return () => {}; },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(coreSrc, sandbox);
+  vm.runInNewContext(popoverSrc, sandbox);
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Local-only (no real % connected yet) must NOT inject anything into the native Usage popover.
+  assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null);
+
+  // Once live quota is connected (e.g. wham-oauth), panel renders ChatGPT 订阅 with weekly + 5h rows.
+  const nowSec = Math.floor(Date.now() / 1000);
+  currentQuota = {
+    accounts: [{
+      accountId: 'default', active: true, status: 'connected', sharing: true,
+      email: 'alice@example.com', planLabel: 'Plus', source: 'wham-oauth',
+      weekly: { remainingFraction: 0.92, resetsAt: nowSec + 5 * 86400 + 3600 },
+      fiveHour: { remainingFraction: 0.15, resetsAt: nowSec + 2400 },
+    }],
+  };
+  quotaChangeCb();
+  await new Promise(resolve => setImmediate(resolve));
+
+  const injected = panel.querySelector('[data-agy-lab-quota-popover]');
+  assert.ok(injected, 'ChatGPT quota section must render into model-quota-panel');
+  assert.match(injected.textContent, /ChatGPT 订阅/);
+  assert.match(injected.textContent, /周限额/);
+  assert.match(injected.textContent, /92% left/);
+  assert.match(injected.textContent, /5 小时限额/);
+  assert.match(injected.textContent, /15% left/);
+  assert.match(injected.textContent, /天后重置|小时后重置/);
+  assert.equal(typeof mutationCb, 'function');
 });

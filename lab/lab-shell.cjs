@@ -15,6 +15,7 @@ const SHARED_SCRIPTS = [
   'lab-panel-chatgpt.js',
   'lab-panel-models.js',
   'lab-panel-env.js',
+  'lab-panel-popover.js',
 ];
 
 function buildInjectionScript(assetsDir, { powertoolsEnabled = false } = {}) {
