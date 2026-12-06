@@ -222,6 +222,10 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /function LabChatgptAccountsHost\(/);
   assert.match(panelsSrc, /function LabModelsHost\(/);
   assert.match(panelsSrc, /function LabEnvHost\(/);
+  assert.match(panelsSrc, /pricing\.setOverride/);
+  assert.match(panelsSrc, /pricing\.resetOverride/);
+  assert.match(panelsSrc, /agy-price-edit/);
+  assert.match(panelsSrc, /agy-price-reset-all/);
   assert.match(panelsSrc, /\['lab','AGY Lab'\]/);
   assert.match(panelsSrc, /\['models',text\('模型','Models'\)\]/);
   assert.match(panelsSrc, /globalThis\.__agyLabManaged&&\(sec\.category==='beta'\|\|labHiddenSections\.has\(sec\.id\)\)\)continue/);
@@ -502,6 +506,23 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.ok(dashRes.accountEmails.includes('alpha@gmail.com'));
   assert.ok(dashRes.accountEmails.includes('beta@gmail.com'));
 
+  // Manual pricing overrides persist via RPC and immediately update dashboard pricing without breaking reset.
+  const setPriceRes = await callRpc('pricing.setOverride', {
+    model: 'gpt-6.2-sol · ChatGPT 订阅 Fast',
+    input: 4.5,
+    output: 22.5,
+    cache: 0.25,
+    cacheWrite: 5.5,
+  });
+  const savedCustom = setPriceRes.rates.find(r => r.custom && r.displayModel === 'gpt-6.2-sol · ChatGPT 订阅 Fast');
+  assert.ok(savedCustom);
+  assert.equal(savedCustom.input, 4.5);
+  assert.equal(savedCustom.output, 22.5);
+  assert.equal(savedCustom.cache, 0.25);
+  assert.equal(savedCustom.cacheWrite, 5.5);
+  const resetPriceRes = await callRpc('pricing.resetOverride', { model: 'gpt-6.2-sol · ChatGPT 订阅 Fast' });
+  assert.equal(resetPriceRes.rates.some(r => r.custom), false);
+
   const openUsageRes = await callRpc('codexQuota.openUsage');
   assert.equal(openUsageRes.ok, true);
   assert.equal(usageOpened, 1);
@@ -611,20 +632,89 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
       { displayName: 'Claude and GPT', buckets: [{ bucketId: 'claude-gpt-weekly', window: 'weekly', remainingFraction: 1, description: '', resetTimeMs: null }] },
     ],
   };
-  const rates = createPricingStore(path.join(dir, 'pricing-store')).get().rates;
+  const pricingDir = path.join(dir, 'pricing-store');
+  const pricingStore = createPricingStore(pricingDir);
+  const rates = pricingStore.get().rates;
   const reqs = [
     { id: 'r1', model: 'Gemini 4 Neon (High)', timestampMs: now - 3600000, status: 'success', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 1000, retryErrors: [] },
     { id: 'r2', model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', timestampMs: now - 1800000, status: 'success', inputTokens: 500000, cacheReadTokens: 1000000, outputTokens: 100000, retryErrors: [] },
     { id: 'r3', model: 'gpt-6.2-sol · ChatGPT 订阅 Fast (High)', timestampMs: now - 900000, status: 'success', inputTokens: 250000, cacheReadTokens: 0, outputTokens: 50000, retryErrors: [] },
   ].map(r => ({ ...r, costUsd: estimateCost(r, rates, { pricingMode: 'standard' }) }));
 
-  // Pricing resolves verified OpenAI standard rates for external models (and returns null for unpriced custom models).
-  assert.equal(reqs[1].costUsd, (500000 * 2 + 1000000 * 0.1 + 100000 * 10) / 1e6);
-  assert.equal(reqs[2].costUsd, (250000 * 2 + 50000 * 10) / 1e6);
+  // Pricing resolves verified OpenAI standard, Fast, Ultra Fast, and >272K long-context rates.
+  // r2 has 1.5M prompt tokens (>272K) -> long-context tier ($4 / $0.20 / $15).
+  assert.equal(reqs[1].costUsd, (500000 * 4 + 1000000 * 0.2 + 100000 * 15) / 1e6);
+  // r3 is Fast mode with 250K prompt tokens (<=272K) -> Fast short-context tier ($4 / $0.20 / $20).
+  assert.equal(reqs[2].costUsd, (250000 * 4 + 50000 * 20) / 1e6);
+  // Short-context Standard gpt-6.2-sol (<=272K) -> $2 / $0.10 / $10.
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', inputTokens: 100000, cacheReadTokens: 100000, outputTokens: 50000 }, rates, { pricingMode: 'standard' }), (100000 * 2 + 100000 * 0.1 + 50000 * 10) / 1e6);
+  // Fast mode >272K long-context -> $8 / $0.40 / $30.
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 Fast (High)', inputTokens: 100000, cacheReadTokens: 200000, outputTokens: 100000 }, rates, { pricingMode: 'standard' }), (100000 * 8 + 200000 * 0.4 + 100000 * 30) / 1e6);
+  // Ultra Fast mode: GPT-6.2 Sol promo (3x through 2027-02-28) vs standard list (6x), and >272K long-context.
+  const dec2026 = Date.parse('2026-12-06T12:00:00Z');
+  const mar2027 = Date.parse('2027-03-02T12:00:00Z');
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (High)', timestampMs: dec2026, inputTokens: 100000, cacheReadTokens: 100000, outputTokens: 50000 }, rates, { pricingMode: 'promo' }), (100000 * 6 + 100000 * 0.3 + 50000 * 30) / 1e6);
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (High)', timestampMs: dec2026, inputTokens: 100000, cacheReadTokens: 100000, outputTokens: 50000 }, rates, { pricingMode: 'standard' }), (100000 * 12 + 100000 * 0.6 + 50000 * 60) / 1e6);
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (High)', timestampMs: mar2027, inputTokens: 100000, cacheReadTokens: 100000, outputTokens: 50000 }, rates, { pricingMode: 'promo' }), (100000 * 12 + 100000 * 0.6 + 50000 * 60) / 1e6);
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (High)', timestampMs: dec2026, inputTokens: 100000, cacheReadTokens: 200000, outputTokens: 100000 }, rates, { pricingMode: 'promo' }), (100000 * 12 + 200000 * 0.6 + 100000 * 45) / 1e6);
+  assert.equal(estimateCost({ model: 'gpt-6.2-astra · ChatGPT 订阅 Ultra Fast (XHigh)', timestampMs: dec2026, inputTokens: 100000, cacheReadTokens: 0, outputTokens: 50000 }, rates, { pricingMode: 'promo' }), (100000 * 24 + 50000 * 120) / 1e6);
+  assert.equal(estimateCost({ model: 'gpt-6.2-astra · ChatGPT 订阅 Fast (High)', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 50000 }, rates, { pricingMode: 'standard' }), (100000 * 16 + 50000 * 80) / 1e6);
+  // serviceTier fallback works even when model name does not carry Fast/Ultra Fast suffix.
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol', serviceTier: 'priority', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 50000 }, rates, { pricingMode: 'standard' }), (100000 * 4 + 50000 * 20) / 1e6);
+  // Verified gpt-6-sol cache read ($0.20), gpt-5.4-mini ($0.75/$0.075/$4.5), gpt-5.4-pro ($30/input/$180).
+  assert.equal(estimateCost({ model: 'gpt-6-sol · api.openai.com (High)', inputTokens: 0, cacheReadTokens: 100000, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 0.02);
+  assert.equal(estimateCost({ model: 'gpt-5.4-mini · api.openai.com (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 0.75);
+  assert.equal(estimateCost({ model: 'gpt-5.4-pro · api.openai.com (High)', inputTokens: 100000, cacheReadTokens: 100000, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 6);
   assert.equal(estimateCost({ model: 'anthropic/claude-opus-5-5 · openrouter.ai (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), 4);
+  // Unpriced custom models & genuinely unlisted tier variants stay null (tier guard blocks wrong fallback).
   assert.equal(estimateCost({ model: 'my-local-model · 127.0.0.1:8000 (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 1e6 }, rates, { pricingMode: 'standard' }), null);
-  assert.equal(estimateCost({ model: 'gpt-5.4-pro · api.openai.com (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
-  assert.equal(estimateCost({ model: 'gpt-5.4-mini · api.openai.com (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
+  assert.equal(estimateCost({ model: 'gpt-5.4-ultra · api.openai.com (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol-spark · api.openai.com (Low)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, rates, { pricingMode: 'standard' }), null);
+
+  // Manual overrides: persist across reloads & pricing.refresh(), isolate by provider+speed, support custom unpriced models.
+  const prevRatesRef = pricingStore.get().rates;
+  pricingStore.setOverride({ model: 'gemini-4-neon', input: 3.5, output: 18, cache: 0.2 });
+  pricingStore.setOverride({ model: 'gpt-6.2-sol · ChatGPT 订阅 Fast', input: 5, output: 25, cache: 0.3, cacheWrite: 6 });
+  pricingStore.setOverride({ model: 'my-local-model · 127.0.0.1:8000', input: 0.5, output: 1.5, cache: null });
+  const overriddenRates = pricingStore.get().rates;
+  assert.notEqual(overriddenRates, prevRatesRef, 'override write must produce a fresh rates reference for cache invalidation');
+  assert.equal(estimateCost({ model: 'Gemini 4 Neon (High)', inputTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 }, overriddenRates, { pricingMode: 'standard' }), 3.5);
+  // Provider+speed scoped override does NOT clobber Standard or other providers, and uses flat custom numbers even >272K.
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 Fast (High)', inputTokens: 300000, cacheReadTokens: 100000, outputTokens: 100000 }, overriddenRates, { pricingMode: 'standard' }), (300000 * 5 + 100000 * 0.3 + 100000 * 25) / 1e6);
+  assert.equal(estimateCost({ model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', inputTokens: 100000, cacheReadTokens: 0, outputTokens: 0 }, overriddenRates, { pricingMode: 'standard' }), 0.2);
+  // Custom unpriced model with blank cache bills cached tokens at input rate; explicit cache: 0 bills at 0.
+  assert.equal(estimateCost({ model: 'my-local-model · 127.0.0.1:8000 (Low)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, overriddenRates, { pricingMode: 'standard' }), 2.5);
+  pricingStore.setOverride({ model: 'my-local-model · 127.0.0.1:8000', input: 0.5, output: 1.5, cache: 0 });
+  assert.equal(estimateCost({ model: 'my-local-model · 127.0.0.1:8000 (Low)', inputTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6 }, pricingStore.get().rates, { pricingMode: 'standard' }), 2);
+  // Invalid overrides are rejected.
+  assert.throws(() => pricingStore.setOverride({ model: 'gemini-4-neon', input: -1, output: 10 }), /有效数字/);
+  assert.throws(() => pricingStore.setOverride({ model: '', input: 1, output: 2 }), /模型名称无效/);
+  // Stale pricing.json external rows are ignored in favor of updated baseline, and refresh() preserves overrides cleanly.
+  const staleDir = path.join(dir, 'stale-pricing');
+  fs.mkdirSync(staleDir, { recursive: true });
+  fs.writeFileSync(path.join(staleDir, 'pricing.json'), JSON.stringify({
+    rates: [
+      { model: 'gemini-4-neon', input: 3, cache: 0.15, output: 15 },
+      { model: 'gpt-6-sol', input: 2, cache: 0.1, output: 10, external: true },
+    ],
+    checkedAt: '2026-12-01',
+    status: 'live',
+  }));
+  const mockMd = '## Gemini 4 Neon {% id="gemini-4-neon" %}\n{% tab title="Standard" %}\n* Input price\n$3.00\n---\n* Output price\n$15.00\n---\n* Context caching price\n$0.15\n---\n{% /tab %}\n';
+  const staleStore = createPricingStore(staleDir, {
+    fetcher: async url => ({ ok: url.includes('aistudio'), status: 200, text: async () => mockMd }),
+  });
+  assert.equal(staleStore.get().rates.find(r => r.model === 'gpt-6-sol').cache, 0.2, 'stale external rate in pricing.json must be superseded by latest baseline');
+  staleStore.setOverride({ model: 'gemini-4-neon', input: 9, output: 90, cache: 0.9 });
+  const refreshed = await staleStore.refresh();
+  assert.equal(refreshed.rates.find(r => r.model === 'gemini-4-neon').input, 9, 'refresh() must preserve user overrides');
+  const savedOfficial = JSON.parse(fs.readFileSync(path.join(staleDir, 'pricing.json'), 'utf8'));
+  assert.equal(savedOfficial.rates.find(r => r.model === 'gemini-4-neon').input, 3, 'pricing.json must keep clean official rate without custom override');
+  assert.equal(savedOfficial.rates.some(r => r.external), false, 'pricing.json must not persist stale external baseline rows');
+  staleStore.resetOverride({ model: 'gemini-4-neon' });
+  assert.equal(staleStore.get().rates.find(r => r.model === 'gemini-4-neon').input, 3);
+  pricingStore.resetOverride({ all: true });
+  assert.equal(pricingStore.get().rates.some(r => r.custom), false);
 
   const weekly = resolveWeeklyQuotaWindow({ now, account: mockAccount, fetchedAtMs: now });
   const catalog = [

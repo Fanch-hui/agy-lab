@@ -1,33 +1,7 @@
 // Adapt bundled Agy Powertools modules so AGY Lab external models (e.g. "gpt-6.2-sol · ChatGPT 订阅 (High)")
-// are recognized cleanly across Overview, Quota isolation, Pricing, Orchestrator context, Subagents, and Cache.
+// are recognized cleanly across Overview, Quota isolation, Orchestrator context, Subagents, and Cache.
 import path from 'node:path';
-
-const OPENAI_PRICING_SOURCE = 'https://openai.com/api/pricing/';
-const OPENAI_PRICING_VERIFIED_AT = '2026-12-04';
-
-// Official OpenAI standard API rates (USD per 1M tokens, short-context tier).
-// Marked external: true so the Pricing table only lists external models actually configured in AGY Lab,
-// while historical & active external requests still resolve API reference cost and cache savings.
-export const EXTERNAL_PRICING_BASELINE = Object.freeze([
-  { model: 'gpt-6.2-astra', input: 8, cache: 0.4, output: 40 },
-  { model: 'gpt-6.2-sol', input: 2, cache: 0.1, output: 10 },
-  { model: 'gpt-6.1-sol', input: 2, cache: 0.1, output: 10 },
-  { model: 'gpt-6.1-terra', input: 1, cache: 0.05, output: 5 },
-  { model: 'gpt-6-astra', input: 10, cache: 1, output: 50 },
-  { model: 'gpt-6-sol', input: 2, cache: 0.1, output: 10 },
-  { model: 'gpt-6-luna', input: 0.1, cache: 0.01, output: 0.5 },
-  { model: 'gpt-5.6-sol', input: 5, cache: 0.5, output: 30 },
-  { model: 'gpt-5.6-terra', input: 2, cache: 0.2, output: 12 },
-  { model: 'gpt-5.6-luna', input: 0.2, cache: 0.02, output: 1.2 },
-  { model: 'gpt-5.4', input: 2.5, cache: 0.25, output: 15 },
-].map(rate => Object.freeze({
-  ...rate,
-  source: OPENAI_PRICING_SOURCE,
-  verifiedAt: OPENAI_PRICING_VERIFIED_AT,
-  external: true,
-})));
-
-const EXTERNAL_BASELINE_JS = JSON.stringify(EXTERNAL_PRICING_BASELINE);
+export { EXTERNAL_PRICING_BASELINE } from './powertools_pricing_adapt.mjs';
 
 export async function adaptExternalModelBackend(libDir, { patchFile, replaceOnce }) {
   // Note: dashboard.mjs and account-helpers.mjs are concatenated into a shared browser IIFE
@@ -183,38 +157,6 @@ export function modelIdentity(label='') {
     'subagents.mjs shortSubagentModel external models',
   ));
 
-  await patchFile(path.join(libDir, 'pricing.mjs'), src => {
-    src = replaceOnce(
-      src,
-      "export function modelKey(label) { return String(label||'').toLowerCase().replace(/\\([^)]*\\)/g,'').trim().replace(/\\s+/g,'-').replace(/(claude-(?:opus|sonnet|haiku)-\\d+)\\.(\\d+)/,'$1-$2'); }",
-      `const externalBaseline=${EXTERNAL_BASELINE_JS};
-export function modelKey(label) {
-  let raw=String(label||'');
-  const dot=raw.indexOf('·');
-  if(dot>=0)raw=raw.slice(0,dot);
-  return raw.toLowerCase().replace(/\\([^)]*\\)/g,'').trim()
-    .replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//,'')
-    .replace(/\\s+/g,'-')
-    .replace(/(?:-(?:ultra-fast|ultrafast|fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
-    .replace(/(claude-(?:opus|sonnet|haiku)-\\d+)\\.(\\d+)/,'$1-$2');
-}`,
-      'pricing.mjs modelKey & externalBaseline',
-    );
-    src = replaceOnce(
-      src,
-      `      if (key.startsWith(\`\${candidate.model}-\`) && (!rate || candidate.model.length > rate.model.length)) {`,
-      `      const tierSuffix = key.startsWith(\`\${candidate.model}-\`) ? key.slice(candidate.model.length + 1) : '';
-      if (tierSuffix && !/^(?:pro|mini|nano|lite|flash|ultra|turbo|codex|spark|sol|terra|luna|astra|opus|sonnet|haiku)(?:-|$)/i.test(tierSuffix) && (!rate || candidate.model.length > rate.model.length)) {`,
-      'pricing.mjs resolveActiveRate tier guard',
-    );
-    return replaceOnce(
-      src,
-      'const defaults=[...baseline,...partnerBaseline];',
-      'const defaults=[...baseline,...partnerBaseline,...externalBaseline];',
-      'pricing.mjs createPricingStore defaults',
-    );
-  });
-
   await patchFile(path.join(libDir, 'analytics.mjs'), src => {
     src = replaceOnce(
       src,
@@ -325,63 +267,6 @@ export async function adaptExternalModelFrontend(libDir, { patchFile, replaceOnc
       if (/^(?:agy-ext-|MODEL_PLACEHOLDER_)|·/i.test(label)) return null;
       const hasArgon = groups.some(`,
       'native-ui.js resolveComposerQuotaBuckets external exclusion',
-    );
-  });
-
-  await patchFile(path.join(libDir, 'native-panels.js'), src => {
-    src = replaceOnce(
-      src,
-      '      for(const config of catalog){const {id,effort}=D.modelIdentity(config.modelId||config.label);if(!models.has(id))models.set(id,new Set());if(effort)models.get(id).add(effort);}',
-      "      for(const config of catalog){const rawId=(config.modelId&&!/^(?:agy-ext-|MODEL_PLACEHOLDER_)/i.test(config.modelId))?config.modelId:config.label;const {id,effort}=D.modelIdentity(rawId);if(!id)continue;if(!models.has(id))models.set(id,new Set());if(effort)models.get(id).add(effort);}",
-      'native-panels.js Pricing catalog external labels',
-    );
-    src = replaceOnce(
-      src,
-      '      const all=[...new Set([...rates.map(r=>r.model),...models.keys()])];',
-      `      const priceBaseKey=label=>{
-        let s=String(label||'');
-        const dot=s.indexOf('·');
-        if(dot>=0)s=s.slice(0,dot);
-        return s.toLowerCase().replace(/\\([^)]*\\)/g,'').trim()
-          .replace(/^(?:openai|anthropic|google|deepseek|xai|meta-llama|mistralai|qwen)\\//,'')
-          .replace(/\\s+/g,'-')
-          .replace(/(?:-(?:ultra-fast|ultrafast|fast|priority|flex|none|minimal|low|medium|high|xhigh|extra-high|max|thinking))+$/,'')
-          .replace(/(claude-(?:opus|sonnet|haiku)-\\d+)\\.(\\d+)/,'$1-$2');
-      };
-      const lookupRate=id=>{
-        const exact=rates.find(r=>r.model===id);
-        if(exact)return exact;
-        const key=priceBaseKey(id);
-        if(!key)return null;
-        let match=rates.find(r=>r.model===key)||null;
-        if(!match){
-          for(const cand of rates){
-            const tierSuffix=key.startsWith(\`\${cand.model}-\`)?key.slice(cand.model.length+1):'';
-            if(tierSuffix&&!/^(?:pro|mini|nano|lite|flash|ultra|turbo|codex|spark|sol|terra|luna|astra|opus|sonnet|haiku)(?:-|$)/i.test(tierSuffix)&&(!match||cand.model.length>match.model.length))match=cand;
-          }
-        }
-        return match;
-      };
-      const all=[...new Set([...rates.filter(r=>!r.external).map(r=>r.model),...models.keys()])];`,
-      'native-panels.js Pricing lookupRate & external filtering',
-    );
-    src = replaceOnce(
-      src,
-      '              const rate=rates.find(r=>r.model===id);',
-      '              const rate=lookupRate(id);',
-      'native-panels.js Pricing use lookupRate',
-    );
-    src = replaceOnce(
-      src,
-      "              const efforts=[...(models.get(id)||[])].sort((a,b)=>['minimal','low','medium','high','xhigh','max'].indexOf(a)-['minimal','low','medium','high','xhigh','max'].indexOf(b));",
-      "              const efforts=[...(models.get(id)||[])].sort((a,b)=>['none','minimal','low','medium','high','xhigh','max'].indexOf(a)-['none','minimal','low','medium','high','xhigh','max'].indexOf(b));",
-      'native-panels.js Pricing effort sort includes none',
-    );
-    return replaceOnce(
-      src,
-      "({low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',minimal:'Minimal',thinking:'Thinking'})[effort]||effort",
-      "({none:'None',low:'Low',medium:'Medium',high:'High',xhigh:'XHigh',max:'Max',minimal:'Minimal',thinking:'Thinking'})[effort]||effort",
-      'native-panels.js Pricing effort labels include none',
     );
   });
 }

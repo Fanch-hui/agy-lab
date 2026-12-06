@@ -44,7 +44,9 @@ ${badge}      return labCompactBadge;
           key: liveData.conversationId,
           liveData,
           labCompactBadge: renderLabCompactBadge(liveData),
+          stepCache: h(ContextDetails, { data: liveData, extrasOnly: true, labSection: 'stepCache' }),
           subagentSummary: h(SubagentStatsSummary, { liveData }),
+          subagentContexts: h(ContextDetails, { data: liveData, extrasOnly: true, labSection: 'subagents' }),
           helpers: { h, R, t, uiText, tokens, moneyText, formatLatency, duration, row, k0, ChevronIcon, language: options.language }
         });
       }`, 'Lab stats card');
@@ -193,9 +195,29 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
   await patchFile(path.join(libDir, 'native-ui.js'), src => {
     src = patchStatsCard(src, replaceOnce);
     src = replaceOnce(src,
+      '    function ContextDetails({ data, isSubagent = false, extrasOnly = false }) {',
+      '    function ContextDetails({ data, isSubagent = false, extrasOnly = false, labSection = null }) {',
+      'ContextDetails labSection parameter');
+    src = replaceOnce(src,
       'const showOrchestrator = Boolean(cw.hasOrchestrator) && multiModels.length > 1;',
       'const showOrchestrator = Boolean(!(extrasOnly && globalThis.__agyLabManaged && liveData?.labSpeed) && cw.hasOrchestrator) && multiModels.length > 1;',
       'hide duplicate Orchestrator context in Lab speed card');
+    src = replaceOnce(src,
+      `      const showStepCache = !cw.compactedPending && stepTotalIn > 0;
+      return h(R.Fragment, null,
+        (!extrasOnly || showStepCache) && h(R.Fragment, null,`,
+      `      const showStepCache = !cw.compactedPending && stepTotalIn > 0;
+      if (extrasOnly && !labSection && globalThis.__agyLabManaged && liveData?.labSpeed) return null;
+      const showPrimaryBlock = labSection === 'stepCache' ? showStepCache : (!labSection && (!extrasOnly || showStepCache));
+      return h(R.Fragment, null,
+        showPrimaryBlock && h(R.Fragment, null,`,
+      'scope ContextDetails extras in Lab speed card');
+    src = replaceOnce(src,
+      `        subEntries.length > 0 && h(R.Fragment, null,
+          separator('subagents-separator'),`,
+      `        (!labSection || labSection === 'subagents') && subEntries.length > 0 && h(R.Fragment, null,
+          separator('subagents-separator'),`,
+      'scope ContextDetails subagent contexts by labSection');
     const css = '      .agy-stats-model-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:3px 8px 3px 16px;font-variant-numeric:tabular-nums;min-width:0}\n';
     src = replaceOnce(src, css, css + SPEED_CARD_CSS, 'speed card CSS');
     return patchComposerSpeed(src, replaceOnce);

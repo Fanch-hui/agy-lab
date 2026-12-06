@@ -52,7 +52,9 @@ function createCard({ models, selected = null, Date, expanded = false }) {
   const args = {
     liveData: { labSpeed: { models, recentCalls: [executor.recentCalls[0]], overall } },
     labCompactBadge: h('span', { 'data-testid': 'session-compacted' }, 'Session compactions'),
-    subagentSummary: h('span', { 'data-testid': 'subagents' }, 'Subagents'), helpers,
+    stepCache: h('span', { 'data-testid': 'step-cache' }, 'Step cache'),
+    subagentSummary: h('span', { 'data-testid': 'subagents' }, 'Subagents'),
+    subagentContexts: h('span', { 'data-testid': 'subagent-contexts' }, 'Subagent contexts'), helpers,
   };
   return sandbox.__agyLabSpeedCard(args);
 }
@@ -104,7 +106,9 @@ test('all models: fixed All, model comparison, cumulative usage and subagents wi
   assert.match(text(byId(card, 'agy-stats-cost-row')[0]), /\$1\.23/);
   assert.match(text(byId(card, 'agy-lab-cache-calls')[0]), /#51 · Runner/);
   assert.equal(byId(card, 'turns').length, 1);
+  assert.equal(byId(card, 'step-cache').length, 1);
   assert.equal(byId(card, 'subagents').length, 1);
+  assert.equal(byId(card, 'subagent-contexts').length, 1);
   assert.equal(byId(card, 'session-compacted').length, 1);
 });
 
@@ -139,7 +143,8 @@ test('selected model: own gauge, history, context, usage and locale-aware cache 
   assert.equal(cache.children[0].props.key, 1);
   assert.equal(text(cache.children[0]), '13:05:00 25%');
   assert.deepEqual(formats, [{ language: 'zh-CN', hour12: false }]);
-  for (const id of ['agy-lab-model-breakdown', 'subagents', 'turns', 'session-compacted']) assert.equal(byId(card, id).length, 0, id);
+  assert.equal(byId(card, 'step-cache').length, 1);
+  for (const id of ['agy-lab-model-breakdown', 'subagents', 'subagent-contexts', 'turns', 'session-compacted']) assert.equal(byId(card, id).length, 0, id);
 });
 
 test('one model: model metrics plus whole-session totals and subagents, without a model switcher', () => {
@@ -149,7 +154,9 @@ test('one model: model metrics plus whole-session totals and subagents, without 
   assert.match(text(byId(card, 'agy-lab-speed-gauge')[0]), /105 tok\/s/);
   assert.match(text(byId(card, 'agy-lab-context-gauge')[0]), /25%/);
   assert.match(text(byId(card, 'tokens')[0]), /18000/);
+  assert.equal(byId(card, 'step-cache').length, 1);
   assert.equal(byId(card, 'subagents').length, 1);
+  assert.equal(byId(card, 'subagent-contexts').length, 1);
 });
 
 test('model and usage metrics have distinct sibling keys that reset on model switch', () => {

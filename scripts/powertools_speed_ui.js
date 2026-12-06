@@ -299,7 +299,7 @@
     return h('div', { className: 'agy-lab-speed-section text-muted-foreground' }, label);
   }
 
-  function LabSpeedCard({ liveData, labCompactBadge, subagentSummary, helpers }) {
+  function LabSpeedCard({ liveData, labCompactBadge, stepCache, subagentSummary, subagentContexts, helpers }) {
     const { h, R, t, uiText } = helpers;
     const [selected, select] = R.useState(null);
     const { models, overall, recentCalls } = liveData.labSpeed;
@@ -319,7 +319,9 @@
       multi && all && h(SectionLabel, { label: uiText('会话汇总', 'Session totals'), h }),
       h(UsageMetrics, { key: `usage:${model?.key ?? ''}`, totals, cost, calls: model?.recentCalls ?? recentCalls, external, all, helpers }),
       h(MoreStats, { totals, all, helpers }),
-      all && subagentSummary);
+      stepCache,
+      all && subagentSummary,
+      all && subagentContexts);
   }
 
   function resolveComposerSpeed(data) {

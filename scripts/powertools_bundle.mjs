@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { REMOVED_LIB_FILES, STUBBED_LIB_MODULES } from './powertools_stubs.mjs';
 import { adaptExternalModelBackend, adaptExternalModelFrontend } from './powertools_models.mjs';
+import { adaptPricingBackend, adaptPricingFrontend } from './powertools_pricing_adapt.mjs';
 import { adaptSpeedCore } from './powertools_speed_adapt.mjs';
 import { adaptExternalProgress } from './powertools_progress_adapt.mjs';
 import { adaptChatgptQuota } from './powertools_quota_adapt.mjs';
@@ -569,8 +570,10 @@ export async function bundlePowertools(projectDir, rendererFile, outputDir) {
   const libDir = path.join(outputDir, 'lib');
   await adaptBackendModules(libDir);
   await adaptExternalModelBackend(libDir, { patchFile, replaceOnce });
+  await adaptPricingBackend(libDir, { patchFile, replaceOnce });
   await adaptFrontendModules(libDir);
   await adaptExternalModelFrontend(libDir, { patchFile, replaceOnce });
+  await adaptPricingFrontend(libDir, { patchFile, replaceOnce });
   await adaptSpeedCore(libDir, { patchFile, replaceOnce });
   await adaptExternalProgress(libDir, { patchFile, replaceOnce });
   await adaptChatgptQuota(libDir, { patchFile, replaceOnce });
