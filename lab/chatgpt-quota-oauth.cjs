@@ -3,13 +3,12 @@
 // Independent per-account ChatGPT quota query via OpenAI Codex OAuth PKCE + wham/usage.
 // Credentials are stored encrypted in a dedicated file separate from SIWC tokens so
 // model inference tokens are never touched. Pure Node (no electron require).
-const fs = require('node:fs');
-const path = require('node:path');
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { once } = require('node:events');
 const { proxyFetch } = require('./proxy-transport.cjs');
 const { normalizeEmail, normalizePlanType, normalizeWindow } = require('./chatgpt-quota.cjs');
+const { createQuotaCredentials } = require('./chatgpt-quota-credentials.cjs');
 
 const CODEX_ISSUER = 'https://auth.openai.com';
 const CODEX_AUTHORIZE_URL = `${CODEX_ISSUER}/oauth/authorize`;
@@ -137,6 +136,42 @@ function extractErrorCode(body) {
   return '';
 }
 
+function createCodeReceiver(state) {
+  const { promise: code, resolve, reject } = Promise.withResolvers();
+  code.catch(() => {}); // The callback can arrive before the browser opener finishes.
+  const scrubScript = 'history.replaceState(null,"","/auth/complete")';
+  const scriptHash = crypto.createHash('sha256').update(scrubScript).digest('base64');
+  let settled = false;
+  const server = http.createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'sha256-${scriptHash}'; frame-ancestors 'none'; base-uri 'none'`);
+    const port = server.address()?.port;
+    const allowedHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
+    if (!allowedHosts.has(req.headers.host)) return res.writeHead(400).end();
+    let parsed;
+    try { parsed = new URL(req.url, `http://${req.headers.host}`); } catch { return res.writeHead(400).end(); }
+    if (settled || req.method !== 'GET' || parsed.pathname !== '/auth/callback') return res.writeHead(404).end();
+    const states = parsed.searchParams.getAll('state');
+    const received = Buffer.from(states[0] || '');
+    if (states.length !== 1 || received.length !== state.length || !crypto.timingSafeEqual(received, Buffer.from(state))) {
+      return res.writeHead(400).end('Invalid state');
+    }
+    settled = true;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end(`<!doctype html><meta charset="utf-8"><title>AGY Lab</title><p>额度查询授权已完成，请返回 AGY Lab。</p><script>${scrubScript}</script>`);
+    if (parsed.searchParams.has('error')) {
+      const errCode = parsed.searchParams.get('error') || 'access_denied';
+      return reject(fail(errCode, errCode === 'access_denied' ? '未完成额度查询授权。' : `额度查询授权失败 (${errCode})。`));
+    }
+    const codes = parsed.searchParams.getAll('code');
+    if (codes.length !== 1 || !codes[0]) return reject(fail('missing_code', '未收到授权码，请重试。'));
+    resolve(codes[0]);
+  });
+  server.on('error', () => reject(fail('callback_error', '本机授权回调中断。')));
+  return { server, code };
+}
+
 function createChatgptQuotaOAuth({
   storageFile,
   encryption,
@@ -149,81 +184,34 @@ function createChatgptQuotaOAuth({
   fetch: remote = proxyFetch,
   now = Date.now,
 } = {}) {
-  const cache = new Map(); // accountId -> { snapshot, fetchedAt, error }
-  const inFlight = new Map(); // accountId -> Promise
-  const refreshInFlight = new Map(); // accountId -> Promise
+  const credentials = createQuotaCredentials(storageFile, encryption);
+  const sessions = new Map();
 
-  function ensureEncryption() {
-    if (!encryption?.isAvailable?.()) throw fail('storage_unavailable', '系统密钥存储不可用。');
+  function sessionFor(id) {
+    if (!sessions.has(id)) sessions.set(id, { controller: new AbortController(), cached: null, pending: null });
+    return sessions.get(id);
   }
 
-  function readStore() {
-    if (!storageFile) return { version: 1, accounts: {} };
-    ensureEncryption();
-    try {
-      const raw = JSON.parse(fs.readFileSync(storageFile, 'utf8'));
-      if (raw?.version !== 1 || typeof raw.encrypted !== 'string') return { version: 1, accounts: {} };
-      const parsed = JSON.parse(encryption.decrypt(Buffer.from(raw.encrypted, 'base64')));
-      if (parsed?.version !== 1 || !parsed.accounts || typeof parsed.accounts !== 'object') {
-        return { version: 1, accounts: {} };
-      }
-      return parsed;
-    } catch (error) {
-      if (error?.code === 'ENOENT') return { version: 1, accounts: {} };
-      return { version: 1, accounts: {} };
-    }
+  // Work from an old login may still finish after a disconnect or a new authorization.
+  function invalidateSession(id) {
+    sessions.get(id)?.controller.abort(fail('auth_changed', '额度授权已更改。'));
+    sessions.delete(id);
   }
 
-  function writeStore(data) {
-    if (!storageFile) return;
-    ensureEncryption();
-    fs.mkdirSync(path.dirname(storageFile), { recursive: true, mode: 0o700 });
-    const temp = `${storageFile}.${crypto.randomUUID()}.tmp`;
-    const encoded = Buffer.from(encryption.encrypt(JSON.stringify(data))).toString('base64');
-    try {
-      fs.writeFileSync(temp, JSON.stringify({ version: 1, encrypted: encoded }), { flag: 'wx', mode: 0o600 });
-      fs.renameSync(temp, storageFile);
-    } finally {
-      fs.rmSync(temp, { force: true });
-    }
+  function disconnect(id) {
+    invalidateSession(id);
+    credentials.remove(id);
   }
 
-  function getRecord(accountId) {
-    try {
-      return readStore().accounts?.[accountId] || null;
-    } catch {
-      return null;
-    }
-  }
-
-  function saveRecord(accountId, record) {
-    const store = readStore();
-    store.accounts[accountId] = record;
-    writeStore(store);
-  }
-
-  function deleteRecord(accountId) {
-    if (!accountId) return;
-    cache.delete(accountId);
-    try {
-      const store = readStore();
-      if (!Object.hasOwn(store.accounts, accountId)) return;
-      delete store.accounts[accountId];
-      writeStore(store);
-    } catch { /* ignore if unavailable */ }
-  }
-
-  function safeAuthMap() {
+  function authStates(accounts) {
     const out = {};
-    let accounts = {};
-    try { accounts = readStore().accounts || {}; } catch { accounts = {}; }
     for (const [id, rec] of Object.entries(accounts)) {
       if (!rec || typeof rec !== 'object') continue;
       out[id] = {
         status: rec.status === 'connected' && rec.accessToken ? 'connected'
           : (rec.status === 'reauth_required' ? 'reauth_required' : 'disconnected'),
         email: rec.email || '',
-        error: cache.get(id)?.error || '',
+        error: sessions.get(id)?.cached?.error || '',
       };
     }
     return out;
@@ -257,53 +245,18 @@ function createChatgptQuotaOAuth({
   async function authorize(accountId, { expectedEmail = '', openBrowser, signal } = {}) {
     if (typeof accountId !== 'string' || !accountId) throw fail('invalid_account', '无效的账号标识。');
     if (typeof openBrowser !== 'function') throw fail('no_browser', '无法打开系统浏览器完成授权。');
-    ensureEncryption();
     const expected = normalizeEmail(expectedEmail);
+    if (!expected) throw fail('missing_email', '当前 ChatGPT 账号没有可核对的邮箱，无法绑定额度授权。');
+    credentials.checkAvailable();
     const state = crypto.randomBytes(24).toString('base64url');
     const verifier = crypto.randomBytes(32).toString('base64url');
     const challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
     const timeoutSignal = AbortSignal.timeout(600_000);
-    const combined = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+    const combined = AbortSignal.any([sessionFor(accountId).controller.signal, timeoutSignal, ...(signal ? [signal] : [])]);
 
-    let server;
+    combined.throwIfAborted();
+    const { server, code: callbackCode } = createCodeReceiver(state);
     try {
-      let resolveCb;
-      let rejectCb;
-      let settled = false;
-      const callbackPromise = new Promise((res, rej) => { resolveCb = res; rejectCb = rej; });
-      callbackPromise.catch(() => {});
-      const scrubScript = 'history.replaceState(null,"","/auth/complete")';
-      const scriptHash = crypto.createHash('sha256').update(scrubScript).digest('base64');
-
-      server = http.createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
-        res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('Referrer-Policy', 'no-referrer');
-        res.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'sha256-${scriptHash}'; frame-ancestors 'none'; base-uri 'none'`);
-        const port = server.address()?.port;
-        const allowedHosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
-        if (!allowedHosts.has(req.headers.host)) return res.writeHead(400).end();
-        let parsed;
-        try { parsed = new URL(req.url, `http://${req.headers.host}`); } catch { return res.writeHead(400).end(); }
-        if (settled || req.method !== 'GET' || parsed.pathname !== '/auth/callback') return res.writeHead(404).end();
-        const states = parsed.searchParams.getAll('state');
-        const received = Buffer.from(states[0] || '');
-        if (states.length !== 1 || received.length !== state.length || !crypto.timingSafeEqual(received, Buffer.from(state))) {
-          return res.writeHead(400).end('Invalid state');
-        }
-        settled = true;
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.end(`<!doctype html><meta charset="utf-8"><title>AGY Lab</title><p>额度查询授权已完成，请返回 AGY Lab。</p><script>${scrubScript}</script>`);
-        if (parsed.searchParams.has('error')) {
-          const errCode = parsed.searchParams.get('error') || 'access_denied';
-          return rejectCb(fail(errCode, errCode === 'access_denied' ? '未完成额度查询授权。' : `额度查询授权失败 (${errCode})。`));
-        }
-        const code = parsed.searchParams.get('code');
-        if (!code || parsed.searchParams.getAll('code').length !== 1) {
-          return rejectCb(fail('missing_code', '未收到授权码，请重试。'));
-        }
-        resolveCb(code);
-      });
-
       try {
         server.listen(callbackPort, '127.0.0.1');
         await once(server, 'listening');
@@ -313,8 +266,6 @@ function createChatgptQuotaOAuth({
         }
         throw fail('callback_unavailable', '本机授权回调端口不可用。');
       }
-      server.on('error', () => rejectCb(fail('callback_error', '本机授权回调中断。')));
-
       const actualPort = server.address().port;
       const redirectUri = `http://localhost:${actualPort}/auth/callback`;
       const authUrl = new URL(authorizeUrl);
@@ -330,11 +281,12 @@ function createChatgptQuotaOAuth({
         codex_cli_simplified_flow: 'true',
         originator: 'codex_cli_rs',
         state,
-        ...(expected ? { login_hint: expected } : {}),
+        login_hint: expected,
       });
 
+      combined.throwIfAborted();
       await wait(Promise.resolve(openBrowser(authUrl.href)), combined);
-      const code = await wait(callbackPromise, combined);
+      const code = await wait(callbackCode, combined);
       const tokenData = await postToken({
         grant_type: 'authorization_code',
         code,
@@ -343,86 +295,84 @@ function createChatgptQuotaOAuth({
         code_verifier: verifier,
       }, combined);
 
+      combined.throwIfAborted();
       const meta = extractJwtMeta(tokenData.id_token, tokenData.access_token);
-      if (expected && meta.email && meta.email !== expected) {
+      if (!meta.email) throw fail('missing_email', 'OpenAI 未返回可核对的邮箱，未绑定额度授权。');
+      if (meta.email !== expected) {
         throw fail('account_mismatch', `浏览器登录的是 ${meta.email}，与当前目标账号 ${expected} 不一致，请在浏览器切换账号后重试。`);
       }
       const ttlSec = Number.isFinite(tokenData.expires_in) && tokenData.expires_in > 0
         ? tokenData.expires_in : DEFAULT_TOKEN_TTL_SEC;
       const expiresAt = meta.expMs || (now() + ttlSec * 1000);
-      saveRecord(accountId, {
+      credentials.save(accountId, {
         status: 'connected',
-        email: meta.email || expected,
+        email: meta.email,
         chatgptAccountId: meta.chatgptAccountId,
         planType: meta.planType,
         accessToken: tokenData.access_token,
         refreshToken: typeof tokenData.refresh_token === 'string' ? tokenData.refresh_token : '',
         expiresAt,
       });
-      cache.delete(accountId);
-      const fetched = await fetchUsage(accountId, { force: true });
-      return { email: meta.email || expected, snapshot: fetched };
+      invalidateSession(accountId);
+      const session = sessionFor(accountId);
+      const snapshot = await fetchUsage(accountId, { force: true });
+      session.controller.signal.throwIfAborted();
+      return { email: meta.email, snapshot };
     } finally {
-      server?.close();
-      server?.closeAllConnections?.();
+      server.close();
+      server.closeAllConnections();
     }
   }
 
-  async function refreshToken(accountId) {
-    if (refreshInFlight.has(accountId)) return refreshInFlight.get(accountId);
-    const task = (async () => {
-      const rec = getRecord(accountId);
-      if (!rec || !rec.refreshToken) {
-        if (rec) saveRecord(accountId, { ...rec, status: 'reauth_required', accessToken: '' });
-        throw fail('reauth_required', '额度授权已过期，请重新授权。');
+  async function refreshToken(accountId, rec, signal) {
+    try {
+      const tokenData = await postToken({
+        grant_type: 'refresh_token',
+        refresh_token: rec.refreshToken,
+        client_id: clientId,
+      }, signal);
+      signal.throwIfAborted();
+      const meta = extractJwtMeta(tokenData.id_token, tokenData.access_token);
+      if (meta.email && meta.email !== rec.email) throw fail('reauth_required', '额度授权的邮箱已更改，请重新授权。');
+      const ttlSec = Number.isFinite(tokenData.expires_in) && tokenData.expires_in > 0
+        ? tokenData.expires_in : DEFAULT_TOKEN_TTL_SEC;
+      const nextRec = {
+        ...rec,
+        chatgptAccountId: meta.chatgptAccountId || rec.chatgptAccountId,
+        planType: meta.planType || rec.planType,
+        accessToken: tokenData.access_token,
+        refreshToken: typeof tokenData.refresh_token === 'string' && tokenData.refresh_token
+          ? tokenData.refresh_token : rec.refreshToken,
+        expiresAt: meta.expMs || (now() + ttlSec * 1000),
+      };
+      credentials.save(accountId, nextRec);
+      return nextRec;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (REAUTH_CODES.has(error?.code) || error?.code === 'reauth_required') {
+        credentials.save(accountId, { ...rec, status: 'reauth_required', accessToken: '' });
       }
-      try {
-        const tokenData = await postToken({
-          grant_type: 'refresh_token',
-          refresh_token: rec.refreshToken,
-          client_id: clientId,
-        });
-        const meta = extractJwtMeta(tokenData.id_token, tokenData.access_token);
-        const ttlSec = Number.isFinite(tokenData.expires_in) && tokenData.expires_in > 0
-          ? tokenData.expires_in : DEFAULT_TOKEN_TTL_SEC;
-        const nextRec = {
-          ...rec,
-          status: 'connected',
-          email: meta.email || rec.email,
-          chatgptAccountId: meta.chatgptAccountId || rec.chatgptAccountId,
-          planType: meta.planType || rec.planType,
-          accessToken: tokenData.access_token,
-          refreshToken: typeof tokenData.refresh_token === 'string' && tokenData.refresh_token
-            ? tokenData.refresh_token : rec.refreshToken,
-          expiresAt: meta.expMs || (now() + ttlSec * 1000),
-        };
-        saveRecord(accountId, nextRec);
-        return nextRec;
-      } catch (error) {
-        if (REAUTH_CODES.has(error?.code) || error?.code === 'reauth_required') {
-          saveRecord(accountId, { ...rec, status: 'reauth_required', accessToken: '' });
-        }
-        throw error;
-      }
-    })().finally(() => refreshInFlight.delete(accountId));
-    refreshInFlight.set(accountId, task);
-    return task;
+      throw error;
+    }
   }
 
-  async function requestWhamUsage(rec) {
+  async function requestWhamUsage(rec, sessionSignal) {
     const headers = {
       Authorization: `Bearer ${rec.accessToken}`,
       Accept: 'application/json',
       'User-Agent': 'codex_cli_rs/0.1.0',
       ...(rec.chatgptAccountId ? { 'ChatGPT-Account-Id': rec.chatgptAccountId } : {}),
     };
+    const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(15_000)]);
+    signal.throwIfAborted();
     const response = await remote(usageUrl, {
       method: 'GET',
       headers,
-      signal: AbortSignal.timeout(15_000),
+      signal,
       redirect: 'error',
     });
     const body = await response.json().catch(() => null);
+    signal.throwIfAborted();
     return { ok: response.ok, status: response.status, body };
   }
 
@@ -431,88 +381,87 @@ function createChatgptQuotaOAuth({
     return [snap.fiveHour, snap.weekly].some(w => w?.resetsAt && w.resetsAt * 1000 <= at);
   }
 
-  async function fetchUsage(accountId, { force = false } = {}) {
-    const rec = getRecord(accountId);
+  function fetchRecordUsage(accountId, rec, { force = false } = {}) {
     if (!rec || rec.status !== 'connected' || !rec.accessToken) return null;
     const at = now();
-    const cached = cache.get(accountId);
-    if (!force && cached?.snapshot && !hasExpiredWindow(cached.snapshot, at) && at - cached.fetchedAt < FETCH_COOLDOWN_MS) {
+    const session = sessionFor(accountId);
+    if (session.pending) return session.pending;
+    const cached = session.cached;
+    if (!force && cached && at - cached.fetchedAt < FETCH_COOLDOWN_MS &&
+        (cached.error || !hasExpiredWindow(cached.snapshot, at))) {
       return cached.snapshot;
     }
-    if (inFlight.has(accountId)) return inFlight.get(accountId);
-
-    const task = (async () => {
-      try {
-        let active = rec;
-        if (Number.isFinite(active.expiresAt) && active.expiresAt - now() < REFRESH_MARGIN_MS && active.refreshToken) {
-          active = await refreshToken(accountId);
-        }
-        let res = await requestWhamUsage(active);
-        if (res.status === 401 && active.refreshToken) {
-          active = await refreshToken(accountId);
-          res = await requestWhamUsage(active);
-        }
-        if (res.status === 401) {
-          saveRecord(accountId, { ...active, status: 'reauth_required', accessToken: '' });
-          cache.set(accountId, { snapshot: null, fetchedAt: now(), error: '额度授权已失效，请重新授权。' });
-          return null;
-        }
-        if (!res.ok) {
-          const prev = cache.get(accountId)?.snapshot || null;
-          cache.set(accountId, { snapshot: prev, fetchedAt: now(), error: `查询额度失败 (HTTP ${res.status})` });
-          return prev;
-        }
-        const parsed = parseWhamUsage(res.body, now());
-        if (!parsed) {
-          const prev = cache.get(accountId)?.snapshot || null;
-          cache.set(accountId, { snapshot: prev, fetchedAt: now(), error: '接口未返回有效额度窗口' });
-          return prev;
-        }
-        const snapshot = {
-          email: active.email,
-          planType: parsed.planType || active.planType || null,
-          fiveHour: parsed.fiveHour,
-          weekly: parsed.weekly,
-          limitReached: parsed.limitReached,
-          observedAt: parsed.observedAt,
-        };
-        cache.set(accountId, { snapshot, fetchedAt: now(), error: '' });
+    const signal = session.controller.signal;
+    session.pending = readUsage(accountId, rec, signal)
+      .then(snapshot => {
+        if (signal.aborted) return null;
+        session.cached = { snapshot, fetchedAt: now(), error: '' };
         return snapshot;
-      } catch (error) {
-        const prev = cache.get(accountId)?.snapshot || null;
-        cache.set(accountId, { snapshot: prev, fetchedAt: now(), error: error?.message || '查询额度失败' });
-        return prev;
-      }
-    })().finally(() => inFlight.delete(accountId));
-    inFlight.set(accountId, task);
-    return task;
+      }).catch(error => {
+        if (signal.aborted) return null;
+        const snapshot = REAUTH_CODES.has(error.code) || error.code === 'reauth_required' ? null : cached?.snapshot ?? null;
+        session.cached = { snapshot, fetchedAt: now(), error: error.message || '查询额度失败' };
+        return snapshot;
+      }).finally(() => { session.pending = null; });
+    return session.pending;
+  }
+
+  async function readUsage(accountId, rec, signal) {
+    let active = rec;
+    if (Number.isFinite(active.expiresAt) && active.expiresAt - now() < REFRESH_MARGIN_MS && active.refreshToken) {
+      active = await refreshToken(accountId, active, signal);
+    }
+    let res = await requestWhamUsage(active, signal);
+    if (res.status === 401 && active.refreshToken) {
+      signal.throwIfAborted();
+      active = await refreshToken(accountId, active, signal);
+      res = await requestWhamUsage(active, signal);
+    }
+    signal.throwIfAborted();
+    if (res.status === 401) {
+      credentials.save(accountId, { ...active, status: 'reauth_required', accessToken: '' });
+      throw fail('reauth_required', '额度授权已失效，请重新授权。');
+    }
+    if (!res.ok) throw new Error(`查询额度失败 (HTTP ${res.status})`);
+    const parsed = parseWhamUsage(res.body, now());
+    if (!parsed) throw new Error('接口未返回有效额度窗口');
+    return { ...parsed, email: active.email, planType: parsed.planType || active.planType || null };
+  }
+
+  async function fetchUsage(accountId, options) {
+    return fetchRecordUsage(accountId, credentials.read()[accountId], options);
+  }
+
+  function unavailable(accountIds, error) {
+    return { snapshots: {}, authStates: Object.fromEntries(accountIds.map(id => [id, { status: 'unavailable', error: error.message }])) };
   }
 
   async function fetchAll(accountIds, { force = false } = {}) {
     const ids = [...new Set((Array.isArray(accountIds) ? accountIds : []).filter(Boolean))];
-    const snapshots = {};
-    await Promise.all(ids.map(async id => {
-      const snap = await fetchUsage(id, { force });
-      if (snap) snapshots[id] = snap;
-    }));
-    return { snapshots, authStates: safeAuthMap() };
+    let records;
+    try { records = credentials.read(); } catch (error) { return unavailable(ids, error); }
+    await Promise.all(ids.map(id => fetchRecordUsage(id, records[id], { force })));
+    return peekAll(ids);
   }
 
-  function peekAll() {
+  function peekAll(accountIds) {
+    let records;
+    try { records = credentials.read(); } catch (error) { return unavailable(accountIds ?? [], error); }
     const snapshots = {};
-    for (const [id, entry] of cache.entries()) {
-      if (entry?.snapshot) snapshots[id] = entry.snapshot;
+    for (const id of accountIds ?? Object.keys(records)) {
+      const snapshot = sessions.get(id)?.cached?.snapshot;
+      if (records[id]?.status === 'connected' && snapshot) snapshots[id] = snapshot;
     }
-    return { snapshots, authStates: safeAuthMap() };
+    return { snapshots, authStates: authStates(records) };
   }
 
   return {
     authorize,
-    disconnect: deleteRecord,
+    disconnect,
     fetchUsage,
     fetchAll,
     peekAll,
-    getAuthStates: safeAuthMap,
+    getAuthStates: () => authStates(credentials.read()),
   };
 }
 

@@ -95,7 +95,7 @@ test('quota store tracks per-account 5h/7d windows, matches emails strictly, and
   });
   store.recordGeneration({
     accountId: 'acc-a',
-    usage: { promptTokenCount: 8_000, cachedContentTokenCount: 6_000, outputTokenCount: 500, thoughtsTokenCount: 500 },
+    usage: { promptTokenCount: 8_000, cachedContentTokenCount: 6_000, outputTokenCount: 500, thoughtsTokenCount: 320 },
     at: clock - 30 * 60 * 1000,
   });
   // Very old usage (> 7d ago) should be pruned on next write.
@@ -131,9 +131,10 @@ test('quota store tracks per-account 5h/7d windows, matches emails strictly, and
   assert.equal(a.codexAccountMismatch, false);
   assert.equal(a.localUsage.window5h.requests, 1);
   assert.equal(a.localUsage.window5h.inputTokens, 8_000);
-  assert.equal(a.localUsage.window5h.outputTokens, 1_000);
+  assert.equal(a.localUsage.window5h.outputTokens, 500);
   assert.equal(a.localUsage.window7d.requests, 2);
   assert.equal(a.localUsage.window7d.inputTokens, 28_000);
+  assert.equal(a.localUsage.window7d.outputTokens, 1_500);
   assert.equal(a.localUsage.window7d.fastRequests, 1);
 
   // Account B has a different email: must NOT inherit Alice's Codex percentages.
@@ -147,11 +148,12 @@ test('quota store tracks per-account 5h/7d windows, matches emails strictly, and
   // Successful generation on B clears limitHit, and SIWC headers override Codex bridge priority.
   store.recordGeneration({
     accountId: 'acc-b',
-    usage: { promptTokenCount: 1_000, outputTokenCount: 200 },
+    usage: { thoughtsTokenCount: 200 },
     headers: { 'x-codex-primary-used-percent': '10', 'x-codex-primary-window-minutes': '300' },
     at: clock,
   });
   const afterB = store.summarizeAccount(accounts[1], codexSnapshot, clock);
+  assert.equal(afterB.localUsage.window5h.outputTokens, 200);
   assert.equal(afterB.limitHitAt, null);
   assert.equal(afterB.source, 'siwc-header');
   assert.equal(afterB.fiveHour.remainingFraction, 0.9);
@@ -202,7 +204,7 @@ test('queryCodexAppServer speaks stdio JSON-RPC and extracts email, planType, an
   assert.equal(result.weekly.resetsAt, 1797000000);
 });
 
-test('codex quota bridge enforces cooldown, respects proxy conflict, and clears snapshot on sign-out', async () => {
+test('codex quota bridge enforces cooldown, blocks queries on proxy errors, and clears snapshot on sign-out', async () => {
   let clock = 1_796_400_000_000;
   let calls = 0;
   let nextReply = {
@@ -215,6 +217,7 @@ test('codex quota bridge enforces cooldown, respects proxy conflict, and clears 
   let proxyError = null;
   const bridge = createCodexQuotaBridge({
     now: () => clock,
+    env: {},
     detectBinary: async () => ({ available: true, path: '/fake/codex', status: 'ready' }),
     getProxyEnv: async () => { if (proxyError) throw proxyError; return {}; },
     queryServer: async () => { calls += 1; return nextReply ? { ...nextReply, observedAt: clock } : null; },
@@ -231,19 +234,31 @@ test('codex quota bridge enforces cooldown, respects proxy conflict, and clears 
   assert.equal(cached.snapshot.fiveHour.remainingFraction, 0.7);
   assert.equal(calls, 1);
 
+  // A failed proxy refresh invalidates the old success, even if the route recovers during cooldown.
+  for (const [error, status] of [
+    [new Error('Cannot apply proxy settings'), 'error'],
+    [Object.assign(new Error('PAC conflict'), { code: 'AGY_LAB_PROXY_ROUTE_CONFLICT' }), 'proxy_conflict'],
+  ]) {
+    const before = calls;
+    proxyError = error;
+    const failure = { snapshot: null, status };
+    assert.deepEqual(await bridge.read({ force: true }), failure);
+    assert.deepEqual(bridge.peek(), failure);
+    proxyError = null;
+    assert.deepEqual(await bridge.read(), failure);
+    assert.equal(calls, before);
+
+    clock += 3 * 60_000;
+    assert.equal((await bridge.read()).status, 'ready');
+    assert.equal(calls, before + 1);
+  }
+
   // Force refresh bypasses cooldown.
   nextReply = null;
   const signedOut = await bridge.read({ force: true });
   assert.equal(signedOut.status, 'unauthenticated');
   assert.equal(signedOut.snapshot, null);
-  assert.equal(calls, 2);
-
-  // PAC conflict refuses silent direct fallback.
-  proxyError = Object.assign(new Error('PAC conflict'), { code: 'AGY_LAB_PROXY_ROUTE_CONFLICT' });
-  const conflicted = await bridge.read({ force: true });
-  assert.equal(conflicted.status, 'proxy_conflict');
-  assert.equal(conflicted.snapshot, null);
-  assert.equal(calls, 2);
+  assert.equal(calls, 4);
 });
 
 test('native-route reports SIWC response headers, usage, and 429 limit hits to onSiwcGeneration', async t => {
@@ -485,7 +500,8 @@ test('createChatgptQuotaOAuth completes PKCE authorize, encrypts tokens, enforce
       const form = new URLSearchParams(String(init.body || ''));
       if (form.get('grant_type') === 'authorization_code') {
         tokenExchangeCount += 1;
-        const email = form.get('code') === 'code-mismatch' ? 'wrong@example.com' : 'a@icloud.com';
+        const emails = { 'code-mismatch': 'wrong@example.com', 'code-ok': 'a@icloud.com' };
+        const email = emails[form.get('code')];
         const idToken = fakeJwt({
           email,
           exp: Math.floor(clock / 1000) + 3600,
@@ -549,7 +565,13 @@ test('createChatgptQuotaOAuth completes PKCE authorize, encrypts tokens, enforce
     void fetch(target).catch(() => {});
   };
 
-  // Mismatched browser email must fail and not persist credentials.
+  // Both the local account and the browser login must supply a verifiable email.
+  let opened = false;
+  await assert.rejects(oauth.authorize('acct-a', { openBrowser: () => { opened = true; } }), { code: 'missing_email' });
+  assert.equal(opened, false);
+  await assert.rejects(oauth.authorize('acct-a', {
+    expectedEmail: 'a@icloud.com', openBrowser: href => hitCallback(href, 'no-email'),
+  }), { code: 'missing_email' });
   await assert.rejects(
     () => oauth.authorize('acct-a', {
       expectedEmail: 'a@icloud.com',
@@ -564,7 +586,7 @@ test('createChatgptQuotaOAuth completes PKCE authorize, encrypts tokens, enforce
     expectedEmail: 'a@icloud.com',
     openBrowser: href => hitCallback(href, 'code-ok'),
   });
-  assert.equal(tokenExchangeCount, 2);
+  assert.equal(tokenExchangeCount, 3);
   assert.equal(res.snapshot.fiveHour.remainingFraction, 0.8);
   assert.equal(res.snapshot.weekly.remainingFraction, 0.65);
   assert.equal(usageRequests[0].auth, 'Bearer access-v1');

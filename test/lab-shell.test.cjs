@@ -91,6 +91,46 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   }
 });
 
+test('standalone sidebar moves the trigger only when its position after Customizations changes', () => {
+  const following = {};
+  let writes = 0;
+  const sidebar = {
+    insertBefore(node, before) {
+      assert.equal(before, customizations.nextSibling);
+      writes++;
+      if (node === before) return;
+      Object.assign(node, { parentElement: this, isConnected: true, nextSibling: before });
+      customizations.nextSibling = node;
+    },
+  };
+  const customizations = { parentElement: sidebar, nextSibling: following };
+  let notify;
+  const sandbox = {
+    location: { pathname: '/' },
+    addEventListener() {},
+    document: {
+      addEventListener() {},
+      querySelector: selector => selector === 'a[href="/customizations"]' ? customizations : sidebar,
+    },
+    MutationObserver: class { constructor(callback) { notify = callback; } observe() {} },
+    __agyLabUi: { createLabApi: () => ({}), el: () => ({ setAttribute() {} }), svgIcon() {} },
+  };
+  sandbox.window = sandbox.top = sandbox;
+  vm.runInNewContext(fs.readFileSync(path.join(LAB_DIR, 'lab-standalone-host.js'), 'utf8'), sandbox);
+
+  const trigger = customizations.nextSibling;
+  assert.equal(trigger.nextSibling, following);
+  notify();
+  assert.equal(writes, 1, 'the insertion must not cause another insertion');
+
+  customizations.nextSibling = null; // The host moved Customizations to the end of the sidebar.
+  notify();
+  assert.equal(customizations.nextSibling, trigger);
+  assert.equal(trigger.nextSibling, null);
+  notify();
+  assert.equal(writes, 2, 'moving the anchor requires exactly one more insertion');
+});
+
 test('isEligibleHubSender restricts Lab IPC strictly to top-level loopback HTTPS Hub windows', () => {
   const defaultSession = { name: 'default' };
   const otherSession = { name: 'browser-tab' };

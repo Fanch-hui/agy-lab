@@ -130,10 +130,10 @@
       navWrap = el('span', { className: 'block w-full', dataset: { agyLabRoot: 'sidebar-nav' } }, navButton);
       syncNavHighlight();
     }
-    if (!navWrap.isConnected || navWrap.parentElement !== target.parent ||
-      (target.before ? navWrap.nextSibling !== target.before : navWrap.nextSibling !== null)) {
-      target.parent.insertBefore(navWrap, target.before || null);
-    }
+    // Once placed after Customizations, the anchor's next sibling is the trigger itself.
+    const { parent, before } = target;
+    if (before === navWrap || (navWrap.parentElement === parent && navWrap.nextSibling === before)) return;
+    parent.insertBefore(navWrap, before);
   }
 
   function unmountActiveTab() {

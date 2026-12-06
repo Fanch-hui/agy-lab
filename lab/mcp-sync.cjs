@@ -62,8 +62,9 @@ function readBounded(fd, label) {
 }
 
 function readMetadata(userData, file, label) {
-  checkedStat(userData, 'Lab 数据目录', true);
+  // An untouched profile may be a directory link. Probe for metadata, but never open it through that link.
   if (!checkedStat(file, label)) return undefined;
+  checkedStat(userData, 'Lab 数据目录', true);
   const fd = fs.openSync(file, readFlags);
   try {
     const bytes = readBounded(fd, label);
@@ -157,9 +158,9 @@ function verifyBackup(state, backupHash) {
 }
 
 function applySeparate(userData, log) {
-  const { target, backup } = labConfigPaths(userData);
   const state = readState(userData);
   if (!state) return SEPARATE;
+  const { target, backup } = labConfigPaths(userData);
   const targetHash = readLabHash(target, 'Lab MCP 配置');
   const backupHash = readLabHash(backup, 'Lab MCP 备份');
   // If the local bytes are already at the target, the backup move did not run or restoration finished.

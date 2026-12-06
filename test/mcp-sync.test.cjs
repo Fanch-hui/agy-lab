@@ -104,6 +104,57 @@ test('defaults to separate MCP without accessing or changing the original config
   assert.equal(readMode(f.userData), 'separate');
 });
 
+for (const [label, locate] of [
+  ['user data', f => f.userData],
+  ['gemini', f => f.labGeminiDir],
+  ['config', f => path.dirname(f.target)],
+]) {
+  test(`separate startup ignores a linked ${label} directory only until recovery is needed`, context => {
+    const f = fixture(context);
+    const dialogs = dialogFixture();
+    const options = { ...f.options, dialog: dialogs.dialog };
+    write(f.target, pendingSource);
+    write(f.backup, local);
+    const directory = locate(f);
+    const relocated = path.join(f.root, 'relocated');
+    fs.renameSync(directory, relocated);
+    fs.symlinkSync(relocated, directory, process.platform === 'win32' ? 'junction' : 'dir');
+
+    assert.equal(startMcpSync(options), 'separate');
+    assert.deepEqual(dialogs.calls, []);
+    assert.equal(exists(f.settings), false);
+    assert.equal(exists(f.state), false);
+
+    seedState(f, { pending: pendingSource });
+    const journal = read(f.state);
+    assert.equal(startMcpSync(options), undefined);
+    assert.equal(dialogs.calls.length, 1);
+    assert.match(dialogs.calls[0].message, /链接/);
+    assert.ok(fs.lstatSync(directory).isSymbolicLink());
+    assert.equal(read(f.state), journal);
+    assert.equal(read(f.backup), local);
+    assert.equal(read(f.target), pendingSource);
+  });
+}
+
+test('a linked user data directory cannot be used to write or ignore sync settings', context => {
+  const f = fixture(context);
+  const relocated = path.join(f.root, 'relocated');
+  fs.mkdirSync(relocated);
+  fs.symlinkSync(relocated, f.userData, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => writeMode(f.userData, 'shared'), /链接/);
+  assert.deepEqual(fs.readdirSync(relocated), []);
+
+  const setting = '{"mode":"shared"}\n';
+  write(f.settings, setting);
+  const dialogs = dialogFixture();
+  assert.equal(startMcpSync({ ...f.options, dialog: dialogs.dialog }), undefined);
+  assert.equal(dialogs.calls.length, 1);
+  assert.match(dialogs.calls[0].detail, /链接/);
+  assert.equal(read(f.settings), setting);
+  assert.deepEqual(fs.readdirSync(relocated), ['mcp-sync.json']);
+});
+
 test('copies bytes without interpreting server fields and resyncs without replacing the original Lab backup', context => {
   const f = fixture(context);
   write(f.source, original, 0o644);

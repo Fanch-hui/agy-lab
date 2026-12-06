@@ -375,12 +375,11 @@ function createCodexQuotaBridge({
   async function runRead({ force = false } = {}) {
     const at = now();
     const current = liveSnapshot(at);
-    const expired = hasExpiredWindow(at);
-    if (!force && current && !expired && at - lastRpcAt < RPC_COOLDOWN_MS) {
-      return { snapshot: current, status };
-    }
-    if (!force && at - lastRpcAt < RPC_COOLDOWN_MS && (status === 'not_found' || status === 'store_blocked' || status === 'unauthenticated')) {
-      return { snapshot: null, status };
+    if (!force && at - lastRpcAt < RPC_COOLDOWN_MS) {
+      if (current && !hasExpiredWindow(at)) return { snapshot: current, status };
+      if (['not_found', 'store_blocked', 'unauthenticated', 'proxy_conflict', 'error'].includes(status)) {
+        return { snapshot: null, status };
+      }
     }
     const binary = await resolveBinary(at, force);
     if (!binary?.available || !binary.path) {
@@ -389,19 +388,16 @@ function createCodexQuotaBridge({
       return { snapshot: null, status };
     }
     lastRpcAt = now();
-    let extraEnv = {};
-    if (getProxyEnv) {
-      try {
-        extraEnv = await Promise.resolve(getProxyEnv()) || {};
-      } catch (error) {
-        if (error?.code === 'AGY_LAB_PROXY_ROUTE_CONFLICT') {
-          status = 'proxy_conflict';
-          return { snapshot: null, status };
-        }
-        extraEnv = {};
-      }
+    let childEnv;
+    try {
+      childEnv = buildChildEnv(env, await getProxyEnv?.());
+    } catch (error) {
+      // An unresolved proxy route is not permission to connect directly.
+      snapshot = null;
+      status = error?.code === 'AGY_LAB_PROXY_ROUTE_CONFLICT' ? 'proxy_conflict' : 'error';
+      return { snapshot, status };
     }
-    const fetched = await queryServer({ binPath: binary.path, env: buildChildEnv(env, extraEnv), now });
+    const fetched = await queryServer({ binPath: binary.path, env: childEnv, now });
     if (fetched && (fetched.fiveHour || fetched.weekly)) {
       snapshot = fetched;
       status = 'ready';

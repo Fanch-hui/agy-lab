@@ -186,7 +186,7 @@
             decorateAccounts();
             void quotaApi.siwcQuotaDisconnect(info.accountId)
               .then(snap => { latestSnapshot = snap; })
-              .catch(() => {})
+              .catch(err => { if (byId('status')) byId('status').textContent = err?.message || String(err); })
               .finally(() => { refreshing = false; decorateAccounts(); });
           };
         } else {

@@ -248,7 +248,8 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
     const headerInfo = parseSiwcQuotaHeaders(headers, at);
     const inputTokens = Number(usage?.promptTokenCount) || 0;
     const cachedTokens = Number(usage?.cachedContentTokenCount) || 0;
-    const outputTokens = (Number(usage?.outputTokenCount) || 0) + (Number(usage?.thoughtsTokenCount) || 0);
+    // The provider's total output already includes reasoning; use the known subset if no total was reported.
+    const outputTokens = Number(usage?.outputTokenCount ?? usage?.thoughtsTokenCount) || 0;
     const hasUsage = inputTokens > 0 || outputTokens > 0 || cachedTokens > 0;
     return mutate(state => {
       const rec = state.accounts[accountId] ??= { buckets: {} };

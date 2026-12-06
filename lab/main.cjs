@@ -136,7 +136,11 @@ register('siwc-activate', id => {
 register('siwc-remove', async id => {
   const target = accountId(id);
   const result = await accounts.remove(target);
-  chatgptQuota.removeAccount(target);
+  try {
+    chatgptQuota.removeAccount(target);
+  } catch {
+    result.warning = [result.warning, '订阅账号已移除，但未能清理该账号的本机额度数据。'].filter(Boolean).join(' ');
+  }
   return result;
 });
 register('siwc-cancel-signin', () => pendingSignIn?.abort());

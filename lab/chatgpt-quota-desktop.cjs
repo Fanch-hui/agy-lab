@@ -81,7 +81,7 @@ function createDesktopChatgptQuota({
     const accounts = safeAccounts();
     const { codexBridgeEnabled } = store.getSettings();
     const peeked = codexBridgeEnabled ? bridge.peek() : { snapshot: null, status: 'disabled' };
-    const oauthData = quotaOAuth ? quotaOAuth.peekAll() : null;
+    const oauthData = quotaOAuth ? quotaOAuth.peekAll(accounts.map(item => item.id)) : null;
     return buildSnapshot(accounts, peeked, codexBridgeEnabled, oauthData);
   }
 
@@ -109,8 +109,8 @@ function createDesktopChatgptQuota({
     const target = safeAccounts().find(item => item.id === accountId);
     if (!target) throw new Error('该 ChatGPT 账号已移除。');
     await quotaOAuth.authorize(accountId, {
-      expectedEmail: target.account?.email || '',
       ...options,
+      expectedEmail: target.account?.email || '',
     });
     const snapshot = await getSnapshot({ force: false });
     emit({ overview: buildOverviewQuota(snapshot), snapshot });
@@ -125,7 +125,7 @@ function createDesktopChatgptQuota({
   }
 
   function refreshInBackground(previous) {
-    const hasOauth = Boolean(quotaOAuth && Object.values(quotaOAuth.getAuthStates()).some(s => s.status === 'connected'));
+    const hasOauth = previous.accounts.some(account => account.quotaAuthStatus === 'connected');
     if (!store.getSettings().codexBridgeEnabled && !hasOauth) return;
     const prevKey = JSON.stringify([previous.bridgeStatus, previous.accounts.map(a => [a.accountId, a.observedAt, a.source, a.quotaAuthStatus])]);
     void getSnapshot({ force: false }).then(fresh => {
@@ -145,8 +145,8 @@ function createDesktopChatgptQuota({
   }
 
   function removeAccount(accountId) {
-    store.removeAccount(accountId);
     quotaOAuth?.disconnect(accountId);
+    store.removeAccount(accountId);
     notifyChanged();
   }
 
