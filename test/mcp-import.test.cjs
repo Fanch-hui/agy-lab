@@ -91,6 +91,42 @@ test('imports cleanly when Lab has a 0-byte native config file and accepts JSONC
   });
 });
 
+test('inserts into the current Lab JSONC map without rewriting comments or other options', t => {
+  const { file, profile, directory } = fixture(t);
+  fs.mkdirSync(directory, { recursive: true });
+  const prefix = '\uFEFF{\r\n  "extra": {"mcpServers": {"nested": {}}},\r\n  "mcp\\u0053ervers": {';
+  const suffix = '\r\n    // Existing service note\r\n    "old" : {"command":"keep"},\r\n  },\r\n}\r\n';
+  fs.writeFileSync(file, prefix + suffix);
+  for (const name of ['first', 'second']) {
+    const input = wrap({ [name]: { command: 'npx' } });
+    const { contentId } = inspectMcpJson(input, profile);
+    importMcpJson(input, contentId, [name], profile);
+  }
+  const after = fs.readFileSync(file, 'utf8');
+  assert.ok(after.startsWith(prefix));
+  assert.ok(after.endsWith(suffix));
+  assert.equal(inspectMcpJson(wrap({ first: { command: 'test' }, second: { command: 'test' }, old: { command: 'test' } }), profile)
+    .servers.every(server => server.existsInLab), true);
+});
+
+for (const [label, before, unchanged] of [
+  ['comment-only', '// no services yet', '// no services yet\n{'],
+  ['blank with a comment', '\u3000// keep\u3000note', '// keep\u3000note\n{'],
+  ['missing server map', '{\n  "extra": "retain this value",\n}', '\n  "extra": "retain this value",\n}'],
+  ['null server map', '{"mcpServers": /* empty */ null, "extra": "retain this value",}', '}, "extra": "retain this value",}'],
+]) {
+  test('preserves the surrounding Lab configuration when its server map is ' + label, t => {
+    const { file, profile, directory } = fixture(t);
+    fs.mkdirSync(directory, { recursive: true });
+    fs.writeFileSync(file, before);
+    const input = wrap({ imported: { command: 'npx' } });
+    const { contentId } = inspectMcpJson(input, profile);
+    importMcpJson(input, contentId, ['imported'], profile);
+    assert.ok(fs.readFileSync(file, 'utf8').includes(unchanged));
+    assert.equal(inspectMcpJson(input, profile).servers[0].existsInLab, true);
+  });
+}
+
 test('opening the local config folder creates no MCP configuration', t => {
   const { directory, file, profile } = fixture(t);
   assert.equal(ensureMcpConfigDir(profile), directory);

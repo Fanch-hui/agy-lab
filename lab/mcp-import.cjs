@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
-const { isObject: object, parseMcpConfig, parseMcpConfigBuffer } = require('./mcp-json.cjs');
+const { isObject: object, parseMcpConfig, parseMcpConfigBuffer, mergeMcpServers } = require('./mcp-json.cjs');
 
 const LIMIT = 1024 * 1024;
 const FIELDS = new Set(['command', 'args', 'env', 'headers', 'url', 'serverUrl', 'httpUrl', 'type', 'transport', 'disabled', 'timeout', 'cwd']);
@@ -89,16 +89,15 @@ function ensureMcpConfigDir(profile) {
 }
 
 function readExisting({ file, stat }) {
-  if (!stat) return { mcpServers: {} };
+  if (!stat) return parseMcpConfig('');
   if (!stat.isFile() || stat.size > LIMIT) throw new Error('Lab MCP 配置不是受支持的本地 JSON 文件。');
-  const { document } = parseMcpConfigBuffer(fs.readFileSync(file), 'Lab MCP 配置');
-  return object(document.mcpServers) ? document : { ...document, mcpServers: {} };
+  return parseMcpConfigBuffer(fs.readFileSync(file), 'Lab MCP 配置');
 }
 
 function inspectMcpJson(text, profile) {
   const entries = Object.entries(parseDocument(text).mcpServers);
   if (!entries.length) throw new Error('这份配置没有 MCP 服务。');
-  const existing = readExisting(localMcpConfig(profile)).mcpServers;
+  const existing = readExisting(localMcpConfig(profile)).document.mcpServers ?? {};
   const servers = entries.map(([name, entry]) => {
     if (!safeName(name)) return { blockedReason: '服务名称不适合导入。' };
     const existsInLab = Object.hasOwn(existing, name);
@@ -118,15 +117,17 @@ function importMcpJson(text, previewId, selected, profile) {
     throw new Error('请选择要导入的 MCP 服务。');
   }
   const config = localMcpConfig(profile);
-  const updated = readExisting(config);
+  const existing = readExisting(config);
+  const existingServers = existing.document.mcpServers ?? {};
+  const additions = Object.create(null);
   const imported = [...new Set(selected)];
   for (const name of imported) {
     if (!Object.hasOwn(servers, name)) throw new Error('所选 MCP 服务不在这份配置里。');
-    if (Object.hasOwn(updated.mcpServers, name)) throw new Error('Lab 已有同名 MCP 服务，不会覆盖。');
+    if (Object.hasOwn(existingServers, name)) throw new Error('Lab 已有同名 MCP 服务，不会覆盖。');
     validateCleanMcpServer(servers[name]);
-    Object.defineProperty(updated.mcpServers, name, { value: servers[name], enumerable: true, configurable: true, writable: true });
+    additions[name] = servers[name];
   }
-  const output = JSON.stringify(updated, null, 2) + '\n';
+  const output = mergeMcpServers(existing, additions);
   if (Buffer.byteLength(output, 'utf8') > LIMIT) throw new Error('合并后的 MCP 配置超过 1 MB。');
   const { directory, file } = config;
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });

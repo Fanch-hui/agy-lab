@@ -8,7 +8,6 @@ const { execFile } = require('node:child_process');
 const { activeMode, setWslSyncState } = require('./mcp-sync.cjs');
 
 const UNCHANGED = 2;
-const SEPARATE = Object.freeze({ active: 'separate', sourceStatus: 'separate', serverCount: null });
 // A distro that never synced its global MCP has nothing to restore and needs no Python.
 const MCP_SCRIPT = `source=$1; mode=$2; lab="$HOME/.agy-lab/gemini"
 if [ "$mode" = separate ]; then
@@ -29,7 +28,7 @@ function helperSource() {
 
 function parseResult(stdout, mode) {
   const line = String(stdout || '').replaceAll('\0', '').trim();
-  if (!line) return mode === 'separate' ? SEPARATE : { active: 'shared', sourceStatus: 'missing', serverCount: 0 };
+  if (!line) throw new Error('WSL 未返回全局 MCP 配置的同步结果。');
   const parsed = JSON.parse(line);
   if (!parsed || typeof parsed !== 'object' || parsed.active !== mode) {
     throw new Error('WSL MCP 同步返回了无效结果。');

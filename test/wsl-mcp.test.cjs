@@ -254,5 +254,7 @@ test('startWslMcp updates desktop state on success, warns when unchanged in shar
 
   await assert.rejects(startWslMcp({ wslExe: 'wsl.exe', distro: 'Ubuntu', mode: 'shared', run: failing(3), log }), /reason/);
   await assert.rejects(startWslMcp({ wslExe: 'wsl.exe', distro: 'Ubuntu', mode: 'separate', run: failing(2), log }), /reason/);
-  assert.deepEqual(saved, ['', '']);
+  const empty = (_wsl, _args, _options, done) => done(null, '', '');
+  await assert.rejects(startWslMcp({ wslExe: 'wsl.exe', distro: 'Ubuntu', mode: 'shared', run: empty, log }), /未返回/);
+  assert.deepEqual(saved, ['', '', '']);
 });

@@ -15,6 +15,7 @@ const isSha256 = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(val
 const sha256 = buffer => createHash('sha256').update(buffer).digest('hex');
 const settingFile = userData => path.join(userData, 'mcp-sync.json');
 const stateFile = userData => path.join(userData, 'mcp-sync-state.json');
+const labConfigDir = userData => path.join(userData, 'gemini', 'config');
 const readFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
 
 function checkedStat(file, label, directory = false) {
@@ -28,7 +29,7 @@ function checkedStat(file, label, directory = false) {
 
 function labConfigPaths(userData) {
   const gemini = path.join(userData, 'gemini');
-  const directory = path.join(gemini, 'config');
+  const directory = labConfigDir(userData);
   for (const parent of [userData, gemini, directory]) checkedStat(parent, 'Lab MCP 配置路径', true);
   return { target: path.join(directory, 'mcp_config.json'), backup: path.join(directory, BACKUP) };
 }
@@ -160,7 +161,13 @@ function verifyBackup(state, backupHash) {
 
 function applySeparate(userData, log) {
   const state = readState(userData);
-  if (!state) return SEPARATE;
+  if (!state) {
+    const backup = path.join(labConfigDir(userData), BACKUP);
+    if (checkedStat(backup, 'Lab MCP 备份')) {
+      throw new Error(`无法恢复 MCP 配置：存在备份 ${BACKUP}，但缺少对应的同步状态。`);
+    }
+    return SEPARATE;
+  }
   const { target, backup } = labConfigPaths(userData);
   const targetHash = readLabHash(target, 'Lab MCP 配置');
   const backupHash = readLabHash(backup, 'Lab MCP 备份');

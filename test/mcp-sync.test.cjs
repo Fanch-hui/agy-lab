@@ -114,7 +114,6 @@ for (const [label, locate] of [
     const dialogs = dialogFixture();
     const options = { ...f.options, dialog: dialogs.dialog };
     write(f.target, pendingSource);
-    write(f.backup, local);
     const directory = locate(f);
     const relocated = path.join(f.root, 'relocated');
     fs.renameSync(directory, relocated);
@@ -125,6 +124,7 @@ for (const [label, locate] of [
     assert.equal(exists(f.settings), false);
     assert.equal(exists(f.state), false);
 
+    write(f.backup, local);
     seedState(f, { pending: pendingSource });
     const journal = read(f.state);
     assert.equal(startMcpSync(options), undefined);
@@ -259,6 +259,7 @@ for (const [label, content] of [
   ['leading comma', '{,}'],
   ['double comma', `{"mcpServers":{"a":{"args":["${invalidText}",,]}}}`],
   ['double UTF-8 BOM', Buffer.from('\uFEFF\uFEFF{"mcpServers":{}}')],
+  ['double UTF-8 BOM with only whitespace', Buffer.from('\uFEFF\uFEFF\r\n')],
   ['invalid UTF-8', Buffer.from([0x7b, 0xff, 0x7d])],
   ['oversized', `{"mcpServers":{},"extra":"${invalidText}${' '.repeat(1024 * 1024)}"}`],
 ]) {
@@ -324,6 +325,7 @@ test('does not overwrite or use a Lab backup with no ownership marker', context 
   write(f.target, local);
   write(f.backup, oldSource);
   assert.throws(() => f.apply('shared'));
+  assert.throws(() => f.apply('separate'), /缺少对应的同步状态/);
   assert.equal(read(f.target), local);
   assert.equal(read(f.backup), oldSource);
   assert.equal(exists(f.state), false);
