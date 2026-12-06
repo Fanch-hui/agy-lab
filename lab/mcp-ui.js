@@ -83,7 +83,7 @@ function previewMcpImport(file) {
   return runBusy('正在读取配置…', async () => {
     if (file) {
       if (file.size > 1024 * 1024) throw new Error('MCP 配置不能超过 1 MB。');
-      const contents = await file.text();
+      const contents = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
       if (revision !== mcpRevision) return;
       mcpText.value = contents;
     }

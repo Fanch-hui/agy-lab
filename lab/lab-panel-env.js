@@ -46,7 +46,7 @@
     // 3. MCP sync & manual import card
     const mcpMode = el('select', { className: 'agy-lab-select', disabled: true });
     mcpMode.append(new Option(txt('独立', 'Separate'), 'separate'), new Option(txt('同步', 'Shared'), 'shared'));
-    const mcpDirBtn = btn(txt('打开 Lab 配置目录', 'Open config folder'), () => void runBusy(txt('正在打开…', 'Opening…'), async () => {
+    const mcpDirBtn = btn(txt('打开本机配置目录', 'Open local config folder'), () => void runBusy(txt('正在打开…', 'Opening…'), async () => {
       await api.openLabConfigDir();
       mcpStatus.textContent = '';
     }, mcpStatus));
@@ -61,7 +61,7 @@
       autocomplete: 'off',
       placeholder: txt('粘贴已清除凭据的 MCP JSON，或选择文件', 'Paste credential-free MCP JSON or choose a file'),
     });
-    const mcpFile = el('input', { type: 'file', accept: '.json,application/json', hidden: true });
+    const mcpFile = el('input', { type: 'file', accept: '.json,.jsonc,application/json', hidden: true });
     const mcpRows = el('div', { className: 'agy-lab-import-rows', role: 'group' });
     const mcpChooseBtn = btn(txt('选择文件…', 'Choose file…'), () => mcpFile.click());
     const mcpCloseBtn = btn(txt('关闭', 'Close'), () => showMcpImport(false), 'ghost');
@@ -211,7 +211,7 @@
       await runBusy(txt('正在读取配置…', 'Inspecting config…'), async () => {
         if (file) {
           if (file.size > 1024 * 1024) throw new Error(txt('MCP 配置不能超过 1 MB。', 'MCP config must be under 1 MB.'));
-          const contents = await file.text();
+          const contents = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
           if (destroyed || rev !== mcpRevision) return;
           mcpText.value = contents;
         }
@@ -239,7 +239,7 @@
       await runBusy(txt('正在导入…', 'Importing…'), async () => {
         const { imported } = await api.mcpImportApply(preview.text, preview.contentId, names);
         showMcpImport(false);
-        mcpStatus.textContent = txt(`已导入 ${imported.length} 个 MCP 服务，重启 Lab 后生效。`, `Imported ${imported.length} MCP server(s); restart Lab to apply.`);
+        mcpStatus.textContent = txt(`已向 Lab 本机配置导入 ${imported.length} 个 MCP 服务，重启 Lab 后生效。`, `Imported ${imported.length} MCP server(s) into the local desktop config; restart Lab to apply.`);
       }, mcpStatus);
     }
 

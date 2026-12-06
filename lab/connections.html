@@ -83,13 +83,13 @@
           </select>
         </label>
         <div class="row end">
-          <button type="button" id="mcpConfigDir">打开 Lab 配置目录</button>
+          <button type="button" id="mcpConfigDir">打开本机配置目录</button>
           <button type="button" id="mcpImportOpen" aria-expanded="false" aria-controls="mcpImport" disabled>导入 MCP 配置…</button>
         </div>
         <div id="mcpImport" class="import-panel" hidden>
           <label for="mcpImportText">不含凭据的 MCP 配置</label>
           <textarea id="mcpImportText" rows="4" spellcheck="false" autocomplete="off" placeholder="粘贴已清除凭据的 MCP JSON，或选择文件"></textarea>
-          <input id="mcpImportFile" type="file" accept=".json,application/json" hidden>
+          <input id="mcpImportFile" type="file" accept=".json,.jsonc,application/json" hidden>
           <div id="mcpImportRows" class="import-rows" role="group" aria-label="要导入的 MCP 服务"></div>
           <div class="row end">
             <button type="button" id="mcpImportChoose">选择文件…</button>
