@@ -103,13 +103,15 @@ def patch_role_state(source):
             'const agyPick=agyLabParsePick(c.model);'
             f'const agySetP={m["eligible"]}(g,a),agySetE={m["eligible"]}(h,d);'
             f'const agySetCustom=agySetP!=={m["unspec"]}||(f&&agySetE!=={m["unspec"]});'
-            f'const agyPickP=agyPick.isDefault?{m["unspec"]}:{m["eligible"]}(agyPick.planner,a);'
-            f'const agyPickE=agyPick.isDefault?{m["unspec"]}:{m["eligible"]}(agyPick.executor,d);'
-            'const agySrvDef=f&&(agyPick.isDefault||(!agyPick.planner&&!agyPick.executor&&!agySetCustom));'
+            f'const agyWantP=agyPick.isDefault?{m["unspec"]}:(agyPick.planner||g);'
+            f'const agyWantE=agyPick.isDefault||!d.length?{m["unspec"]}:(agyPick.executor||h);'
+            f'const agyValidP=agyWantP?{m["eligible"]}(agyWantP,a):{m["unspec"]};'
+            f'const agyValidE=agyWantE?{m["eligible"]}(agyWantE,d):{m["unspec"]};'
+            f'const agySrvDef=f&&(agyPick.isDefault||(!agyWantP&&!agyWantE));'
             f'return{{defaultPlanner:agySetP,defaultExecutor:agySetE,isSettingsCustom:agySetCustom,'
             f'isServerDefault:agySrvDef,'
-            f'planner:agySrvDef?{m["unspec"]}:agyPickP!=={m["unspec"]}?agyPickP:agySetP,'
-            f'executor:agySrvDef?{m["unspec"]}:agyPickE!=={m["unspec"]}?agyPickE:agySetE,'
+            f'planner:agySrvDef?{m["unspec"]}:agyWantP&&!agyValidP?-1:agyValidP,'
+            f'executor:agySrvDef?{m["unspec"]}:agyWantE&&!agyValidE?-1:agyValidE,'
             'setOverride:c.select}}'
         ),
         "Orchestrator UI role state hook",
@@ -189,6 +191,9 @@ def _build_orchestrator_row_replacement(m, exec_var, pick_var):
     original = m[0]
     row_label = m["rowLabel"]
     is_def = m["isDef"]
+    plan = m["plan"]
+    cur_plan = m["curPlan"]
+    def_plan_opt = m["defPlanOpt"]
     plan_opt = m["planOpt"]
     fmt = m["fmt"]
     plan_idx = m["planIdx"]
@@ -199,14 +204,15 @@ def _build_orchestrator_row_replacement(m, exec_var, pick_var):
     kept = m["kept"]
     active = m["active"]
     opt = m["opt"]
-    setup_end = original.index(f'{row_label}={is_def}?"Default (Gemini Pro)"')
-    setup = original[:setup_end]
+    plan_opt_start = original.index(f'{plan_opt}={is_def}?void 0:')
+    setup = original[:plan_opt_start]
     return (
         f'{setup}'
+        f'{plan_opt}={is_def}||{cur_plan}<0?void 0:{plan}.find(agyItem=>agyItem.value==={cur_plan})??{def_plan_opt};'
         f'let agyDefExecOpt={exec_var}.find(agyItem=>agyItem.value===agyLabDefExec)??agyLabDefExecOpt,'
-        f'agyExecOpt={is_def}?void 0:{exec_var}.find(agyItem=>agyItem.value===agyLabExec)??agyDefExecOpt,'
-        f'agyPlanText={plan_opt}?{fmt}({plan_opt},{plan_idx},{hide}):"",'
-        f'agyExecText=agyExecOpt?{fmt}(agyExecOpt,agyLabExecIdx,{hide}):"";'
+        f'agyExecOpt={is_def}||agyLabExec<0?void 0:{exec_var}.find(agyItem=>agyItem.value===agyLabExec)??agyDefExecOpt,'
+        f'agyPlanText={cur_plan}<0?"Unavailable":{plan_opt}?{fmt}({plan_opt},{plan_idx},{hide}):"",'
+        f'agyExecText=agyLabExec<0?"Unavailable":agyExecOpt?{fmt}(agyExecOpt,agyLabExecIdx,{hide}):"";'
         f'{row_label}={is_def}?"Default (Gemini Pro)":'
         'agyLabOrchestratorLabel(agyPlanText,agyExecText)||"The Orchestrator\'s own planner";'
         f'{on_def}=()=>{{{set_ov}("default");{select_model}({kept})}};'
@@ -261,7 +267,7 @@ def patch_orchestrator_row(source):
         source,
         rf'let (?:{IDENT}={IDENT}\.keptRow,)?(?P<defPlanOpt>{IDENT})=(?P<plan>{IDENT})'
         rf'\.find\({IDENT}=>{IDENT}\.value==={IDENT}\)\?\?(?P<defPlan>{IDENT});'
-        rf'(?P<planOpt>{IDENT})=(?P<isDef>{IDENT})\?void 0:(?P=plan)\.find\({IDENT}=>{IDENT}\.value==={IDENT}\)\?\?(?P=defPlanOpt);'
+        rf'(?P<planOpt>{IDENT})=(?P<isDef>{IDENT})\?void 0:(?P=plan)\.find\({IDENT}=>{IDENT}\.value===(?P<curPlan>{IDENT})\)\?\?(?P=defPlanOpt);'
         rf'(?P<rowLabel>{IDENT})=(?P=isDef)\?"Default \(Gemini Pro\)":(?P=planOpt)\?'
         rf'(?P<fmt>{IDENT})\((?P=planOpt),(?P<planIdx>{IDENT}),(?P<hide>{IDENT})\):"The Orchestrator\x27s own planner";'
         rf'(?P<onDef>{IDENT})=\(\)=>\{{\s*(?P<setOv>{IDENT})\({IDENT}\?"default":{UNSPECIFIED}\);(?P<selectModel>{IDENT})\((?P<kept>{IDENT})\)\}};'

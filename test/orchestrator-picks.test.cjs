@@ -163,6 +163,7 @@ test('parses, encodes, and updates planner and executor picks independently', ()
     const options = [{value: 525, label: 'Neon'}, {value: 1202, label: 'GPT-5.4'}];
     assert.equal(agyLabFormatOption(options, 1202, options[0], opt => opt.label), 'GPT-5.4');
     assert.equal(agyLabFormatOption(options, 9999, options[0], opt => opt.label), 'Neon');
+    assert.equal(agyLabFormatOption(options, -1, options[0], opt => opt.label), 'Unavailable');
     assert.equal(agyLabFormatOption(options, 9999, undefined, opt => opt.label), '');
 });
 

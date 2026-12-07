@@ -240,18 +240,37 @@ class RendererRolesTest(unittest.TestCase):
             // Even if global executor becomes unavailable, this conversation's valid executor can still send.
             prefs={orchestratorModel:532,orchestratorExecutorModel:9999};
             const validSend=send();
-            // If this conversation's pinned executor is removed from the catalog, send is blocked and UI does not claim Default.
+            // If this conversation's pinned executor is removed from the catalog, send is blocked and UI marks it Unavailable with no false checkmark.
             prefs={};
             catalog=catalog.filter(model=>model.value!==1202);
             const blocked=[attempt(send),attempt(feedback),composer('c1').reason];
             const triggerWhenMissing=renderTrigger();
-            console.log(JSON.stringify({pinned,validSend,blocked,triggerWhenMissing}));
+            const missingMenuProps=findSubmenuProps();
+            const missingRowText=renderOrchestratorRow().children[0].children[1].children[0];
+            // Also check a missing global executor when no conversation override is set.
+            current=0;
+            prefs={orchestratorModel:0,orchestratorExecutorModel:9999};
+            const missingGlobalTrigger=renderTrigger();
+            console.log(JSON.stringify({
+                pinned,
+                validSend,
+                blocked,
+                triggerWhenMissing,
+                missingRowText,
+                missingExecSelected: missingMenuProps.agyLabRoles.executor.selected ?? null,
+                missingExecSummary: missingMenuProps.agyLabRoles.executorSummary,
+                missingGlobalTrigger,
+            }));
         """)
         self.assertEqual(result["pinned"], "0:1202")
         self.assertEqual(result["validSend"], {"planModel": 532, "planExecuteConfig": {"executionModel": 1202}})
         for message in result["blocked"]:
             self.assertIn("Orchestrator Settings", message)
-        self.assertNotEqual(result["triggerWhenMissing"]["plannerLabel"], "Default (Gemini Pro)")
+        self.assertEqual(result["triggerWhenMissing"]["plannerLabel"], "Model 532 / Unavailable")
+        self.assertEqual(result["missingRowText"], "Model 532 / Unavailable")
+        self.assertIsNone(result["missingExecSelected"])
+        self.assertEqual(result["missingExecSummary"], "Unavailable")
+        self.assertEqual(result["missingGlobalTrigger"]["plannerLabel"], "Model 532 / Unavailable")
 
     def test_default_selected_before_settings_change_stays_server_managed(self):
         result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """

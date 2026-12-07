@@ -35,6 +35,7 @@ function agyLabOrchestratorLabel(plannerLabel, executorLabel) {
 }
 
 function agyLabFormatOption(options, value, fallback, format, index, hideEffort) {
+    if (value < 0) return 'Unavailable';
     const option = options.find(item => item.value === value) ?? fallback;
     return option ? format(option, index, hideEffort) : '';
 }
@@ -51,7 +52,9 @@ function agyLabRenderRoleMenu(props) {
             Trigger, {'data-testid': testId},
             React.createElement('span', {className: 'shrink-0 text-sm text-left'}, title),
             summary && React.createElement('span', {
-                'data-testid': roles.isDefault ? void 0 : 'model-selector-orchestrator-model',
+                'data-testid': roles.isDefault || summary === 'Unavailable'
+                    ? void 0
+                    : 'model-selector-orchestrator-model',
                 className: 'min-w-0 truncate opacity-70 text-sm',
             }, summary),
         ),
