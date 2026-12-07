@@ -49,7 +49,7 @@ function agyLabRenderRoleMenu(props) {
     const roleRow = (testId, title, summary, subProps) => React.createElement(
         Sub, {title},
         React.createElement(
-            Trigger, {'data-testid': testId},
+            Trigger, {'data-testid': testId, disabled: subProps.rows.length === 0},
             React.createElement('span', {className: 'shrink-0 text-sm text-left'}, title),
             summary && React.createElement('span', {
                 'data-testid': roles.isDefault || summary === 'Unavailable'
@@ -77,7 +77,7 @@ function agyLabRenderRoleMenu(props) {
                     'data-testid': 'orchestrator-picker-default',
                     selected: defaultOption.selected,
                     onClick: event => {
-                        track('default', event.currentTarget);
+                        track?.('default', event.currentTarget);
                         defaultOption.onPick();
                         closeMenu();
                     },

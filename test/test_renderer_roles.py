@@ -281,6 +281,25 @@ class RendererRolesTest(unittest.TestCase):
         """)
         self.assertEqual(result, ["default", {"planModel": 900}])
 
+    def test_empty_catalog_keeps_pinned_or_configured_roles_visible_and_recoverable(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + NATIVE_REQUEST), """
+            prefs={orchestratorExecutorModel:1202};
+            catalog=[];
+            const configured=renderTrigger().plannerLabel;
+            current="525:1202";
+            const pinned=renderTrigger().plannerLabel;
+            const reason=composer('c1').reason;
+            const menu=PickerMenu(findSubmenuProps());
+            const disabled=menu.children.slice(1).map(row=>row.children[0].props.disabled);
+            choose('default');
+            console.log(JSON.stringify({configured,pinned,reason,disabled,reset:send()}));
+        """)
+        self.assertEqual(result["configured"], "Unavailable")
+        self.assertEqual(result["pinned"], "Unavailable / Unavailable")
+        self.assertIn("Orchestrator Settings", result["reason"])
+        self.assertEqual(result["disabled"], [True, True])
+        self.assertEqual(result["reset"], {"planModel": 900})
+
     def test_unknown_selection_persistence_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "Unsupported runtime"):
             patch_source(NATIVE_PICKER)
