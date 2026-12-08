@@ -22,7 +22,7 @@ import release_manifest  # noqa: E402
 import update_build  # noqa: E402
 
 
-POWERTOOLS_FIXTURE_VERSION = "2.19.22"
+POWERTOOLS_FIXTURE_VERSION = "2.20.0"
 
 
 def make_powertools_fixture(root: Path):

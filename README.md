@@ -32,7 +32,7 @@ AGY Lab 提供 Antigravity 桌面版和独立终端命令 `agy-lab`。桌面版�
 
 安装器识别原版、下载并校验缺少的构建材料，在本机生成独立应用；构建完成后即可打开安装位置中的 **Antigravity Lab**，不必保留安装器。macOS 首次可能弹出 Apple 命令行工具安装窗口，装好后回到安装器按回车。Windows 和 Linux 缺少合适的 Python 时会在解压目录内准备，缺少 Node.js 时各平台也会在此准备。首次下载需要联网。
 
-自定义位置的原版可通过 `--source` 指定。升级时安装器会保留已有的 Lab；要并排安装新版，可按提示选择另一个父目录，或传入 `--install-dir`。三个桌面安装包都会根据原版版本提供可用的界面选项：原版英文（默认）、独立汉化（antigravity-zh）或 **Agy Powertools（带汉化）**。Antigravity 2.39.0 需要中文时请选择 Powertools，内置独立汉化尚未适配该版本。非交互安装默认英文。可用 `--zh` 或 `--powertools` 指定对应检出目录，或用 `--no-zh` / `--no-powertools` 关闭内置项。支持的原版版本和 SSH 配置见[本地构建](#本地构建)。
+自定义位置的原版可通过 `--source` 指定。升级时安装器会保留已有的 Lab；要并排安装新版，可按提示选择另一个父目录，或传入 `--install-dir`。三个桌面安装包都会根据原版版本提供可用的界面选项：原版英文（默认）、独立汉化（antigravity-zh）或 **Agy Powertools（带汉化）**。非交互安装默认英文。可用 `--zh` 或 `--powertools` 指定对应检出目录，或用 `--no-zh` / `--no-powertools` 关闭内置项。支持的原版版本和 SSH 配置见[本地构建](#本地构建)。
 
 桌面版可在菜单中点 **检查更新…**，更新时会保留界面模式。独立 CLI 用 `agy-lab update --check` 检查版本，用 `agy-lab update` 安装。
 
@@ -330,7 +330,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 支持在安装或构建时集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供内置 13 语言界面翻译、紧凑排版、流光动效、用量统计面板、会话分支、消息原位编辑等功能。由于其自带界面翻译，与 `--zh` 中文补丁冲突，构建与安装时只能二选一：
 
 ```sh
-git clone --branch v2.19.22 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.20.0 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 

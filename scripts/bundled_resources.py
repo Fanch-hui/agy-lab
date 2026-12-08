@@ -19,9 +19,9 @@ POWERTOOLS_REQUIRED = frozenset(json.loads(POWERTOOLS_REQUIREMENTS_PATH.read_tex
 # Reviewed WhiteBr1ck/agy-powertools release snapshot. Pin both the file names
 # (before reading unknown additions) and the exact bytes that go in the ZIP.
 POWERTOOLS_RELEASE_SHA256 = {
-    "2.19.22": (
-        "60ba22f68955b1fe0f0ac932431578c1da548617a5bc737824e0353d93ec9ba7",
-        "452c29a801928fbb739e41abf8b1ef66f3d5c76dbf9c39826fdbdf953b854241",
+    "2.20.0": (
+        "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
+        "37a660567731c655a15a992bb51e95fefdd9d9b175d30ecd8db032e024b4ce64",
     ),
 }
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"

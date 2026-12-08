@@ -13,21 +13,28 @@ function patchHost(src, replaceOnce) {
               const syncedProg = ex?.live?.lastActivityAtMs < cachedProgress?.silentSinceMs
                 ? cachedProgress
                 : applyLocalSilentActivity(cachedProgress, ex, Date.now());`, 'cached local progress activity');
-  return replaceOnce(src, 'parseSessionData(cid, { includeSessions: false, strict: true, execution: request.execution })',
-    'parseSessionData(cid, { includeSessions: false, strict: true, execution: request.execution, labActivity })', 'local session progress');
+  src = replaceOnce(src,
+    'return execution => parseSessionData(id, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir, ...(execution === undefined ? {} : { execution }) });',
+    'return (execution, labActivity) => parseSessionData(id, { includeSessions: false, strict: true, includeToolDetails: false, appDataDir, ...(execution === undefined ? {} : { execution }), ...(labActivity === undefined ? {} : { labActivity }) });',
+    'custom session progress resolver');
+  return replaceOnce(src, 'const parsed = resolve(request.execution);',
+    'const parsed = resolve(request.execution, labActivity);', 'local session progress');
 }
 
 function patchParser(src, replaceOnce) {
-  src = replaceOnce(src, 'strict = false, execution = null, includeTranscriptContent = false, appDataDir, transcriptSteps }',
-    'strict = false, execution = null, includeTranscriptContent = false, labActivity = null, appDataDir, transcriptSteps }',
-    'external progress parser input');
-  return replaceOnce(src, 'readProgress(dir, conversationId, turns, steps, Date.now(), database, execution)',
-    'readProgress(dir, conversationId, turns, steps, Date.now(), database, execution, labActivity)', 'external progress parser output');
+  src = replaceOnce(src, `export function parseSessionData(requestedId, { execution = null, ...options } = {}) {
+  return sessionFileSnapshot(requestedId, options)(execution);`, `export function parseSessionData(requestedId, { execution = null, labActivity = null, ...options } = {}) {
+  return sessionFileSnapshot(requestedId, options)(execution, labActivity);`, 'external progress parser input');
+  src = replaceOnce(src, '  return execution => {', '  return (execution, labActivity = null) => {',
+    'external progress snapshot resolver');
+  return replaceOnce(src, 'readProgress(dir, conversationId, progressTurns, latestTurnSteps, Date.now(), database, execution, progressSnapshot)',
+    'readProgress(dir, conversationId, progressTurns, latestTurnSteps, Date.now(), database, execution, progressSnapshot, labActivity)',
+    'external progress parser output');
 }
 
 function patchProgress(src, replaceOnce) {
-  src = replaceOnce(src, 'database = null, execution = null) {', 'database = null, execution = null, labActivity = null) {',
-    'external progress input');
+  const snapshot = 'snapshot = readProgressSnapshot(appDataDir, conversationId, steps, database)';
+  src = replaceOnce(src, `${snapshot}) {`, `${snapshot}, labActivity = null) {`, 'external progress input');
   return replaceOnce(src, `    if ((phase === 'streaming' || phase === 'thinking') && Number.isFinite(live?.lastActivityAtMs)) {
       silentSinceMs = live.lastActivityAtMs;
       silentMs = Math.max(0, now - silentSinceMs);
