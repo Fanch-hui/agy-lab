@@ -9,6 +9,7 @@ const https = require('node:https');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const { Duplex } = require('node:stream');
 const test = require('node:test');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { promisify } = require('node:util');
@@ -240,6 +241,14 @@ test('CONNECT success followed by FIN preserves the origin TLS error without try
   assert.equal(alternateHits, 0);
 });
 
+test('CONNECT 200 followed immediately by FIN fails without waiting for the tunnel timeout', { timeout: 2000 }, async t => {
+  const server = http.createServer();
+  server.on('connect', (_request, socket) => socket.end('HTTP/1.1 200 Connection Established\r\n\r\n'));
+  const proxy = await listening(t, server);
+  const options = useProxy(t, proxy.url);
+  await assert.rejects(proxyFetch(`https://${proxy.authority}/never`, {}, options), fetchFailsWith('ECONNRESET'));
+});
+
 test('SOCKS5 success followed by FIN fails the origin TLS handshake', TIME_LIMIT, async t => {
   const proxy = await listening(t, net.createServer(socket => {
     onSocketBytes(socket, 3, () => {
@@ -466,6 +475,38 @@ test('both transports try the next proxy only before assigning a socket to the r
   assert.deepEqual(failingHandshakes, Array.from({ length: 3 }, () => Buffer.from([5, 1, 0])));
   assert.deepEqual(requests, [['/fetch', 'fetch data'], ['/raw', 'raw data']]);
   assert.deepEqual(fallback.seen.map(({ url }) => url), [`${origin.url}/fetch`, `${origin.url}/raw`]);
+});
+
+test('Fetch retains a same-tick socket error without trying another route', TIME_LIMIT, async t => {
+  const reset = Object.assign(new Error('fixture reset after socket assignment'), { code: 'ECONNRESET' });
+  const agent = new http.Agent();
+  agent.createConnection = (_options, assign) => {
+    const socket = new Duplex({ read() {}, write(_chunk, _encoding, done) { done(); } });
+    // Agent queues socket assignment before the reset; both run before the promise continuation.
+    assign(null, socket);
+    process.nextTick(() => socket.destroy(reset));
+  };
+  t.after(() => agent.destroy());
+  const attempts = [];
+  let assigned = false;
+  const pool = {
+    open(target, route, options, callback) {
+      attempts.push(route.url);
+      const request = http.request(target, { ...options, agent }, callback);
+      request.once('socket', () => { assigned = true; });
+      return request;
+    },
+  };
+  const routes = [
+    { type: 'http', url: 'http://first.invalid:8080' },
+    { type: 'http', url: 'http://alternate.invalid:8080' },
+  ];
+  await assert.rejects(proxyFetch('http://origin.invalid/', { method: 'POST', body: 'fixture' }, {
+    pool, resolver: () => routes,
+  }), error => error instanceof TypeError && error.cause === reset);
+  assert.equal(assigned, true);
+  assert.deepEqual(attempts, [routes[0].url]);
+  await nextTurn();
 });
 
 test('an absolute-form POST that reaches its first proxy is not sent through another route', TIME_LIMIT, async t => {

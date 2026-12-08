@@ -196,6 +196,9 @@ async function connectOriginTls(target, { socket, guard: proxyGuard }, tlsOption
   let secureSocket;
   try {
     if (proxyGuard.error) throw proxyGuard.error;
+    if (socket.destroyed || socket.readableEnded) {
+      throw connectionError('Proxy tunnel closed during establishment', 'ECONNRESET');
+    }
     secureSocket = connectTls(target, socket, tlsOptions);
     const guard = trackSocketError(secureSocket);
     await waitForSocket(secureSocket, signal, 'secureConnect', guard);
@@ -230,7 +233,10 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
         return !forward && secureTarget ? connectOriginTls(target, established, tlsOptions, signal) : established;
       };
       connect().then(({ socket, guard }) => {
-        const error = signal.aborted ? abortError(signal) : guard.error;
+        let error;
+        if (signal.aborted) error = abortError(signal);
+        else if (guard.error) error = guard.error;
+        else if (socket.destroyed) error = connectionError('Proxy tunnel closed during establishment', 'ECONNRESET');
         if (error) {
           socket.destroy();
           callback(error);
