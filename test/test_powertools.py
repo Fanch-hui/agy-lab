@@ -215,6 +215,14 @@ class PowertoolsIntegrationTest(unittest.TestCase):
             args_pt = argparse.Namespace(zh=None, no_zh=False, powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
             self.assertEqual(install.resolve_ui_selection(args_pt), (None, pt))
 
+            auto = argparse.Namespace(zh=None, no_zh=False, powertools=None, no_powertools=False)
+            (self.root / bundled_resources.MANIFEST).write_text('{"zh_compatible":["2.38.0"]}')
+            with patch.object(bundled_resources, "PROJECT_ROOT", self.root), patch.object(install.sys.stdin, "isatty", return_value=True):
+                with patch("builtins.input", return_value="2"):
+                    self.assertEqual(install.resolve_ui_selection(auto, "2.38.0"), (zh, None))
+                with patch("builtins.input", side_effect=["y"]):
+                    self.assertEqual(install.resolve_ui_selection(auto, "2.39.0"), (None, pt))
+
             args_both = argparse.Namespace(zh=zh, no_zh=False, powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
             with self.assertRaisesRegex(ValueError, "二选一"):
                 install.resolve_ui_selection(args_both)

@@ -81,7 +81,7 @@ class InstallerPackageTest(unittest.TestCase):
             (zh / "locales" / "desktop-0.json").write_text("[]")
             output = root / "installer.zip"
             with patch("package_installer.ssh_server_version", return_value="2.36.0"):
-                package_installer(output, ssh_server=server, zh_project=zh)
+                package_installer(output, ssh_server=server, zh_project=zh, zh_compatible=["2.36.0"])
             with zipfile.ZipFile(output) as archive:
                 names = set(archive.namelist())
                 manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
@@ -93,7 +93,7 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/src/runtime-script.mjs", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/runtime/translator.js", names)
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/locales/desktop-0.json", names)
-            self.assertEqual(manifest, {"ssh_server_version": "2.36.0"})
+            self.assertEqual(manifest, {"ssh_server_version": "2.36.0", "zh_compatible": ["2.36.0"]})
 
 
     def test_slim_package_omits_ssh_but_keeps_chinese(self):
