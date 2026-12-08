@@ -15,13 +15,13 @@ AGY Lab offers a desktop edition of Antigravity and a standalone `agy-lab` termi
 | [Desktop Standard (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For WSL 2 or SSH. Supports SSH hosts and, on Windows, experimental WSL workspaces when the bundled server matches your Antigravity version. |
 | [Desktop Google Import (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard plus Google account import from a refresh token or JSON backup. |
 | [Desktop Lite (ZIP, about 5 MB)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | Recommended if you work only in local workspaces. Includes Google sign-in, ChatGPT subscriptions, and third-party APIs. No SSH, WSL, or Google refresh token (RT) import. |
-| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official `agy 1.5.25` or `1.5.16` CLI and installs independently of the desktop app. |
+| [Standalone CLI (ZIP)](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | For running `agy-lab` in a terminal. Requires the official agy CLI (`1.5.26`, `1.5.25`, or `1.5.16`) and installs independently of the desktop app. |
 
 [Desktop setup](#one-click-standalone-installation) · [CLI setup and usage](#standalone-terminal-command-agy-lab)
 
 ## Standalone terminal command: agy-lab
 
-Start with [Google's official `agy 1.5.25`](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.5.25) (or `1.5.16`), Python 3.9+, and Node.js 22+. Extract the entire CLI installer ZIP from the table above. In the folder containing `INSTALL-CLI.txt`, run:
+Start with [Google's official agy](https://github.com/google-antigravity/antigravity-cli/releases) `1.5.26` (or `1.5.25` or `1.5.16`), Python 3.9+, and Node.js 22+. Extract the entire CLI installer ZIP from the table above. In the folder containing `INSTALL-CLI.txt`, run:
 
 | System | Install command |
 | --- | --- |
@@ -52,7 +52,7 @@ Run `agy-lab update --check` to check for a new Lab release or `agy-lab update` 
 
 **Subscription model speeds:** Run `agy-lab fast <model ID> on` or `agy-lab ultra-fast <model ID> on` to enable either speed independently. For a connection named `luna`, the three High variants are `agy-ext-luna-high`, `agy-ext-luna-fast-high`, and `agy-ext-luna-ultrafast-high`. New CLI sessions list enabled variants in `agy-lab models`; use `--model` to select one. Speed choices are available in `local` and `google` modes, and the Orchestrator planner and executor can each choose a speed in `google` mode. Both commands accept `off` to hide that speed, no action to show the current setting, or `test` to make one request using subscription quota to check whether the server accepts it and see the reported `service_tier`.
 
-Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16 and 1.5.25 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Both Orchestrator roles offer the account’s regular chat models and any added Lab models. Planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
+Google sign-in mode (`agy-lab mode google`; switch back with `agy-lab mode local`): Google and Lab models appear in the same session through a local split proxy, as on the desktop, and requests to Google are forwarded byte for byte. Sign in to Google once inside the terminal; the token is kept under `~/.agy-lab-cli/gemini/` and the original CLI's and desktop's sign-ins are never read or written. Google mode supports official agy 1.5.16, 1.5.25, and 1.5.26 on Apple Silicon Macs, Windows x64 and glibc-based Linux x64. Windows and Linux builds verify the official executable before giving the copy its own sign-in storage; the Windows Lab copy is unsigned. Linux musl and other architectures currently support `local` mode only. Enterprise (GCP) accounts use another endpoint and are not supported yet. Both Orchestrator roles offer the account’s regular chat models and any added Lab models. Planning with Gemini and executing with a third-party model has been verified. The terminal offers the low, medium, high, xhigh and max reasoning levels only.
 
 **Export the CLI cloud request inventory:** Run `agy-lab requests` in another terminal to save the most recently updated run as a JSON file in the current directory. The command prints its path and works in both `local` and `google` modes. Use `agy-lab requests --list` to see run IDs and modes, `agy-lab requests ID` to export one run, or `agy-lab requests --all --output requests.json` to export all retained runs to a new file.
 
@@ -167,7 +167,7 @@ The default parent directories are `~/Applications` on macOS, `%LOCALAPPDATA%\Pr
 
 The first download needs internet access. On macOS, finish Apple's Command Line Tools installation if prompted. Missing Node.js runtimes, and missing Python runtimes on Windows and Linux, are prepared locally in the extracted project. During interactive installation, all three desktop installers let you pick one UI mode: default English, Chinese UI (`antigravity-zh`), or **Agy Powertools (includes Chinese localization)**. Press Enter to keep English; non-interactive installs also default to English. Pass `--zh` or `--powertools` to select/override a checkout, or `--no-zh` / `--no-powertools` to skip bundled resources. See [Local Build](#local-build) for supported versions and SSH setup.
 
-To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed both the Chinese UI resources (`agy汉化补丁` next to the repository, or `AGY_LAB_ZH_PROJECT` / `--zh-project`) and `Agy Powertools` (`build/source/agy-powertools` or `agy-powertools` next to the repo, or `AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`; pass `--no-powertools` to omit). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.38.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
+To package an installer, run `python3 scripts/package_installer.py` from the repository root. All three desktop packages embed both the Chinese UI resources (`agy汉化补丁` next to the repository, or `AGY_LAB_ZH_PROJECT` / `--zh-project`) and `Agy Powertools` (`build/source/agy-powertools` or `agy-powertools` next to the repo, or `AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`; pass `--no-powertools` to omit). Standard and Google Import also embed the SSH language server and need `build/source/linux-server-2.39.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite. RT import is independent of those resources; pass `--google-import` with a client at `build/source/google-oauth-client.json` or `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE`. For example:
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip
@@ -197,7 +197,7 @@ Requires Python 3.9+, Node.js 22.12+, and `@electron/asar`. Building on macOS al
 
 ### macOS
 
-Requires Antigravity with a valid Google signature: Apple Silicon supports **2.35.1, 2.35.2, 2.36.0, 2.37.0, and 2.38.0**; Intel supports **2.36.0, 2.37.0, and 2.38.0**. Apple Silicon defaults to `/Applications/Antigravity.app`:
+Requires Antigravity with a valid Google signature: Apple Silicon supports **2.35.1, 2.35.2, 2.36.0, 2.37.0, 2.38.0, and 2.39.0**; Intel supports **2.36.0, 2.37.0, 2.38.0, and 2.39.0**. Apple Silicon defaults to `/Applications/Antigravity.app`:
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app
@@ -211,7 +211,7 @@ The Intel version has been built and signature-verified on Apple Silicon, with t
 
 ### Windows x64
 
-Requires the installation directory of original Windows x64 Antigravity **2.35.1, 2.35.2, 2.36.0, 2.37.0, or 2.38.0**. Outputs a portable directory `dist\Antigravity Lab\`. 2.36.0 has been built and launch-checked while signed out on Windows; post-login usage (including Google account switching) has not yet been verified on Windows:
+Requires the installation directory of original Windows x64 Antigravity **2.35.1, 2.35.2, 2.36.0, 2.37.0, 2.38.0, or 2.39.0**. Outputs a portable directory `dist\Antigravity Lab\`. 2.36.0 has been built and launch-checked while signed out on Windows; post-login usage (including Google account switching) has not yet been verified on Windows:
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity"
@@ -231,9 +231,9 @@ The Windows build uses only Python and `asar`, so you can also run the same comm
 
 #### WSL Workspaces (Experimental)
 
-Supports 2.36.0, 2.37.0, and 2.38.0. The 2.36.0 build was verified on Windows + Ubuntu to install and launch the bundled Linux language server inside the distro; sign-in and third-party model handoff have not yet been verified.
+Supports 2.36.0, 2.37.0, 2.38.0, and 2.39.0. The 2.36.0 build was verified on Windows + Ubuntu to install and launch the bundled Linux language server inside the distro; sign-in and third-party model handoff have not yet been verified.
 
-WSL workspaces require bundling the matching version of the official Linux x64 language server at build time ([2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)). The build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
+WSL workspaces require bundling the matching version of the official Linux x64 language server at build time ([2.39.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/unsigned/language_server-linux-x64), [2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)). The build verifies it against the registered SHA-256, patches it, and bundles it with Lab:
 
 ```powershell
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
@@ -245,7 +245,7 @@ Lab uses separate `~/.agy-lab-server` and `~/.agy-lab` directories and links glo
 
 ### Linux x64
 
-**Experimental**: builds and launches while signed out, though post-login functionality has not yet been verified on a real Linux desktop (see the end of this section). Supports official Linux x64 Antigravity **2.36.0, 2.37.0, and 2.38.0** (ARM64 is not supported), and does not require installing or running the original app. Download the desktop archive ([2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/linux-x64/Antigravity.tar.gz), [2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz)), the official `electron-v44.9.1-linux-x64.zip`, and its checksum manifest into `build/source/`, renaming the manifest as described above. After extracting, run from the repository root:
+**Experimental**: builds and launches while signed out, though post-login functionality has not yet been verified on a real Linux desktop (see the end of this section). Supports official Linux x64 Antigravity **2.36.0, 2.37.0, 2.38.0, and 2.39.0** (ARM64 is not supported), and does not require installing or running the original app. Download the desktop archive ([2.39.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/linux-x64/Antigravity.tar.gz), [2.38.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/linux-x64/Antigravity.tar.gz), [2.37.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz), [2.36.0](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz)), the official `electron-v44.9.1-linux-x64.zip`, and its checksum manifest into `build/source/`, renaming the manifest as described above. After extracting, run from the repository root:
 
 ```sh
 tar -xzf build/source/Antigravity.tar.gz -C build/source
@@ -277,7 +277,7 @@ Version 2.36.0 was verified in a Linux x64 Xvfb session with an isolated user di
 
 #### Building
 
-macOS and Windows builds need the official Linux x64 language server (shared with WSL; [2.38.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
+macOS and Windows builds need the official Linux x64 language server (shared with WSL; [2.39.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/unsigned/language_server-linux-x64), [2.38.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64), [2.37.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64), [2.36.0 download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64)); the build verifies its hash, patches it, and ships it with Lab. The Linux desktop build uses its own language server and does not need this option:
 
 ```sh
 python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
@@ -288,7 +288,7 @@ The `Antigravity-Lab-Installer.zip` and `Google-Import.zip` one-click packages e
 #### Host Requirements
 
 - Linux x64 with a POSIX `sh` and `gzip`; arm64 and Windows hosts are not supported.
-- Antigravity 2.36.0, 2.37.0, and 2.38.0.
+- Antigravity 2.36.0, 2.37.0, 2.38.0, and 2.39.0.
 - For third-party models, the host's sshd must allow TCP forwarding (`AllowTcpForwarding`), and the host needs `curl` or `wget`.
 
 #### Known Limitations
@@ -324,7 +324,7 @@ The one-click installer embeds the localization project's `src/`, `runtime/`, an
 You can opt into integrating the open-source [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) project (MIT license) at install or build time for its built-in interface localization (including Chinese), compact layout, border beams, usage dashboard, session branching, and in-place message editing. Choose Powertools or the separate `--zh` localization patch:
 
 ```sh
-git clone https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.19.22 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 

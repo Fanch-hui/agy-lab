@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 function patchHost(src, replaceOnce) {
-  const stamp = "            const execStamp = ex ? JSON.stringify(ex) : '';";
+  const stamp = "            const execStamp = ex ? JSON.stringify(stableExecutionForCache(ex)) : '';";
   src = replaceOnce(src, stamp, `${stamp}
             const labActivity = globalThis.__agyLabExternalActivity?.forConversation(cid) ?? null;
             const labActivityStamp = globalThis.__agyLabExternalActivity?.fingerprintFor(cid) ?? '';`, 'external progress snapshot');
@@ -12,8 +12,9 @@ function patchHost(src, replaceOnce) {
 }
 
 function patchParser(src, replaceOnce) {
-  src = replaceOnce(src, 'strict = false, execution = null, appDataDir }',
-    'strict = false, execution = null, labActivity = null, appDataDir }', 'external progress parser input');
+  src = replaceOnce(src, 'strict = false, execution = null, includeTranscriptContent = false, appDataDir, transcriptSteps }',
+    'strict = false, execution = null, includeTranscriptContent = false, labActivity = null, appDataDir, transcriptSteps }',
+    'external progress parser input');
   return replaceOnce(src, 'readProgress(dir, conversationId, turns, steps, Date.now(), database, execution)',
     'readProgress(dir, conversationId, turns, steps, Date.now(), database, execution, labActivity)', 'external progress parser output');
 }

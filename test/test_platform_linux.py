@@ -17,7 +17,7 @@ from bundle_base import extract_zip_safely, patch_main  # noqa: E402
 from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
 from package_installer import package_installer  # noqa: E402
 from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT  # noqa: E402
-from platform_linux import LINUX_APP_SHA256, identify_verified_source  # noqa: E402
+from platform_linux import LINUX_APP_SHA256, LINUX_UNPACKED_TREE_SHA256, identify_verified_source  # noqa: E402
 
 
 class BuildDispatchTest(unittest.TestCase):
@@ -120,9 +120,7 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertEqual(manifest, {"ssh_disabled": True})
 
 
-class DesktopMainPatchTest(unittest.TestCase):
-    def test_linux_owns_protocol_registration_but_reuses_upstream_uri_dispatch(self):
-        original = """\"use strict\";
+DESKTOP_MAIN_PREFIX = """\"use strict\";
 const electron_1 = require("electron");
 const gotTheLock = electron_1.app.requestSingleInstanceLock();
 if (!gotTheLock) {
@@ -139,7 +137,12 @@ electron_1.app.on('second-instance', (_event, commandLine) => {
     const url = commandLine.find((arg) => arg.startsWith(`${PROTOCOL}://`));
     handleDeepLink(url);
 });
-// LS_FAILURE_BEGIN
+"""
+
+
+class DesktopMainPatchTest(unittest.TestCase):
+    def test_linux_owns_protocol_registration_but_reuses_upstream_uri_dispatch(self):
+        original = DESKTOP_MAIN_PREFIX + """// LS_FAILURE_BEGIN
 async function failedLanguageServer(err, HEADLESS) {
         const msg = err.message;
         if (HEADLESS) {
@@ -256,8 +259,70 @@ async function failedLanguageServer(code, headless) {
             self.assertNotIn("openProxyRecovery", patched)
             self.assertIn("await electron_1.dialog.showErrorBox('Startup failed', msg);", patched)
 
+    def test_modern_tray_adds_items_and_marks_linux_actions_ready_after_sync(self):
+        original = DESKTOP_MAIN_PREFIX + """
+// TRAY_BEGIN
+    function startTray(initialRunInBackground, traySettingChangedDuringInit) {
+        const syncTray = (enabled) => {
+            if (enabled) {
+                tray_1.createTray({
+                    openWindow: () => {},
+                });
+                // The app menu bar isn't reachable on Windows (hidden title bar), so
+                tray_1.insertTrayMenuItem('native');
+            }
+        };
+        if (traySettingChangedDuringInit) syncTray(true);
+        if (!traySettingChangedDuringInit) {
+            syncTray(initialRunInBackground);
+        }
+        return syncTray;
+    }
+// TRAY_END
+"""
+        script = """
+const fs = require('node:fs'), vm = require('node:vm');
+const source = fs.readFileSync(process.argv[1], 'utf8').split('// TRAY_BEGIN')[1].split('// TRAY_END')[0];
+function run(platform, initial, changedDuringInit, changeAfterInit) {
+  const events = [];
+  const tray_1 = {
+    createTray() { events.push('create'); },
+    insertTrayMenuItem(item) { events.push(item); },
+  };
+  const requireLab = () => ({
+    addTrayMenu: insert => insert('lab'),
+    linuxDesktopAction: { ready() { events.push('ready'); } },
+  });
+  const syncTray = vm.runInNewContext(source + '\\nstartTray(initial, changedDuringInit);', {
+    process: { platform }, require: requireLab, tray_1, initial, changedDuringInit,
+  });
+  if (changeAfterInit) syncTray(true);
+  return events;
+}
+const events = process.argv[2] === 'linux'
+  ? [run('linux', true, false, false), run('linux', false, false, true), run('linux', false, true, false)]
+  : [run('win32', true, false, false), run('darwin', true, false, false)];
+console.log(JSON.stringify(events));
+"""
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary)
+            main = app / "dist" / "main.js"
+            main.parent.mkdir()
+            for variant, expected in (
+                ("linux", [["create", "lab", "native", "ready"], ["ready", "create", "lab", "native"],
+                           ["create", "lab", "native", "ready"]]),
+                ("other", [["create", "lab", "native"], ["create", "native"]]),
+            ):
+                with self.subTest(variant=variant):
+                    main.write_text(original, encoding="utf-8")
+                    patch_main(app, linux_desktop=variant == "linux")
+                    result = subprocess.check_output(["node", "-e", script, str(main), variant], text=True)
+                    self.assertEqual(json.loads(result), expected)
+
 
 class LinuxSourceTest(unittest.TestCase):
+    OLDER_ASSET = b"official asset from 2.38.0"
+
     def setUp(self):
         contexts = ExitStack()
         self.addCleanup(contexts.close)
@@ -267,13 +332,16 @@ class LinuxSourceTest(unittest.TestCase):
         self.server = self.write("bin/language_server", b"official server")
         self.unpacked = self.write("app.asar.unpacked/assets/data.bin", b"official asset")
         contexts.enter_context(patch("platform_linux.LINUX_APP_SHA256", {
-            "2.36.0": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
+            "2.39.0": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
         }))
         contexts.enter_context(patch("platform_linux.LINUX_X64_SERVER_SHA256", {
-            "2.36.0": hashlib.sha256(self.server.read_bytes()).hexdigest(),
+            "2.39.0": hashlib.sha256(self.server.read_bytes()).hexdigest(),
         }))
-        tree_stream = b"assets/data.bin\0" + hashlib.sha256(self.unpacked.read_bytes()).digest()
-        contexts.enter_context(patch("platform_linux.ANTIGRAVITY_UNPACKED_TREE_SHA256", hashlib.sha256(tree_stream).hexdigest()))
+        tree_prefix = b"assets/data.bin\0"
+        contexts.enter_context(patch("platform_linux.LINUX_UNPACKED_TREE_SHA256", {
+            "2.38.0": hashlib.sha256(tree_prefix + hashlib.sha256(self.OLDER_ASSET).digest()).hexdigest(),
+            "2.39.0": hashlib.sha256(tree_prefix + hashlib.sha256(self.unpacked.read_bytes()).digest()).hexdigest(),
+        }))
 
     def write(self, relative, data):
         path = self.source / "resources" / relative
@@ -282,7 +350,7 @@ class LinuxSourceTest(unittest.TestCase):
         return path
 
     def test_accepts_exact_official_inputs(self):
-        self.assertEqual(identify_verified_source(self.source), "2.36.0")
+        self.assertEqual(identify_verified_source(self.source), "2.39.0")
 
     def test_rejects_changed_asar(self):
         self.archive.write_bytes(b"tampered")
@@ -296,8 +364,8 @@ class LinuxSourceTest(unittest.TestCase):
         self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
         self.assertIn("不要删除用户数据", str(failed.exception))
 
-    def test_rejects_changed_unpacked_tree(self):
-        self.unpacked.write_bytes(b"tampered")
+    def test_rejects_unpacked_tree_from_another_version(self):
+        self.unpacked.write_bytes(self.OLDER_ASSET)
         with self.assertRaisesRegex(RuntimeError, r"app\.asar\.unpacked SHA-256 tree mismatch") as failed:
             identify_verified_source(self.source)
         self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))
@@ -306,7 +374,8 @@ class LinuxSourceTest(unittest.TestCase):
 
 class LinuxVersionAndArchiveTest(unittest.TestCase):
     def test_registered_app_versions_are_supported_by_the_shared_elf_patch(self):
-        self.assertEqual(set(LINUX_APP_SHA256), {"2.36.0", "2.37.0", "2.38.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), {"2.36.0", "2.37.0", "2.38.0", "2.39.0"})
+        self.assertEqual(set(LINUX_APP_SHA256), set(LINUX_UNPACKED_TREE_SHA256))
         self.assertLessEqual(set(LINUX_APP_SHA256), set(LINUX_X64_SERVER_SHA256))
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Unix executable modes")

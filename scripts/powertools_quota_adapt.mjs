@@ -40,12 +40,12 @@ function patchHost(src, replaceOnce) {
   );
   src = replaceOnce(
     src,
-    `          const accountEmails = sshHost
-            ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
-            : [...new Set([...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
-    `          const accountEmails = sshHost
-            ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
-            : [...new Set([...(Array.isArray(labGoogleEmails) ? labGoogleEmails : []), ...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
+    `            const accountEmails = sshHost
+              ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
+              : [...new Set([...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
+    `            const accountEmails = sshHost
+              ? [...new Set([...sshAccounts.accounts(sshHost), ...requests.map(r => r.accountEmail).filter(Boolean)])]
+              : [...new Set([...(Array.isArray(labGoogleEmails) ? labGoogleEmails : []), ...quota.accounts(), ...requests.map(r => r.accountEmail).filter(Boolean)])];`,
     'native-host.mjs dashboard saved Google accountEmails',
   );
   src = replaceOnce(

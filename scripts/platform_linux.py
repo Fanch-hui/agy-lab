@@ -9,7 +9,7 @@ from pathlib import Path
 
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
-    ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, bundle_chinese,
     bundle_powertools, extract_zip_safely, find_asar, install_lab, patch_preload_powertools,
     run, sha256_file, tree_sha256, verified_electron_archive, write_build_info,
@@ -29,6 +29,13 @@ LINUX_APP_SHA256 = {
     "2.36.0": ANTIGRAVITY_2360_ASAR_SHA256,
     "2.37.0": ANTIGRAVITY_2370_ASAR_SHA256,
     "2.38.0": ANTIGRAVITY_2380_ASAR_SHA256,
+    "2.39.0": ANTIGRAVITY_2390_ASAR_SHA256,
+}
+LINUX_UNPACKED_TREE_SHA256 = {
+    "2.36.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    "2.37.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    "2.38.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
+    "2.39.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -61,10 +68,11 @@ def identify_verified_source(source):
     if not unpacked.is_dir():
         raise RuntimeError("Missing official input directory: resources/app.asar.unpacked")
     actual = tree_sha256(unpacked)
-    if actual != ANTIGRAVITY_UNPACKED_TREE_SHA256:
+    expected_unpacked = LINUX_UNPACKED_TREE_SHA256[version]
+    if actual != expected_unpacked:
         raise RuntimeError(
             "resources/app.asar.unpacked SHA-256 tree mismatch: "
-            f"expected {ANTIGRAVITY_UNPACKED_TREE_SHA256}, found {actual}\n"
+            f"expected {expected_unpacked}, found {actual}\n"
             + source_component_hash_hint()
         )
     return version
@@ -118,7 +126,7 @@ def build(source, archive, checksums, output, zh_project=None, ssh=True, powerto
         package_file.write_text(json.dumps(package, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         patch_linux_server(server, version)
-        renderer_source = patch_renderer(server)
+        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
         # SSH hosts get the desktop's own patched server.
         write_linux_server_metadata(server, app_root)
         if zh_project is not None:

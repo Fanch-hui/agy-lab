@@ -104,7 +104,7 @@ function patchContext(src, replaceOnce) {
 }
 
 function patchParser(src, replaceOnce) {
-  const dashboardImport = "import { isBufferedTailFlush, modelIdentity, resolveRequestSpeed, robustPeakTps, summarizeTtftValues } from './dashboard.mjs';";
+  const dashboardImport = "import { isBufferedTailFlush, modelIdentity, robustPeakTps, summarizeTtftValues } from './dashboard.mjs';";
   src = replaceOnce(src, dashboardImport, `import { modelIdentity, summarizeTtftValues } from './dashboard.mjs';
 import { analyzePureStreamSpeed, isAuxRequest, isBufferedTailFlush } from './lab-speed-core.mjs';
 import { labSpeedModelKey } from './lab-speed-session.mjs';`, 'parser speed imports');
@@ -122,7 +122,7 @@ import { labSpeedModelKey } from './lab-speed-session.mjs';`, 'parser speed impo
 }
 
 function patchHost(src, replaceOnce) {
-  const entry = "import { walFileStamp } from './database.mjs';";
+  const entry = "import { devToolsPortFile } from './paths.mjs';";
   src = replaceOnce(src, entry, `${entry}\nimport { buildLabSpeedSession } from './lab-speed-session.mjs';`, 'host speed imports');
   const oldBreakdown = between(src, 'function buildSessionModelBreakdown(', '\n\nexport function pricedSession(');
   src = replaceOnce(src, oldBreakdown, `function buildSessionModelBreakdown(rows) {

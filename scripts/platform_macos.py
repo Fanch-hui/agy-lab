@@ -173,7 +173,8 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         run(*asar, "extract", original_resources / "app.asar", app_root)
         install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh)
         if linux_server is not None:
-            bundle_linux_server(linux_server, version, resources, app_root)
+            bundle_linux_server(linux_server, version, resources, app_root,
+                                powertools_scope_bridge=powertools_project is not None)
         make_launcher(staged, version, arch)
         server = resources / "bin" / "language_server"
         if arch == "x64":
@@ -181,7 +182,7 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         else:
             patch_login(server)
             patch_context_cap(server)
-        renderer_source = patch_renderer(server)
+        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         if powertools_project is not None:

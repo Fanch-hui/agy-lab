@@ -47,7 +47,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   macAutoRelaunch: false,
   autoCheckUpdates: false,
   autoInstallUpdates: false,
-  bundledRules: false,
   externalSubagents: false,
   stageUpdates: false,
   efficientIO: false,
@@ -214,7 +213,13 @@ async function adaptBackendModules(libDir) {
       '  function pollCodexWorkerCompletion() {\n    if (labMode || !codexQuotaEnabled() || isRemoteSshEnvironment({ platform, env, wsl })) {',
       'native-host.mjs pollCodexWorkerCompletion',
     );
-    const labRpcGuard = `        if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow|sync)\\./.test(request.method)) {
+    src = replaceOnce(
+      src,
+      'delete globalThis.__agyCompatibilityError;try{delete globalThis.__agyScopeExports;}catch{}',
+      'delete globalThis.__agyCompatibilityError;if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}',
+      'native-host.mjs keep build-time scope bindings on reinjection',
+    );
+    const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow|sync)\\./.test(request.method)) {
           if (request.method === 'update.check' || request.method === 'update.autoCheck') reply = { status: 'current', version: pluginVersion, labManaged: true };
           else if (request.method === 'update.status') reply = { status: 'idle', labManaged: true };
           else if (request.method === 'update.dismiss' || request.method === 'update.localizeNotes') reply = { ok: true, notes: '', labManaged: true };
@@ -242,7 +247,7 @@ async function adaptBackendModules(libDir) {
             : { ok: false, suggestion: '', skipped: true, labManaged: true, error: '自定义 AI 供应商已由 AGY Lab 原生模型连接管理替代' };
         }
         else if (request.method === 'state') {`;
-    src = replaceOnce(src, "        if (request.method === 'state') {", labRpcGuard, 'native-host.mjs labMode RPC guard');
+    src = replaceOnce(src, "        else if (request.method === 'state') {", labRpcGuard, 'native-host.mjs labMode RPC guard');
     src = replaceOnce(
       src,
       `      const port = Number(readFileSync(activePortFile, 'utf8').split('\\n')[0]);
@@ -278,6 +283,12 @@ async function adaptBackendModules(libDir) {
 async function adaptFrontendModules(libDir) {
   // Zero outgoing CascadeConfig mutation & no side-question fork bypass.
   await patchFile(path.join(libDir, 'native-client.js'), src => {
+    src = replaceOnce(
+      src,
+      'const forceRefresh = Boolean(opts?.forceRefresh);',
+      'const forceRefresh = !globalThis.__agyLabManaged && Boolean(opts?.forceRefresh);',
+      'native-client.js disable forced cloud quota refresh',
+    );
     src = replaceOnce(
       src,
       '  function configureRequest(base) {\n    const config=tc(I.CascadeConfigSchema,base);',
@@ -340,7 +351,7 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       '      for(const sec of sections){\n        if(!trimmedQuery&&sec.category!==activeCat)continue;',
-      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync']);\n      const labHiddenItems=new Set(['bundledRules','externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&(sec.category==='beta'||labHiddenSections.has(sec.id)))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
+      "      const labHiddenSections=new Set(['accounts-switch','accounts-proxy','system-macos','system-context','system-sync']);\n      const labHiddenItems=new Set(['externalSubagents','stageUpdates','efficientIO','autoAllow','contextRing','composerQuota']);\n      for(const sec of sections){\n        if(globalThis.__agyLabManaged&&(sec.category==='beta'||labHiddenSections.has(sec.id)))continue;\n        if(!trimmedQuery&&sec.category!==activeCat)continue;",
       'native-panels.js hide conflicting sections',
     );
     src = replaceOnce(
@@ -428,12 +439,15 @@ async function adaptFrontendModules(libDir) {
       '    function needsBackgroundQuotaSync() {\n      if (globalThis.__agyLabManaged) return false;',
       'native-ui.js disable background quota polling',
     );
-    src = replaceOnce(
-      src,
-      '        .then(() => adapter.service().retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {}))',
-      '        .then(() => adapter.service().retrieveUserQuotaSummary(!globalThis.__agyLabManaged && isForce ? { forceRefresh: true } : {}))',
-      'native-ui.js disable forced cloud quota refresh',
-    );
+    for (const [service, args] of [
+      ['svc', 'isForce ? { forceRefresh: true } : {}'],
+      ['adapter', 'isForce ? { forceRefresh: true } : {}'],
+      ['ccs', 'Boolean(isForce)'],
+    ]) {
+      const call = `return ${service}.retrieveUserQuotaSummary(`;
+      src = replaceOnce(src, `${call}${args});`, `${call}!globalThis.__agyLabManaged && ${args});`,
+        `native-ui.js disable forced cloud quota refresh (${service})`);
+    }
     src = replaceOnce(
       src,
       '    function loadProxyStatus() {',

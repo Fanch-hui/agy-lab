@@ -15,6 +15,26 @@ export const REMOVED_LIB_FILES = [
 ];
 
 export const STUBBED_LIB_MODULES = Object.freeze({
+  'native-scope-bridge.mjs': `async function evaluate(client, expression, contextId) {
+  const response = await client.send('Runtime.evaluate', { expression, returnByValue: true, contextId });
+  if (response?.exceptionDetails) throw new Error('Antigravity compatibility: renderer context unavailable');
+  return response?.result?.value;
+}
+export async function exportClosedBundleScope(client, { contextId } = {}) {
+  const exported = await evaluate(client, 'Object.keys(globalThis.__agyScopeExports || {}).length', contextId);
+  if (!exported) throw new Error('Antigravity compatibility: build-time scope bridge is unavailable');
+  return { ok: true, exported };
+}
+export async function installClosedBundleHooks(client, rawNames = [], { contextId } = {}) {
+  const names = [...new Set((Array.isArray(rawNames) ? rawNames : []).filter(name =>
+    typeof name === 'string' && /^[A-Za-z_$][\\w$]{0,63}$/.test(name)))].slice(0, 16);
+  if (!names.length) return { ok: true, hooked: [], reused: [] };
+  const reused = await evaluate(client, JSON.stringify(names) +
+    '.filter(name => Object.hasOwn(globalThis.__agyScopeTrampolines || {}, name))', contextId);
+  if (!Array.isArray(reused)) throw new Error('Antigravity compatibility: build-time hooks unavailable');
+  return { ok: reused.length > 0, hooked: [], reused, failed: names.filter(name => !reused.includes(name)) };
+}
+`,
   'accounts.mjs': `export function createAccountsStore() {
   return {
     canRecordQuota: (_email, { multiAccountEnabled = false } = {}) => !multiAccountEnabled,
