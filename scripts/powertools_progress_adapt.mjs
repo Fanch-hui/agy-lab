@@ -7,6 +7,12 @@ function patchHost(src, replaceOnce) {
             const labActivityStamp = globalThis.__agyLabExternalActivity?.fingerprintFor(cid) ?? '';`, 'external progress snapshot');
   src = replaceOnce(src, 'JSON.stringify([filesStamp, execStamp, pricingMode, date, fxRates])',
     'JSON.stringify([filesStamp, execStamp, labActivityStamp, pricingMode, date, fxRates])', 'external progress cache stamp');
+  // A cached local snapshot can already contain a newer activity from the external model stream.
+  src = replaceOnce(src, 'const syncedProg = applyLocalSilentActivity(cached.payload.progress, ex, Date.now());',
+    `const cachedProgress = cached.payload.progress;
+              const syncedProg = ex?.live?.lastActivityAtMs < cachedProgress?.silentSinceMs
+                ? cachedProgress
+                : applyLocalSilentActivity(cachedProgress, ex, Date.now());`, 'cached local progress activity');
   return replaceOnce(src, 'parseSessionData(cid, { includeSessions: false, strict: true, execution: request.execution })',
     'parseSessionData(cid, { includeSessions: false, strict: true, execution: request.execution, labActivity })', 'local session progress');
 }
@@ -62,4 +68,6 @@ export async function adaptExternalProgress(libDir, { patchFile, replaceOnce }) 
     ['progress.mjs', patchProgress], ['native-panels.js', patchPanels]]) {
     await patchFile(path.join(libDir, name), source => patch(source, replaceOnce));
   }
+  await patchFile(path.join(libDir, 'native-ui.js'), src =>
+    replaceOnce(src, 'prog.silentSinceMs !== actMs', 'actMs > prog.silentSinceMs', 'unchanged progress activity'));
 }
