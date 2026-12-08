@@ -222,6 +222,56 @@ async function socksFixture(t, origin, requestSize = 10) {
   return { ...await listening(t, server), exchanges };
 }
 
+test('CONNECT success followed by FIN preserves the origin TLS error without trying another route', TIME_LIMIT, async t => {
+  const server = http.createServer();
+  server.on('connect', (_request, socket) => {
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    onSocketBytes(socket, 1, () => socket.end());
+  });
+  const first = await listening(t, server);
+  let alternateHits = 0;
+  const alternate = await listening(t, net.createServer(socket => { alternateHits++; socket.end(); }));
+  const options = useRoutes(t, () => [first, alternate].map(({ url }) => ({ type: 'http', url })));
+  await assert.rejects(proxyFetch(`https://${first.authority}/never`, {}, options), error => (
+    fetchFailsWith('ECONNRESET')(error) &&
+    error.cause.message === 'Client network socket disconnected before secure TLS connection was established'
+  ));
+  await nextTurn();
+  assert.equal(alternateHits, 0);
+});
+
+test('SOCKS5 success followed by FIN fails the origin TLS handshake', TIME_LIMIT, async t => {
+  const proxy = await listening(t, net.createServer(socket => {
+    onSocketBytes(socket, 3, () => {
+      socket.write(Buffer.from([5, 0]));
+      onSocketBytes(socket, 10, () => socket.end(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 80])));
+    });
+  }));
+  const options = useProxy(t, `socks5://${proxy.authority}`, 'socks5');
+  await assert.rejects(proxyFetch(`https://${proxy.authority}/never`, {}, options), fetchFailsWith('ECONNRESET'));
+  await nextTurn();
+});
+
+test('HTTPS proxy TLS FIN returns ECONNRESET or falls back to the next proxy', TIME_LIMIT, async t => {
+  let secureProxyHits = 0;
+  const first = await listening(t, net.createServer(socket => {
+    onSocketBytes(socket, 1, () => { secureProxyHits++; socket.end(); });
+  }));
+  const origin = await listening(t, http.createServer((_request, response) => response.end('fallback fixture')));
+  const alternate = await forwardingProxy(t, origin);
+  const secureRoute = { type: 'https', url: `https://${first.authority}` };
+  const onlySecure = useRoutes(t, () => secureRoute);
+  await assert.rejects(proxyFetch(`${origin.url}/never`, {}, onlySecure), fetchFailsWith('ECONNRESET'));
+  await nextTurn();
+
+  const options = useRoutes(t, () => [secureRoute, { type: 'http', url: alternate.url }]);
+  const url = `${origin.url}/fallback`;
+  assert.equal(await (await proxyFetch(url, {}, options)).text(), 'fallback fixture');
+  await nextTurn();
+  assert.equal(secureProxyHits, 2);
+  assert.deepEqual(alternate.seen.map(request => request.url), [url]);
+});
+
 test('SOCKS5 uses unauthenticated negotiation and consumes the complete bound address', TIME_LIMIT, async t => {
   const origin = await listening(t, http.createServer((request, response) => response.end(request.url)));
   const proxy = await socksFixture(t, origin);
@@ -292,6 +342,26 @@ test('canceling Fetch closes a pending CONNECT before it sends the origin reques
   assert.equal(await Promise.race([pending.promise, result]), proxy.authority);
   controller.abort();
   await Promise.all([closed.promise, result]);
+});
+
+test('canceling Fetch during origin TLS wins over a later FIN', TIME_LIMIT, async t => {
+  const hello = Promise.withResolvers();
+  const server = http.createServer();
+  server.once('connect', (_request, socket) => {
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    onSocketBytes(socket, 1, ([recordType]) => hello.resolve({ socket, recordType }));
+  });
+  const proxy = await listening(t, server);
+  const options = useProxy(t, proxy.url);
+  const controller = new AbortController();
+  const result = assert.rejects(proxyFetch(`https://${proxy.authority}/never`, { signal: controller.signal }, options),
+    { name: 'AbortError' });
+  const { socket, recordType } = await Promise.race([hello.promise, result]);
+  assert.equal(recordType, 22); // TLS handshake record
+  controller.abort();
+  socket.end();
+  await result;
+  await nextTurn();
 });
 
 test('network failures keep their cause and provider retries use the same proxied POST', TIME_LIMIT, async t => {

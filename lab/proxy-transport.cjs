@@ -71,6 +71,8 @@ async function openRoutedRequest(open, target, routes, options, callback) {
       await once(request, 'socket');
       return request;
     } catch (error) {
+      // The discarded candidate may still emit errors during teardown.
+      request.on('error', () => {});
       request.destroy();
       options.signal?.throwIfAborted();
       if (!isProxyConnectFailure(error)) throw error;
@@ -217,7 +219,7 @@ function sendRequest(target, routes, pool, init) {
         reject(httpResponseError(error, incoming.statusCode));
       }
     }).then(req => {
-      req.once('error', reject);
+      req.on('error', reject);
       req.end(body);
     }).catch(reject);
   });

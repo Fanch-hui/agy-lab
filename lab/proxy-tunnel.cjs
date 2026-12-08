@@ -41,7 +41,17 @@ function abortError(signal) {
   return connectionError('Proxy tunnel establishment aborted', 'ABORT_ERR');
 }
 
-function waitForSocket(socket, signal, event, read = () => socket) {
+function trackSocketError(socket) {
+  let failed;
+  const onError = error => { failed ??= error; };
+  socket.on('error', onError);
+  return {
+    get error() { return failed; },
+    release() { socket.off('error', onError); },
+  };
+}
+
+function waitForSocket(socket, signal, event, guard, read = () => socket) {
   return new Promise((resolve, reject) => {
     function finish(error, value) {
       socket.off(event, onReady);
@@ -66,19 +76,22 @@ function waitForSocket(socket, signal, event, read = () => socket) {
 
     socket.on(event, onReady);
     socket.once('error', onError);
-    socket.once('end', onClose);
+    // Node emits its own TLS error after 'end' if the handshake is incomplete.
+    const waitingForTls = event === 'secureConnect';
+    if (!waitingForTls) socket.once('end', onClose);
     socket.once('close', onClose);
     signal.addEventListener('abort', onAbort, { once: true });
     if (signal.aborted) onAbort();
-    else if (socket.destroyed || socket.readableEnded) onClose();
+    else if (guard.error) onError(guard.error);
+    else if (socket.destroyed || (!waitingForTls && socket.readableEnded)) onClose();
     else if (event === 'readable') onReady();
   });
 }
 
-function readConnectHead(socket, signal) {
+function readConnectHead(socket, signal, guard) {
   const head = Buffer.allocUnsafe(MAX_CONNECT_HEAD);
   let length = 0;
-  return waitForSocket(socket, signal, 'readable', () => {
+  return waitForSocket(socket, signal, 'readable', guard, () => {
     const size = Math.min(socket.readableLength, head.length - length);
     if (!size) return null;
     const chunk = socket.read(size);
@@ -97,11 +110,11 @@ function readConnectHead(socket, signal) {
   });
 }
 
-async function openHttpConnectTunnel(socket, target, signal) {
+async function openHttpConnectTunnel(socket, target, signal, guard) {
   const host = target.family === 6 ? `[${target.host}]` : target.host;
   const authority = `${host}:${target.port}`;
   socket.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
-  const head = await readConnectHead(socket, signal);
+  const head = await readConnectHead(socket, signal, guard);
   const status = /^HTTP\/1\.[01] (\d{3})(?: [^\r\n]*)?\r\n/.exec(head);
   if (!status) throw connectionError('Invalid HTTP proxy response');
   const statusCode = Number(status[1]);
@@ -128,8 +141,8 @@ function socksAddress({ host, family }) {
   return Buffer.concat([Buffer.from([3, name.length]), name]);
 }
 
-async function openSocks5Tunnel(socket, target, signal) {
-  const read = size => waitForSocket(socket, signal, 'readable', () => socket.read(size));
+async function openSocks5Tunnel(socket, target, signal, guard) {
+  const read = size => waitForSocket(socket, signal, 'readable', guard, () => socket.read(size));
   socket.write(Buffer.from([5, 1, 0]));
   const [version, method] = await read(2);
   if (version !== 5 || method !== 0) throw connectionError('SOCKS5 proxy did not accept unauthenticated negotiation');
@@ -163,13 +176,14 @@ async function connectProxy(proxy, target, tlsOptions, signal) {
   const secureProxy = proxy.type === 'https';
   const socket = secureProxy ? connectTls(proxy, undefined, tlsOptions)
     : net.connect({ host: proxy.host, port: proxy.port, keepAlive: true });
+  const guard = trackSocketError(socket);
   try {
-    await waitForSocket(socket, signal, secureProxy ? 'secureConnect' : 'connect');
+    await waitForSocket(socket, signal, secureProxy ? 'secureConnect' : 'connect', guard);
     if (target) {
       const handshake = proxy.type === 'socks5' ? openSocks5Tunnel : openHttpConnectTunnel;
-      await handshake(socket, target, signal);
+      await handshake(socket, target, signal, guard);
     }
-    return socket;
+    return { socket, guard };
   } catch (error) {
     socket.destroy();
     // Nothing but proxy negotiation has been sent. Never classify origin TLS failures as proxy failures.
@@ -178,11 +192,15 @@ async function connectProxy(proxy, target, tlsOptions, signal) {
   }
 }
 
-async function connectOriginTls(target, socket, tlsOptions, signal) {
+async function connectOriginTls(target, { socket, guard: proxyGuard }, tlsOptions, signal) {
   let secureSocket;
   try {
+    if (proxyGuard.error) throw proxyGuard.error;
     secureSocket = connectTls(target, socket, tlsOptions);
-    return await waitForSocket(secureSocket, signal, 'secureConnect');
+    const guard = trackSocketError(secureSocket);
+    await waitForSocket(secureSocket, signal, 'secureConnect', guard);
+    proxyGuard.release();
+    return { socket: secureSocket, guard };
   } catch (error) {
     secureSocket?.destroy();
     socket.destroy();
@@ -208,16 +226,21 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
         const signals = [this.#pending.signal, AbortSignal.timeout(timeoutMs)];
         if (options.tunnelSignal) signals.push(options.tunnelSignal);
         signal = AbortSignal.any(signals);
-        const socket = await connectProxy(proxy, target, tlsOptions, signal);
-        return !forward && secureTarget ? connectOriginTls(target, socket, tlsOptions, signal) : socket;
+        const established = await connectProxy(proxy, target, tlsOptions, signal);
+        return !forward && secureTarget ? connectOriginTls(target, established, tlsOptions, signal) : established;
       };
-      connect().then(socket => {
-        if (signal.aborted) {
+      connect().then(({ socket, guard }) => {
+        const error = signal.aborted ? abortError(signal) : guard.error;
+        if (error) {
           socket.destroy();
-          callback(abortError(signal));
-        } else {
-          callback(null, socket);
+          callback(error);
+          return;
         }
+        callback(null, socket);
+        // ClientRequest attaches its socket error listener on the next tick.
+        process.nextTick(() => {
+          if (!socket.destroyed && socket.listenerCount('error') > 1) guard.release();
+        });
       }, callback);
     }
 

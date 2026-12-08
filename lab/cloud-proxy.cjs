@@ -72,7 +72,7 @@ async function fetchExperimentCatalogue({ upstream, transport, inventory }, requ
   try {
     const incoming = await new Promise((resolve, reject) => {
       transport.request(target, { method: 'POST', headers, signal }, resolve).then(outgoing => {
-        outgoing.once('error', reject);
+        outgoing.on('error', reject);
         outgoing.end(body);
       }, reject);
     });
