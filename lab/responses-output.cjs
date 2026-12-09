@@ -5,20 +5,24 @@ const { RESPONSE_SERVICE_TIERS } = require('./subscription-speed.cjs');
 
 const { responseFrames, responseChunk, responseMetadataTracker } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
+const { responseOutputDiagnostics } = require('./responses-diagnostics.cjs');
 
 const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
+const MESSAGE_TEXT_FIELDS = new Map([['output_text', 'text'], ['refusal', 'refusal']]);
 const DELTA_TYPES = new Map([
   ['response.output_text.delta', 'output_text'],
   ['response.refusal.delta', 'refusal'],
   ['response.reasoning_summary_text.delta', 'summary_text'],
   ['response.reasoning_text.delta', 'reasoning_text'],
 ]);
+const MESSAGE_DONE_EVENTS = new Set([
+  'response.output_text.done', 'response.refusal.done', 'response.content_part.done', 'response.output_item.done',
+]);
 // Reports may be shared. Record protocol names only, never an arbitrary upstream string.
 const REPORTABLE_EVENTS = new Set([
   ...DELTA_TYPES.keys(), 'error', 'response.created', 'response.queued', 'response.in_progress',
   'response.completed', 'response.incomplete', 'response.failed',
-  'response.output_item.added', 'response.output_item.done', 'response.content_part.added',
-  'response.content_part.done', 'response.output_text.done', 'response.refusal.done',
+  'response.output_item.added', 'response.content_part.added', ...MESSAGE_DONE_EVENTS,
   'response.reasoning_summary_part.added', 'response.reasoning_summary_part.done',
   'response.reasoning_summary_text.done', 'response.reasoning_text.done',
   'response.function_call_arguments.delta', 'response.function_call_arguments.done',
@@ -88,7 +92,7 @@ function isVisibleText(part) {
 }
 
 function partKey(kind, outputIndex, partIndex) {
-  // Compatible providers sometimes omit both indices from deltas.
+  // Compatible providers sometimes omit both indices.
   if (!Number.isInteger(outputIndex) || !Number.isInteger(partIndex)) return kind;
   return `${outputIndex}:${partIndex}:${kind}`;
 }
@@ -98,20 +102,21 @@ function partKey(kind, outputIndex, partIndex) {
 function snapshotText(output, streamed, openai) {
   const parts = [];
   for (const [outputIndex, item] of output.entries()) {
-    const wasStreamed = (kind, index) => streamed.has(kind) || streamed.has(partKey(kind, outputIndex, index));
+    const add = (kind, index, text) => {
+      const key = partKey(kind, outputIndex, index);
+      if (!streamed.has(kind) && !streamed.has(key)) parts.push(textPart(kind, text));
+    };
     if (item.type === 'message') {
       for (const [index, part] of (item.content || []).entries()) {
-        if (wasStreamed(part.type, index)) continue;
-        if (part.type === 'output_text') parts.push(textPart(part.type, part.text));
-        if (part.type === 'refusal') parts.push(textPart(part.type, part.refusal));
+        const field = MESSAGE_TEXT_FIELDS.get(part.type);
+        if (field) add(part.type, index, part[field]);
       }
     } else if (item.type === 'reasoning') {
       const summary = item.summary || [];
       const content = summary.length || openai ? summary : item.content || [];
       for (const [index, part] of content.entries()) {
-        if (wasStreamed(part.type, index)) continue;
         if (part.type === 'summary_text' || (!openai && part.type === 'reasoning_text')) {
-          parts.push(textPart(part.type, part.text));
+          add(part.type, index, part.text);
         }
       }
     }
@@ -119,7 +124,51 @@ function snapshotText(output, streamed, openai) {
   return parts;
 }
 
-async function emitCompleted(response, onChunk, { openai }, { streamed, hasText, usage }) {
+function recordDoneText(type, event, done) {
+  const add = (kind, index, text) => {
+    if (typeof text !== 'string' || !text.trim()) return;
+    const key = partKey(kind, event.output_index, index);
+    const outputIndex = key === kind ? undefined : event.output_index;
+    done.set(key, { kind, outputIndex, index, text });
+  };
+  const addPart = (part, index) => {
+    const field = MESSAGE_TEXT_FIELDS.get(part?.type);
+    if (field) add(part.type, index, part[field]);
+  };
+  switch (type) {
+    case 'response.output_text.done':
+      add('output_text', event.content_index, event.text);
+      break;
+    case 'response.refusal.done':
+      add('refusal', event.content_index, event.refusal);
+      break;
+    case 'response.content_part.done':
+      addPart(event.part, event.content_index);
+      break;
+    case 'response.output_item.done':
+      if (event.item?.type === 'message' && Array.isArray(event.item.content)) event.item.content.forEach(addPart);
+      break;
+  }
+}
+
+function recoverDoneText(done) {
+  const indexed = [];
+  const indexedKinds = new Set();
+  for (const part of done.values()) {
+    if (part.outputIndex === undefined) continue;
+    indexed.push(part);
+    indexedKinds.add(part.kind);
+  }
+  indexed.sort((a, b) => a.outputIndex - b.outputIndex || a.index - b.index);
+  const recovered = indexed.map(({ text }) => ({ text }));
+  // Without indices, a full-text event may be a copy of any indexed event of the same kind.
+  for (const { kind, outputIndex, text } of done.values()) {
+    if (outputIndex === undefined && !indexedKinds.has(kind)) recovered.push({ text });
+  }
+  return recovered;
+}
+
+async function emitCompleted(response, onChunk, { openai }, { streamed, done, hasText, usage }) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
@@ -133,8 +182,13 @@ async function emitCompleted(response, onChunk, { openai }, { streamed, hasText,
     const status = ['queued', 'in_progress', 'incomplete', 'cancelled'].includes(response.status) ? response.status : 'unknown';
     throw new Error(`The model response did not complete: ${status}`);
   }
-  const text = snapshotText(response.output || [], streamed, openai);
-  if (reason === 'STOP' && !parts.length && !hasText && !text.some(isVisibleText)) throw emptyModelOutputError();
+  let text = snapshotText(response.output || [], streamed, openai);
+  // A done frame is recovery data for an otherwise empty successful result, not an additional reply.
+  if (reason === 'STOP' && !parts.length && !hasText && !text.some(isVisibleText)) {
+    const recovered = recoverDoneText(done);
+    if (!recovered.length) throw emptyModelOutputError();
+    text = [...text.filter(part => part.thought), ...recovered];
+  }
   if (text.length) await onChunk(responseChunk(text));
   await onChunk(responseChunk(parts, reason));
   if (usage) await onChunk({ usageMetadata: usage.metadata });
@@ -177,14 +231,17 @@ async function emitDelta(type, event, onChunk, openai, streamed) {
   if (!kind || (openai && kind === 'reasoning_text')) return;
   const part = textPart(kind, event.delta);
   const index = kind === 'summary_text' ? event.summary_index : event.content_index;
-  if (part.text) streamed.add(partKey(kind, event.output_index, index));
+  const visible = isVisibleText(part);
+  if (part.thought ? part.text : visible) streamed.add(partKey(kind, event.output_index, index));
   await onChunk(responseChunk([part]));
-  return isVisibleText(part);
+  return visible;
 }
 
 async function readResponses(response, onChunk, options) {
   const { openai, formatError, apiKey, signal, fallbackModel } = options;
   const streamed = new Set();
+  const done = new Map();
+  const outputDiagnostics = responseOutputDiagnostics();
   const observeUsage = usageTracker(options.onUsage);
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
@@ -193,6 +250,7 @@ async function readResponses(response, onChunk, options) {
   let end = 'EOF';
   let usage;
   let problem;
+  let completedOutput;
   let hasText = false;
   try {
     for await (const frame of responseFrames(response)) {
@@ -222,10 +280,16 @@ async function readResponses(response, onChunk, options) {
           throw new Error('The model provider returned a response without a valid output list');
         }
         // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
-        return await emitCompleted(snapshot, emit, options, { streamed, hasText, usage });
+        completedOutput = snapshot.output;
+        return await emitCompleted(snapshot, emit, options, { streamed, done, hasText, usage });
       }
+      outputDiagnostics.observe(type, event);
       emitPhase(type, event, options.onPhase);
-      if (await emitDelta(type, event, emit, openai, streamed)) hasText = true;
+      if (!hasText && MESSAGE_DONE_EVENTS.has(type)) recordDoneText(type, event, done);
+      if (await emitDelta(type, event, emit, openai, streamed) && !hasText) {
+        hasText = true;
+        done.clear();
+      }
       end = 'read_error';
     }
     format ??= 'SSE';
@@ -235,7 +299,11 @@ async function readResponses(response, onChunk, options) {
     if (signal?.aborted || !format) throw error;
     const details = [`format=${format}`];
     if (format === 'SSE') details.push(`last_event=${lastEvent}`);
-    details.push(`end=${error.code === 'MODEL_OUTPUT_EMPTY' ? 'empty_output' : end}`);
+    if (error.code === 'MODEL_OUTPUT_EMPTY') {
+      details.push('end=empty_output', outputDiagnostics.describe(completedOutput, usage?.counts));
+    } else {
+      details.push(`end=${end}`);
+    }
     throw withProviderDetails(error, response, problem, apiKey, details);
   }
 }

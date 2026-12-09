@@ -15,6 +15,7 @@ const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatu
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
 const { requestFor } = require('../lab/responses.cjs');
+const { formatErrorReport } = require('../lab/error-report.cjs');
 
 const CONNECTION_ID = '0f1e2d3c-4b5a-4968-8776-655443322110';
 const GROUP = 'agy-ext-0f1e2d3c4b5a';
@@ -305,7 +306,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
       response.end(reply.body);
       return;
     }
-    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.writeHead(200, { 'content-type': 'text/event-stream', ...reply.headers });
     response.end(reply.events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') + 'data: [DONE]\n\n');
   });
   const origin = await listen(upstream);
@@ -413,15 +414,19 @@ const emptySuccessEvents = {
     { choices: [], usage: { prompt_tokens: 125, completion_tokens: 18 } },
   ],
   responses: [
+    { type: 'synthetic-unrecognized-event', delta: 'synthetic-private-payload' },
     { type: 'response.completed', response: {
-      status: 'completed', output: [], usage: { input_tokens: 125, output_tokens: 18 },
+      status: 'completed', output: [{ type: 'reasoning', encrypted_content: 'synthetic-private-reasoning' }],
+      usage: { input_tokens: 125, output_tokens: 18, output_tokens_details: { reasoning_tokens: 18 } },
     } },
   ],
 };
 
 for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
   test(`rejects an empty ${wireApi} success without retrying or falling back to Google`, async context => {
-    const { proxy, google, provider, connections } = await nativeFixture(context, [{ events }]);
+    const { proxy, google, provider, connections } = await nativeFixture(context, [{
+      events, headers: { 'x-request-id': 'req-empty-output' },
+    }]);
     if (wireApi === 'responses') connections[0].wireApi = wireApi;
     const response = await generation(proxy, {
       model: GROUP,
@@ -434,6 +439,15 @@ for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
     assert.equal(error.status, 'FAILED_PRECONDITION');
     assert.match(error.message, /The model returned no text or tool calls/i);
     assert.match(error.message, /\bMODEL_OUTPUT_EMPTY\b/);
+    if (wireApi === 'responses') {
+      const report = formatErrorReport([{ conversationId: 'synthetic-conversation',
+        fullError: JSON.stringify({ error }) }]);
+      assert.match(report, /end=empty_output · output_shape=list;.*\btext=0;.*\breasoning=1;.*\boutput_tokens=18;reasoning_tokens=18/);
+      assert.match(report, /request_id=req-empty-output/);
+      assert.doesNotMatch(error.message + '\n' + report, /synthetic-private|synthetic-unrecognized/);
+    } else {
+      assert.doesNotMatch(error.message, /output_shape=/);
+    }
     assert.deepEqual(provider.map(call => call.method), ['POST']);
     assert.deepEqual(google, []);
     const [row] = proxy.inventory.snapshot();
@@ -456,7 +470,7 @@ test('retains reported usage and keeps private output out of errors for failed R
   assert.equal(response.status, 400);
   const { error } = await response.json();
   assert.match(error.message, /reported a response error.*HTTP 200/);
-  assert.doesNotMatch(error.message, /private-output|"response"/);
+  assert.doesNotMatch(error.message, /private-output|"response"|output_shape=/);
   const [row] = proxy.inventory.snapshot();
   const [call] = row.recentCalls;
   assert.equal(call.failed, true);

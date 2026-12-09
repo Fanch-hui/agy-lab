@@ -169,6 +169,10 @@ function subscriptionSse(body, contentType = 'text/event-stream') {
   return new Response(body, { headers: { 'content-type': contentType } });
 }
 
+function subscriptionEvents(events) {
+  return subscriptionSse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+}
+
 function replyParts(chunks) {
   return chunks.flatMap(chunk => chunk.candidates?.[0].content.parts ?? []);
 }
@@ -216,13 +220,15 @@ test('rejects empty Responses JSON and reasoning-only SSE completions', async co
   const terminal = { status: 'completed', output: [], usage: { input_tokens: 12, output_tokens: 5 } };
   const replies = [
     Response.json(terminal),
-    subscriptionSse([
+    subscriptionEvents([
       { type: 'response.reasoning_summary_text.delta', delta: 'internal reasoning' },
+      { type: 'response.output_text.delta', delta: ' \n' },
+      { type: 'response.output_text.done', text: ' \n' },
       { type: 'response.completed', response: terminal },
-    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('')),
+    ]),
   ];
   mockUpstream(context, () => replies.shift());
-  for (const parts of [[], [{ text: 'internal reasoning', thought: true }]]) {
+  for (const parts of [[], [{ text: 'internal reasoning', thought: true }, { text: ' \n' }]]) {
     const chunks = [];
     let usage;
     await assert.rejects(generateResponses({ connection: { model: 'fixture', authType: 'siwc' },
@@ -319,11 +325,71 @@ test('uses the SSE event name when subscription data omits its type, with no rep
     type: 'message', role: 'assistant', content: [{ type: 'output_text', text }],
   })) };
   const body = 'data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"delta":"正在检查。"}\n\n' +
+    'data: {"type":"response.output_text.done","text":"正在检查。"}\n\n' +
     `event: response.completed\ndata: ${JSON.stringify({ response })}`;
   const send = mockSubscription(context, [subscriptionSse(body, 'application/json')], chunk => chunks.push(chunk));
   await send();
   assert.deepEqual(replyParts(chunks), [{ text: '正在检查。' }, { text: '已完成' }]);
   assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0].finishReason || []), ['STOP']);
+});
+
+test('uses the terminal text after whitespace-only deltas instead of older done text', async context => {
+  const chunks = [];
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: ' \n' },
+    { type: 'response.output_text.done', output_index: 0, content_index: 0, text: 'Older text' },
+    { type: 'response.output_text.done', output_index: 1, content_index: 0, text: 'Unconfirmed text' },
+    { type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [
+      { type: 'output_text', text: 'Terminal text' },
+    ] }] } },
+  ]);
+  const send = mockSubscription(context, [reply], chunk => chunks.push(chunk));
+  await send();
+  assert.deepEqual(replyParts(chunks), [{ text: ' \n' }, { text: 'Terminal text' }]);
+  assert.equal(chunks.at(-1).candidates[0].finishReason, 'STOP');
+});
+
+test('recovers missing or blank terminal text and refusals from completed parts once', async context => {
+  const chunks = [];
+  const outputText = { type: 'output_text', text: 'Text from done' };
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.done', output_index: 0, content_index: 0, text: outputText.text },
+    { type: 'response.output_text.done', text: outputText.text },
+    { type: 'response.content_part.done', output_index: 0, content_index: 0, part: outputText },
+    { type: 'response.output_item.done', output_index: 1,
+      item: { type: 'message', content: [{ type: 'output_text', text: 'Text from item' }] } },
+    { type: 'response.content_part.done', output_index: 0, content_index: 1,
+      part: { type: 'output_text', text: 'Text from part' } },
+    { type: 'response.refusal.done', refusal: 'Refusal from done' },
+    { type: 'response.completed', response: { status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '\n ' }] }] } },
+  ]);
+  const send = mockSubscription(context, [reply], chunk => chunks.push(chunk));
+  await send();
+  assert.deepEqual(replyParts(chunks), [
+    { text: 'Text from done' }, { text: 'Text from part' }, { text: 'Text from item' }, { text: 'Refusal from done' },
+  ]);
+  assert.equal(chunks.at(-1).candidates[0].finishReason, 'STOP');
+});
+
+test('does not replay done text after failed or incomplete terminal events', async context => {
+  const chunks = [];
+  const done = { type: 'response.output_text.done', text: 'private-done-text' };
+  const failure = { type: 'response.failed', response: { status: 'failed', error: { code: 'model_not_found' } } };
+  const replies = [subscriptionEvents([done, failure]), ...['content_filter', 'max_output_tokens'].map(reason =>
+    subscriptionEvents([done, { type: 'response.incomplete', response: { status: 'incomplete',
+      incomplete_details: { reason }, output: [] } }]))];
+  const send = mockSubscription(context, replies, chunk => chunks.push(chunk));
+  await assert.rejects(send(), error => {
+    assert.match(error.message, /code=model_not_found/);
+    assert.doesNotMatch(error.message, /private-done-text|no text or tool calls/);
+    return true;
+  });
+  assert.deepEqual(chunks, []);
+  await send();
+  await send();
+  assert.deepEqual(replyParts(chunks), []);
+  assert.deepEqual(chunks.map(chunk => chunk.candidates[0].finishReason), ['SAFETY', 'MAX_TOKENS']);
 });
 
 test('preserves explicit subscription failures in JSON and SSE with HTTP 200', async context => {
