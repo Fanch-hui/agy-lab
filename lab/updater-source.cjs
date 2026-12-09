@@ -77,8 +77,8 @@ function detectTargetPath({ platform = process.platform, appPath, execPath = pro
     if (resolved.includes('/AppTranslocation/')) {
       return { path: resolved, translocated: true, relaunch: resolved };
     }
-    const launcher = path.join(resolved, 'Contents', 'MacOS', 'AGYLabLauncher');
-    if (!fs.existsSync(launcher)) return null;
+    const executables = path.join(resolved, 'Contents', 'MacOS');
+    if (![DISPLAY_NAME, 'AGYLabLauncher'].some(name => fs.existsSync(path.join(executables, name)))) return null;
     return { path: resolved, translocated: false, relaunch: resolved };
   }
   if (!execPath) return null;

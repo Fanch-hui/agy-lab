@@ -195,7 +195,7 @@ Lab 启动时把全局规则 `~/.gemini/GEMINI.md` 和全局 Skills 目录链接
 
 ## 本地构建
 
-需要 Python 3.9+、Node.js 22.12+ 和 `@electron/asar`。macOS 构建还需要 Xcode Command Line Tools。
+需要 Python 3.9+、Node.js 22.12+ 和 `@electron/asar`。
 
 1. 在仓库根目录运行 `npm ci` 按锁定版本安装构建工具；也可使用已全局安装并在 `PATH` 中的 `asar`。
 2. 从 [Electron 44.9.1 官方发行页](https://github.com/electron/electron/releases/tag/v44.9.1)获取对应平台的 Electron zip 和 `SHASUMS256.txt`，放进 `build/source/`，将校验清单改名为 `electron-44.9.1-SHASUMS256.txt`。

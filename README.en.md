@@ -189,7 +189,7 @@ Under **MCP & Plugins** in [Desktop Settings](#desktop-settings), select **Separ
 
 ## Local Build
 
-Requires Python 3.9+, Node.js 22.12+, and `@electron/asar`. Building on macOS also requires Xcode Command Line Tools.
+Requires Python 3.9+, Node.js 22.12+, and `@electron/asar`.
 
 1. Run `npm ci` at the repository root to install the locked build tools; alternatively, use a globally installed `asar` on `PATH`.
 2. Download the Electron zip for your platform and `SHASUMS256.txt` from the [official Electron 44.9.1 release page](https://github.com/electron/electron/releases/tag/v44.9.1), place them in `build/source/`, and rename the checksum manifest to `electron-44.9.1-SHASUMS256.txt`.

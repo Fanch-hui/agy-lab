@@ -312,6 +312,19 @@ test('updater-source parses ASAR version, official app bundle, and detects trans
   assert.equal(translocated.translocated, true);
 });
 
+test('locates unified and legacy macOS installations but rejects other bundles', t => {
+  const dir = makeTempDir(t);
+  for (const [layout, executable] of [['unified', 'Antigravity Lab'], ['legacy', 'AGYLabLauncher'], ['unrecognized', 'Electron']]) {
+    const app = path.join(dir, layout, 'Antigravity Lab.app');
+    const executables = path.join(app, 'Contents', 'MacOS');
+    fs.mkdirSync(executables, { recursive: true });
+    fs.writeFileSync(path.join(executables, executable), 'fixture');
+    const appPath = path.join(app, 'Contents', 'Resources', 'app.asar');
+    assert.deepEqual(sourceMod.detectTargetPath({ platform: 'darwin', appPath }),
+      layout === 'unrecognized' ? null : { path: app, translocated: false, relaunch: app });
+  }
+});
+
 test('desktop updater state machine drives native states from check through download, build, and swap', async t => {
   const dir = makeTempDir(t);
   const labDir = path.join(dir, 'lab');
