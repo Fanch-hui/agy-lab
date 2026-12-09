@@ -334,7 +334,7 @@ function patchRiskySections(src, replace) {
     `      if(globalThis.__agyLabManaged){
         const byId=new Map(sections.map(sec=>[sec.id,sec]));
         const chat=byId.get('features-chat');
-        const riskKeys=['stageUpdates','efficientIO','localHtmlPreview','autoAllow'];
+        const riskKeys=['stageUpdates','efficientIO','localHtmlPreview','autoAllow','autoAllowScope','autoAllowTurboOnly'];
         const pick=id=>chat.items.find(it=>it.id===id);
         const option=(id,label,desc)=>({id,search:[label,desc],render:()=>[toggle(id,label,desc)]});
         const group=(id,title,items,resetKeys)=>({id,category:'risky',title,items,resetKeys});
