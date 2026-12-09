@@ -1,0 +1,225 @@
+import path from 'node:path';
+
+const LAB_RISKY_RESET = {
+  stageUpdates: false, efficientIO: false, contextLimit: 0, sessionContextLimit: false,
+  localHtmlPreview: false, includeSafetyMonitor: false, labBackgroundQuotaSync: false,
+  betaThinkingTranslate: false, betaActivityTranslate: false, betaSidebarTitleTranslate: false,
+  betaComposerPredict: false, betaPromptEnhance: false, webdavEnabled: false,
+};
+const NON_PORTABLE = [...Object.keys(LAB_RISKY_RESET), 'labRiskyMigrated', 'updateChannel'];
+
+function patchSettings(src, replace) {
+  src = replace(src, '  ...WEBDAV_DEFAULTS,', '  ...WEBDAV_DEFAULTS,\n  labBackgroundQuotaSync: false,\n  labRiskyMigrated: false,', 'risk settings defaults');
+  src = replace(src, '  return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).map(',
+    `  if (globalThis.__agyLabPowertoolsPaths && raw.labRiskyMigrated !== true) {
+    effective = { ...effective, ...${JSON.stringify(LAB_RISKY_RESET)}, labRiskyMigrated: false };
+  }
+  return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).map(`, 'never activate pre-upgrade risk settings');
+  src = replace(src, '      const syncedPatch = { ...patch };',
+    '      const syncedPatch = { ...patch, ...(globalThis.__agyLabPowertoolsPaths && { labRiskyMigrated: true }) };', 'persist locally opted-in settings');
+  return replace(src, 'new Set([...Object.keys(WEBDAV_DEFAULTS),',
+    `new Set([...Object.keys(WEBDAV_DEFAULTS), ...${JSON.stringify(NON_PORTABLE)},`, 'exclude local opt-ins from import');
+}
+
+function patchProviders(src, replace) {
+  src = replace(src, 'function sanitizeStoredProvider(raw) {',
+    `const getSecretEncryption = () => globalThis.__agyLabPowertoolsPaths?.secretEncryption;
+
+function sanitizeStoredProvider(raw) {`, 'provider encryption helper');
+  src = replace(src, "  const apiKey = typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '';",
+    `  let apiKey = '';
+  if (typeof raw.apiKeyEnc === 'string' && raw.apiKeyEnc) {
+    apiKey = getSecretEncryption()?.decrypt(Buffer.from(raw.apiKeyEnc, 'base64')) ?? '';
+  }`, 'only read encrypted provider keys');
+  src = replace(src, '    const cleanList = providers.map(toStoredRecord);',
+    `    const cleanList = providers.map(provider => {
+      const { apiKey, ...record } = toStoredRecord(provider);
+      return apiKey ? { ...record, apiKeyEnc: getSecretEncryption().encrypt(apiKey).toString('base64') } : record;
+    });`, 'encrypt provider keys before persistence');
+  const baseUrl = `    const rawBaseUrl = input.baseUrl === undefined
+      ? (existing ? existing.baseUrl : DEFAULT_BASE_URLS[protocol])
+      : input.baseUrl;`;
+  src = replace(src, `${baseUrl}\n    const endpoint`, '    const endpoint', 'move provider endpoint validation');
+  src = replace(src, `    let apiKey;
+    if (input.apiKey === undefined) {
+      apiKey = existing ? existing.apiKey : '';`,
+    `${baseUrl}
+    const target = validateAiEndpoint({ protocol, baseUrl: rawBaseUrl, apiKey: '', requireKeyForRemote: false });
+    if (!target.ok) return { ok: false, code: target.code, error: target.error };
+    const sameTarget = existing?.protocol === protocol && existing.baseUrl === target.baseUrl;
+    let apiKey;
+    if (input.apiKey === undefined) {
+      apiKey = sameTarget ? existing.apiKey : '';`, 'bind saved provider key to the endpoint');
+  return replace(src, `    const endpoint = validateAiEndpoint({
+      protocol,
+      baseUrl: rawBaseUrl,`,
+    `    if (apiKey && !getSecretEncryption()?.isAvailable()) {
+      return { ok: false, code: 'encryption-unavailable', error: 'Secure key encryption is unavailable' };
+    }
+    const endpoint = validateAiEndpoint({
+      protocol,
+      baseUrl: target.baseUrl,`, 'fail closed when provider key storage is unavailable');
+}
+
+function patchHost(src, replace, disabled) {
+  src = replace(src, 'globalThis.__agyDefaultSettings=${JSON.stringify(DEFAULT_SETTINGS)};',
+    'globalThis.__agyDefaultSettings=${JSON.stringify(globalThis.__agyLabPowertoolsPaths ? { ...DEFAULT_SETTINGS, overviewCodexQuota: true, ...' + JSON.stringify(disabled) + ' } : DEFAULT_SETTINGS)};',
+    'inject effective Lab defaults');
+  src = replace(src, 'localHtmlPreview, getSidecarOrigin, getAllowedWorkspaceRoots:',
+    'localHtmlPreview, getSidecarOrigin, ensureLocalHtmlPreview, stopLocalHtmlPreview, getAllowedWorkspaceRoots:', 'preview services');
+  src = replace(src, '    if (!cur.enabled || !cur.localHtmlPreview) localHtmlPreview?.clear();',
+    '    if (!cur.enabled || !cur.localHtmlPreview) { localHtmlPreview?.clear(); stopLocalHtmlPreview?.(); }', 'revoke HTML preview');
+  src = replace(src, '          const sidecarOrigin = getSidecarOrigin?.();',
+    `          await ensureLocalHtmlPreview?.(() => {
+            const current = settings.get();
+            return current.enabled && current.localHtmlPreview;
+          });
+          checkEnabled();
+          const sidecarOrigin = getSidecarOrigin?.();`, 'start preview only on registration');
+  src = replace(src, '  const resolveProviderEndpoint = request => {',
+    `  const toPublicAiProvider = ({ apiKey, ...provider }) => ({ ...provider, hasApiKey: Boolean(apiKey) });
+  const resolveProviderEndpoint = request => {`, 'keep saved provider keys in the host');
+  src = replace(src, '      apiKey = request.apiKey !== undefined ? request.apiKey : saved.apiKey;',
+    `      apiKey = request.apiKey;
+      if (apiKey === undefined && saved.apiKey) {
+        const target = aiProvider.validateAiEndpoint({ protocol, baseUrl, apiKey: '', requireKeyForRemote: false });
+        if (!target.ok) return target;
+        if (protocol.trim().toLowerCase() !== saved.protocol || target.baseUrl !== saved.baseUrl) {
+          return { ok: false, code: 'endpoint-changed-key-required', error: 'Endpoint changed; enter an API key for the new endpoint' };
+        }
+        apiKey = saved.apiKey;
+      }`, 'reject saved key use with endpoint overrides');
+  for (const [before, after] of [
+    ['providers: aiProviders.list()','providers: aiProviders.list().map(toPublicAiProvider)'],
+    ['provider: saved.provider, providers: saved.providers','provider: toPublicAiProvider(saved.provider), providers: saved.providers.map(toPublicAiProvider)'],
+    ['providers: removedRes.providers,','providers: removedRes.providers.map(toPublicAiProvider),'],
+  ]) src = replace(src, before, after, 'sanitize provider RPC reply');
+  return src;
+}
+
+function patchWebdav(src, replace) {
+  src = replace(src, "settings.enabled && settings.updateChannel === 'beta' && settings.webdavEnabled",
+    "settings.enabled && (globalThis.__agyLabPowertoolsPaths || settings.updateChannel === 'beta') && settings.webdavEnabled", 'WebDAV Lab runtime consent');
+  src = replace(src, "!current.enabled || current.updateChannel !== 'beta'",
+    "!current.enabled || (!globalThis.__agyLabPowertoolsPaths && current.updateChannel !== 'beta')", 'WebDAV Lab configuration');
+  src = replace(src, '  async function run(action, args, owner) {',
+    "  const credentialScope = (endpoint, username) => JSON.stringify([endpoint.server.href, username]);\n  async function run(action, args, owner) {", 'WebDAV credential identity');
+  const start = '    const target = endpoint(current);';
+  const end = '    const client = createWebdavClient(target,';
+  const range = src.slice(src.indexOf(start), src.indexOf(end));
+  if (!range.startsWith(start) || range.split('target.origin').length !== 10) {
+    throw new Error('Agy Powertools adaptation anchor mismatch (WebDAV credential operations)');
+  }
+  src = replace(src, range,
+    range.replace(start, `${start}\n    const targetScope = credentialScope(target, current.webdavUsername);`).replaceAll('target.origin', 'targetScope'),
+    'bind WebDAV password use to server and username');
+  src = replace(src, 'webdavEndpoint(current.webdavUrl).origin',
+    'credentialScope(webdavEndpoint(current.webdavUrl), current.webdavUsername)', 'previous WebDAV credential scope');
+  return replace(src, 'endpoint(next).origin', 'credentialScope(endpoint(next), next.webdavUsername)', 'next WebDAV credential scope');
+}
+
+export async function adaptRiskyBackend(libDir, { patchFile, replaceOnce, labDisabledSettings }) {
+  const patch = (file, fn) => patchFile(path.join(libDir, file), fn);
+  await patch('settings.mjs', src => patchSettings(src, replaceOnce));
+  await patch('ai-providers-store.mjs', src => patchProviders(src, replaceOnce));
+  await patch('safety-monitor.mjs', src => replaceOnce(src, '    if (includeCliUsage) {',
+    '    if (false && includeCliUsage) {', 'only read Lab safety monitor logs'));
+  await patch('prompt-enhancer.mjs', src => replaceOnce(src, '    const contextBundle = await collectWorkspaceContext({',
+    `    if (globalThis.__agyLabPowertoolsPaths) {
+      includeContext = false;
+      includeHistory = false;
+      includeGlobalRules = false;
+    }
+    const contextBundle = await collectWorkspaceContext({`, 'Lab prompt enhancement only sends the draft'));
+  await patch('ai-provider.mjs', src => replaceOnce(src, '      const nextUrl = new URL(location, currentUrl);',
+    `      const nextUrl = new URL(location, currentUrl);
+      if (nextUrl.origin !== currentUrl.origin) throw new Error('AI endpoint cannot redirect to another origin');`, 'do not redirect AI requests across origins'));
+  await patch('webdav-client.mjs', src => replaceOnce(src, "    if (authority.includes('@') || url.username || url.password) throw new Error();",
+    `    if (authority.includes('@') || url.username || url.password) throw new Error();
+    if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new Error();`, 'require TLS for non-local WebDAV'));
+  await patch('webdav-sync.mjs', src => patchWebdav(src, replaceOnce));
+  await patch('native-host.mjs', src => patchHost(src, replaceOnce, labDisabledSettings));
+}
+
+function patchProviderEditor(src, replace) {
+  src = replace(src, "R.useState(()=>provider?.apiKey||'')", "R.useState('')", 'do not repopulate saved provider keys');
+  src = replace(src, "setApiKey(provider?.apiKey||'');", "setApiKey('');", 'clear key input on open');
+  const before = "            apiKey:String(apiKey||'').trim(),\n";
+  if (src.split(before).length !== 4) throw new Error('Agy Powertools adaptation anchor mismatch (provider key payloads)');
+  src = src.replaceAll(before, "            ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),\n");
+  return replace(src, "placeholder:text('粘贴 API 密钥','Paste API key'),\n                  value:apiKey,",
+    "placeholder:provider?.hasApiKey?text('已安全保存；留空保留，修改地址需重填','Saved securely; leave blank to keep. Re-enter for a new endpoint.'):text('粘贴 API 密钥','Paste API key'),\n                  value:apiKey,", 'saved provider key placeholder');
+}
+
+function patchRiskySections(src, replace) {
+  src = replace(src, "['webdavSyncI18n','i18n'],['webdavSyncAccountMeta','accounts']];",
+    "['webdavSyncI18n','i18n'],...(globalThis.__agyLabManaged?[]:[['webdavSyncAccountMeta','accounts']])];", 'hide account metadata sync');
+  for (const [before, after] of [
+    ["                    subToggle('betaPromptEnhanceContext',", "                    !globalThis.__agyLabManaged&&subToggle('betaPromptEnhanceContext',"],
+    ["                    options.betaPromptEnhanceContext!==false&&subToggle('betaPromptEnhanceHistory',", "                    !globalThis.__agyLabManaged&&options.betaPromptEnhanceContext!==false&&subToggle('betaPromptEnhanceHistory',"],
+    ["                    subToggle('betaPromptEnhanceGlobalRules',", "                    !globalThis.__agyLabManaged&&subToggle('betaPromptEnhanceGlobalRules',"],
+  ]) src = replace(src, before, after, 'hide filesystem and history forwarding');
+  src = replace(src, "toggle('betaPromptEnhance',text('输入框提示词增强','Prompt enhancement'),text(",
+    "toggle('betaPromptEnhance',text('输入框提示词增强','Prompt enhancement'),globalThis.__agyLabManaged?text('将当前草稿发给选定模型进行改写，不读取工作区文件、历史或全局规则。','Send the current draft to the selected model for rewriting, without reading workspace files, history, or global rules.'):text(", 'draft-only help text');
+  src = replace(src, "?['general','lab','beams','features','system']:",
+    "?['general','lab','beams','features','system','risky']:", 'Lab risk category');
+  src = replace(src, "...(globalThis.__agyLabManaged?[]:[['beta',text('高级功能','Advanced')]])",
+    "...(globalThis.__agyLabManaged?[['risky',text('实验与风险','Experimental & Risky')]]:[['beta',text('高级功能','Advanced')]])", 'Lab risk category label');
+  src = replace(src, "options.updateChannel==='beta'&&!env.isRemoteSsh?.()&&env.webdav",
+    "(globalThis.__agyLabManaged||options.updateChannel==='beta')&&!env.isRemoteSsh?.()&&env.webdav", 'WebDAV is independent of update channel');
+  const sessionDesc = "text('在输入框上下文圆环浮窗中显示当前会话上限切换器，可单独覆盖全局目标且不影响后台任务。','Show a per-session context target switcher inside the composer context ring popover without affecting background tasks.')";
+  if (src.split(sessionDesc).length !== 3) throw new Error('Agy Powertools adaptation anchor mismatch (context target copy)');
+  src = src.replaceAll(sessionDesc, `globalThis.__agyLabManaged?text('在速度码表浮窗中显示当前会话上限切换器；需开启「速度与统计」。','Add a session context target to the speed dial popover; requires Speed & statistics.'):${sessionDesc}`);
+  return replace(src, '      const trimmedQuery=searchQuery.trim();',
+    `      if(globalThis.__agyLabManaged){
+        const byId=new Map(sections.map(sec=>[sec.id,sec]));
+        const chat=byId.get('features-chat');
+        const riskKeys=['stageUpdates','efficientIO','localHtmlPreview'];
+        const pick=id=>chat.items.find(it=>it.id===id);
+        const option=(id,label,desc)=>({id,search:[label,desc],render:()=>[toggle(id,label,desc)]});
+        const group=(id,title,items,resetKeys)=>({id,category:'risky',title,items,resetKeys});
+        const move=id=>byId.has(id)?[{...byId.get(id),category:'risky'}]:[];
+        const context=byId.get('system-context');
+        const assist=byId.get('beta-assist');
+        const local=pick('localHtmlPreview');
+        const protocol=[pick('stageUpdates'),pick('efficientIO'),
+          option('labBackgroundQuotaSync',text('后台刷新 Google 额度','Refresh Google quota in the background'),
+            text('开启后会定期请求额度；仍不发起强制刷新。','Periodically request quota without forcing a refresh.')),
+          ...context.items];
+        const hidden=new Set(['accounts-switch','accounts-proxy','system-macos','system-sync','system-context','system-webdav','beta-translate','beta-assist','beta-ai-model','beta-companion-mods']);
+        const blocked=new Set(['autoAllow','contextRing','composerQuota','externalSubagents','extraUsageSources']);
+        const ordinary=sections.filter(sec=>!hidden.has(sec.id)).map(sec=>{
+          if(!sec.items)return sec;
+          return {...sec,items:sec.items.filter(it=>!blocked.has(it.id)&&!riskKeys.includes(it.id)),
+            resetKeys:sec.resetKeys?.filter(k=>!riskKeys.includes(k)&&!blocked.has(k)&&k!=='includeSafetyMonitor')};
+        });
+        sections.splice(0,sections.length,...ordinary,
+          {id:'risky-banner',category:'risky',custom:true,alwaysInTab:true,search:[],render:()=>h('div',{
+            key:'risky-banner',className:'pt-acct-warn-box','data-testid':'agy-lab-risky-banner'
+          },icon('warning',16,{'aria-hidden':true}),text(
+            '这些功能默认关闭。请求改写或额度轮询可能影响兼容性及账号；仅预览可信的 HTML。翻译与 AI 辅助可能向外部服务发送会话内容；WebDAV 会将所选配置上传到指定服务器。',
+            'These features are off by default. Request changes and quota polling can affect compatibility or your account. Preview only trusted HTML. Translation and AI assistance can send conversation content to external services; WebDAV uploads selected settings to your server.'))},
+          group('risky-protocol',text('请求与额度','Requests and quota'),protocol,['stageUpdates','efficientIO','labBackgroundQuotaSync',...context.resetKeys]),
+          group('risky-local',text('本地预览','Local preview'),[local],['localHtmlPreview']),
+          ...move('beta-translate'),{...assist,category:'risky',items:assist.items.filter(it=>!blocked.has(it.id)),
+            resetKeys:assist.resetKeys.filter(k=>!k.startsWith('external'))},...move('beta-ai-model'),
+          group('risky-data',text('本地诊断','Local diagnostics'),[
+            option('includeSafetyMonitor',text('统计安全检查用量','Include safety check usage'),
+              text('读取 Lab 本地日志，将原生安全检查加入请求统计。不读取原版或 CLI 日志。','Include native safety checks from Lab’s local logs. Does not read original app or CLI logs.'))
+          ],['includeSafetyMonitor']),...move('system-webdav'));
+      }
+      const trimmedQuery=searchQuery.trim();`, 'group only supported risk features');
+}
+
+export async function adaptRiskyFrontend(libDir, { patchFile, replaceOnce }) {
+  await patchFile(path.join(libDir, 'native-ui.js'), src => replaceOnce(src,
+    '    function needsBackgroundQuotaSync() {',
+    '    function needsBackgroundQuotaSync() {\n      if (globalThis.__agyLabManaged && options.labBackgroundQuotaSync !== true) return false;',
+    'gate passive quota sync'));
+  await patchFile(path.join(libDir, 'native-panels.js'), src => {
+    src = patchProviderEditor(src, replaceOnce);
+    src = patchRiskySections(src, replaceOnce);
+    return replaceOnce(src, 'if(!trimmedQuery||matchesSearch(sec.search))renderedSections.push(sec.render());',
+      'if(!trimmedQuery||(sec.alwaysInTab&&sec.category===activeCat)||matchesSearch(sec.search))renderedSections.push(sec.render());', 'keep risk notice visible while searching the category');
+  });
+}

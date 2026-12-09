@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { createElectronBridge } = require('./powertools-electron.cjs');
+const { createSecretEncryption, createLazyLocalHtmlPreview } = require('./powertools-risky.cjs');
 const { CHATGPT_USAGE_URL } = require('./chatgpt-quota.cjs');
 const chatgptQuotaDesktop = require('./chatgpt-quota-desktop.cjs');
 const googleQuotaDesktop = require('./google-quota-desktop.cjs');
@@ -133,6 +134,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
   }
 
   let stopHost = null;
+  let preview = null;
   let quitRequested = false;
   let checkInFlight = false;
   let checkPending = false;
@@ -153,14 +155,18 @@ function enablePowertools(app, session, ipcMain, options = {}) {
     fs.mkdirSync(paths.dataDir, { recursive: true, mode: 0o700 });
     logStatus = createHostLogger(paths.dataDir);
     logStatus(`starting powertools (locale=${systemLocale || 'default'})`);
-    globalThis.__agyLabPowertoolsPaths = { ...paths, systemLocale };
+    globalThis.__agyLabPowertoolsPaths = {
+      ...paths, systemLocale, secretEncryption: createSecretEncryption(options.secretEncryption),
+    };
 
-    const [{ startNativeIntegration }, { parseSessionData }, { createNativeDeclarationCache }] = await Promise.all([
+    const [{ startNativeIntegration }, { parseSessionData }, { createNativeDeclarationCache }, previewModule] = await Promise.all([
       import(pathToFileURL(hostEntry).href),
       import(pathToFileURL(parserEntry).href),
       import(pathToFileURL(cacheEntry).href),
+      import(pathToFileURL(path.join(powertoolsDir, 'lib', 'local-html-preview.mjs')).href),
     ]);
     if (quitRequested) return;
+    preview = createLazyLocalHtmlPreview(previewModule.createLocalHtmlPreviewStore);
 
     const precomputed = readPrecomputedNames(declaredFile);
     const fallbackDiscover = createNativeDeclarationCache({
@@ -227,6 +233,10 @@ function enablePowertools(app, session, ipcMain, options = {}) {
       accountsStore: stubs.accountsStore,
       sshHostAccountsStore: stubs.sshHostAccountsStore,
       externalAgent: stubs.externalAgent,
+      localHtmlPreview: preview.store,
+      getSidecarOrigin: preview.getOrigin,
+      ensureLocalHtmlPreview: preview.ensure,
+      stopLocalHtmlPreview: preview.stop,
       macLauncher: stubs.launcherDisabled,
       windowsLauncher: stubs.launcherDisabled,
       scheduleRelaunch: () => ({ scheduled: false, reason: 'lab-managed' }),
@@ -253,6 +263,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
     };
     triggerCheck = runCoalescedCheck;
     if (quitRequested) {
+      preview.stop();
       await stop().catch(() => {});
     } else {
       // Wait for initialPoll so a Hub window that became ready during ESM import attaches immediately.
@@ -274,6 +285,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
 
   app.once('will-quit', () => {
     quitRequested = true;
+    preview?.stop();
     const stop = stopHost;
     stopHost = null;
     if (stop) void stop().catch(() => {});

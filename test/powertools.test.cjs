@@ -333,17 +333,15 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /agy-price-reset-all/);
   assert.match(panelsSrc, /\['lab','AGY Lab'\]/);
   assert.match(panelsSrc, /\['models',text\('模型','Models'\)\]/);
-  assert.match(panelsSrc, /globalThis\.__agyLabManaged&&\(sec\.category==='beta'\|\|labHiddenSections\.has\(sec\.id\)\)\)continue/);
+  assert.ok(panelsSrc.includes('agy-lab-risky-banner'));
+  assert.ok(panelsSrc.includes("['risky',text('实验与风险','Experimental & Risky')]"));
 
-
-  // Verify zero-protocol-tampering & zero-background-polling guards in renderer scripts.
+  // The native branch restriction and the force-refresh guard are unchanged.
   const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
-  assert.match(clientSrc, /function configureRequest\(base,cascadeId=''\) \{\n\s*if\(globalThis\.__agyLabManaged\)return base;/);
   assert.match(clientSrc, /if \(globalThis\.__agyLabManaged\) allowSideQuestionFallback = false;/);
   assert.match(clientSrc, /const forceRefresh = !globalThis\.__agyLabManaged && Boolean\(opts\?\.forceRefresh\)/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
-  assert.match(uiSrc, /function syncBetaAi\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return;/);
-  assert.match(uiSrc, /function needsBackgroundQuotaSync\(\) \{\n\s*if \(globalThis\.__agyLabManaged\) return false;/);
+  assert.match(uiSrc, /function needsBackgroundQuotaSync\(\) \{\n\s*if \(globalThis\.__agyLabManaged && options\.labBackgroundQuotaSync !== true\) return false;/);
   assert.match(uiSrc, /svc\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
   assert.match(uiSrc, /adapter\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
   assert.match(uiSrc, /ccs\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && Boolean\(isForce\)\)/);
@@ -357,25 +355,28 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must remain valid JS`);
   }
 
-  // Verify high-risk dead modules were removed or replaced with tiny zero-risk stubs.
-  for (const removed of ['mac-switch-worker.mjs', 'sidecar-ui.mjs', 'package.mjs', 'runtime-control.mjs', 'external-compaction.mjs', 'worker-process.mjs', 'model-context.mjs', 'native-beta-ai.js', 'claude-bridge.mjs', 'companion-adapter-bridge.mjs',
-    'external-wakeup.mjs', 'local-html-preview.mjs', 'sidecar-office-ui.mjs', 'webdav-local.mjs', 'webdav-snapshot.mjs',
-  ]) {
+  for (const removed of ['mac-switch-worker.mjs', 'sidecar-ui.mjs', 'package.mjs', 'runtime-control.mjs',
+    'worker-process.mjs', 'claude-bridge.mjs', 'companion-adapter-bridge.mjs', 'external-wakeup.mjs', 'sidecar-office-ui.mjs']) {
     assert.equal(fs.existsSync(path.join(bundledDir, 'lib', removed)), false, `${removed} must be stripped`);
   }
-  for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs', 'codex-bridge.mjs', 'ai-providers-store.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs', 'translator.mjs', 'acp-discovery.mjs', 'safety-monitor.mjs',
-    'companion-mods.mjs', 'prompt-enhancer.mjs', 'webdav-client.mjs', 'webdav-keyring.mjs', 'webdav-sync.mjs',
-  ]) {
-    const content = fs.readFileSync(path.join(bundledDir, 'lib', stubbed), 'utf8');
-    assert.ok(content.length < 1500, `${stubbed} must be a minimal stub, got ${content.length} bytes`);
+  const readBundle = name => fs.readFileSync(path.join(bundledDir, 'lib', name), 'utf8');
+  const importBundle = name => import(pathToFileURL(path.join(bundledDir, 'lib', name)).href);
+  for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs',
+    'codex-bridge.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs', 'acp-discovery.mjs', 'companion-mods.mjs']) {
+    assert.ok(readBundle(stubbed).length < 1500, `${stubbed} must remain a minimal stub`);
   }
-  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'credential-vault.mjs'), 'utf8'), /keychain|security /i);
-  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'relaunch-worker.mjs'), 'utf8'), /taskkill|spawn/i);
-  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'codex-bridge.mjs'), 'utf8'), /\.codex/);
-  assert.doesNotMatch(fs.readFileSync(path.join(bundledDir, 'lib', 'native-auto-allow.mjs'), 'utf8'), /querySelector/);
-  const { createThinkingTranslator } = await import(pathToFileURL(path.join(bundledDir, 'lib', 'translator.mjs')).href);
-  assert.deepEqual(Object.keys(createThinkingTranslator()), ['purgeCache']);
+  assert.doesNotMatch(readBundle('credential-vault.mjs'), /keychain|security /i);
+  assert.doesNotMatch(readBundle('relaunch-worker.mjs'), /taskkill|spawn/i);
+  assert.doesNotMatch(readBundle('native-auto-allow.mjs'), /querySelector/);
+  assert.ok(readBundle('safety-monitor.mjs').includes('if (false && includeCliUsage)'));
+  assert.ok(readBundle('ai-provider.mjs').includes('AI endpoint cannot redirect to another origin'));
 
+  const riskOn = {
+    stageUpdates: true, efficientIO: true, contextLimit: 500000, sessionContextLimit: true,
+    labBackgroundQuotaSync: true, localHtmlPreview: true, includeSafetyMonitor: true,
+    betaThinkingTranslate: true, betaActivityTranslate: true, betaSidebarTitleTranslate: true,
+    betaComposerPredict: true, betaPromptEnhance: true, webdavEnabled: true,
+  };
   // Simulate a Lab profile from before the content translation feature was disabled.
   const userData = path.join(dir, 'AGY Lab');
   const labSettingsFile = path.join(userData, 'powertools', 'settings.json');
@@ -450,8 +451,14 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     },
   });
 
+  let encryptionAvailable = true;
   const handle = enablePowertools(app, { defaultSession }, ipcMain, {
     powertoolsDir: bundledDir,
+    secretEncryption: {
+      isAvailable: () => encryptionAvailable,
+      encrypt: value => Buffer.from([...Buffer.from(value)].map(byte => byte ^ 0xa5)),
+      decrypt: value => Buffer.from([...value].map(byte => byte ^ 0xa5)).toString('utf8'),
+    },
     zhFile: path.join(dir, 'no-zh.js'),
     labChatgptQuota: {
       read: async ({ force } = {}) => { quotaReadForces.push(Boolean(force)); return sampleOverview; },
@@ -490,67 +497,41 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     return replies.get(id);
   };
 
-  // Conflicting & server-visible risky settings must stay forced off even if explicitly enabled.
-  const disabledNewSettings = [
-    'includeCliUsage', 'includeSafetyMonitor', 'includeT3Acp', 'includeOrcaAcp', 'includeExternalAcp',
-    'localHtmlPreview', 'sessionContextLimit', 'betaPromptEnhance',
+  const { sanitizeImportedSettings } = await importBundle('settings.mjs');
+  const imported = sanitizeImportedSettings({ format: 'agy-powertools-settings', schemaVersion: 1,
+    settings: { ...riskOn, language: 'en', labRiskyMigrated: true, updateChannel: 'beta' } });
+  assert.deepEqual(imported.patch, { language: 'en' });
+
+  const settings = (await importBundle('settings.mjs')).createSettingsStore(path.dirname(labSettingsFile));
+  const before = settings.get();
+  for (const key of Object.keys(riskOn)) assert.equal(before[key], key === 'contextLimit' ? 0 : false, key);
+  assert.equal(before.labRiskyMigrated, false);
+  assert.equal((await callRpc('htmlPreview.register')).errorCode, 'HTML_PREVIEW_DISABLED');
+  const blocked = [
+    'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled', 'macAutoRelaunch',
+    'autoCheckUpdates', 'autoInstallUpdates', 'externalSubagents', 'autoAllow', 'contextRing',
+    'composerQuota', 'syncEnabled', 'includeCliUsage', 'includeT3Acp', 'includeOrcaAcp', 'includeExternalAcp',
+    'betaPromptEnhanceContext', 'betaPromptEnhanceHistory', 'betaPromptEnhanceGlobalRules',
   ];
-  const saved = await callRpc('settings.set', {
-    settings: {
-      ...Object.fromEntries(disabledNewSettings.map(key => [key, true])),
-      language: 'en',
-      compact: false,
-      multiAccount: true,
-      accountSwitcher: true,
-      autoSwitchAccount: true,
-      proxyEnabled: true,
-      proxyUrl: 'http://127.0.0.1:7890',
-      macAutoRelaunch: true,
-      autoCheckUpdates: true,
-      autoInstallUpdates: true,
-      externalSubagents: true,
-      stageUpdates: true,
-      efficientIO: true,
-      contextLimit: 1000000,
-      autoAllow: true,
-      contextRing: true,
-      composerQuota: true,
-      overviewCodexQuota: true,
-      syncEnabled: true,
-      syncDir: '/tmp/sync',
-      syncSshHosts: 'my-server',
-      betaThinkingTranslate: true,
-      betaActivityTranslate: true,
-      betaSidebarTitleTranslate: true,
-      betaComposerPredict: true,
-      betaThinkingEngine: 'ai',
-      betaAiModel: 'p1::gpt-5',
-    },
-  });
+  const optIns = { ...riskOn };
+  delete optIns.webdavEnabled;
+  const saved = await callRpc('settings.set', { settings: {
+    ...optIns, ...Object.fromEntries(blocked.map(key => [key, true])), language: 'en',
+    compact: false, proxyUrl: 'http://127.0.0.1:7890', syncDir: '/tmp/sync', syncSshHosts: 'my-server',
+  } });
   assert.equal(saved.language, 'en');
   assert.equal(saved.compact, false);
   assert.equal(saved.overviewCodexQuota, true);
-  for (const key of [
-    'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled',
-    'macAutoRelaunch', 'autoCheckUpdates', 'autoInstallUpdates',
-    'externalSubagents', 'stageUpdates', 'efficientIO', 'autoAllow', 'contextRing', 'composerQuota',
-    'syncEnabled', 'betaThinkingTranslate', 'betaActivityTranslate',
-    'betaSidebarTitleTranslate', 'betaComposerPredict', ...disabledNewSettings,
-  ]) {
-    assert.equal(saved[key], false, `${key} must remain disabled in AGY Lab`);
-  }
-  assert.equal(saved.contextLimit, 0);
+  for (const key of blocked) assert.equal(saved[key], false, key);
   assert.equal(saved.proxyUrl, '');
   assert.equal(saved.syncDir, '');
   assert.equal(saved.syncSshHosts, '');
-  assert.equal(saved.betaThinkingEngine, 'free');
-  assert.equal(saved.betaAiModel, '');
-
-  // Settings must be persisted inside AGY Lab's userData/powertools (outside plugin_data/, which language_server prunes).
-  const persistedSettings = JSON.parse(fs.readFileSync(labSettingsFile, 'utf8'));
-  assert.equal(persistedSettings.betaThinkingTranslate, false);
-  assert.equal(persistedSettings.betaActivityTranslate, false);
+  assert.equal(saved.labRiskyMigrated, true);
+  for (const [key, value] of Object.entries(optIns)) assert.equal(settings.get()[key], value, key);
   assert.equal(fs.existsSync(path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools')), false);
+  // Keep remote features disabled for unrelated assertions; no real services are exercised.
+  await callRpc('settings.set', { settings: { betaThinkingTranslate: false, betaActivityTranslate: false,
+    betaSidebarTitleTranslate: false, betaComposerPredict: false, betaPromptEnhance: false } });
 
   // Conflicting RPC families must be safely blocked or Lab-managed.
   const upd = await callRpc('update.autoCheck');
@@ -645,28 +626,30 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const codexQuotaDisabled = await callRpc('codexQuota.read', { force: false });
   assert.equal(codexQuotaDisabled.codexQuota, null);
 
-  const providersRes = await callRpc('beta.providersList');
-  assert.deepEqual(providersRes.providers, []);
-  assert.equal(providersRes.labManaged, true);
-
-  const saveProviderRes = await callRpc('beta.providerSave', { name: 'x', protocol: 'openai', apiKey: 'sk-test' });
-  assert.equal(saveProviderRes.ok, false);
-  assert.equal(saveProviderRes.labManaged, true);
-
-  const predictRes = await callRpc('beta.predictIntent', { turns: [] });
-  assert.equal(predictRes.ok, false);
-  assert.equal(predictRes.labManaged, true);
-
-  for (const [method, payload] of [
-    ['beta.ensureLoaded'], ['beta.translateThinking', { text: 'synthetic thought' }],
-    ['beta.translateBatch', { items: ['synthetic command summary'] }],
-    ['beta.abortTranslate'], ['beta.clearTranslateCache'],
-  ]) {
-    const reply = await callRpc(method, payload);
-    assert.equal(reply.ok, false, method);
-    assert.equal(reply.code, 'disabled', method);
-    assert.equal(reply.labManaged, true, method);
+  const providerInput = { name: 'Fixture', protocol: 'openai', baseUrl: 'https://api.example/v1', apiKey: 'synthetic-fixture-key' };
+  const providerSave = await callRpc('beta.providerSave', { provider: providerInput });
+  assert.equal(providerSave.ok, true, providerSave.error);
+  const assertPublic = provider => {
+    assert.equal(provider.hasApiKey, true);
+    assert.equal(Object.hasOwn(provider, 'apiKey'), false);
+  };
+  assertPublic(providerSave.provider);
+  assertPublic((await callRpc('beta.providersList')).providers[0]);
+  const disk = fs.readFileSync(path.join(userData, 'powertools', 'ai-providers.json'), 'utf8');
+  assert.equal(Object.hasOwn(JSON.parse(disk).providers[0], 'apiKeyEnc'), true);
+  assert.ok(!disk.includes(providerInput.apiKey));
+  const providerId = providerSave.provider.id;
+  for (const method of ['beta.aiListModels', 'beta.aiTest']) {
+    const rejected = await callRpc(method, { providerId, baseUrl: 'https://other.example/v1' });
+    assert.equal(rejected.code, 'endpoint-changed-key-required', method);
   }
+  const changed = await callRpc('beta.providerSave', { provider: { id: providerId, name: 'Fixture',
+    protocol: 'openai', baseUrl: 'https://other.example/v1' } });
+  assert.equal(changed.provider.hasApiKey, false);
+  assert.deepEqual((await callRpc('beta.providerDelete', { providerId })).providers, []);
+  encryptionAvailable = false;
+  assert.equal((await callRpc('beta.providerSave', { provider: providerInput })).code, 'encryption-unavailable');
+  encryptionAvailable = true;
 
   const syncRes = await callRpc('sync.status');
   assert.equal(syncRes.ok, false);
@@ -678,22 +661,48 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(syncRunRes.labManaged, true);
 
   assert.equal(saved.webdavEnabled, false);
-  const webdavSet = await callRpc('settings.set', { settings: { webdavEnabled: true } });
-  assert.match(webdavSet.error, /AGY Lab 已停用 WebDAV 同步/);
-  const webdav = await callRpc('webdav.status');
-  assert.equal(webdav.enabled, false);
-  assert.equal(webdav.labManaged, true);
+  const configureDav = settings => callRpc('webdav.configure', { settings });
+  const statusDav = () => callRpc('webdav.status');
+  assert.equal((await configureDav({ webdavEnabled: true, webdavUrl: 'http://example.com/dav' })).errorCode, 'webdavEndpoint');
+  const configured = await configureDav({ webdavEnabled: true, webdavUrl: 'https://dav.example/root', webdavSyncAccountMeta: true });
+  assert.equal(configured.settings.updateChannel, 'stable');
+  assert.equal(configured.settings.webdavEnabled, true);
+  assert.equal(configured.settings.webdavSyncAccountMeta, false);
+  assert.equal((await statusDav()).passwordSaved, false);
+  const password = 'synthetic-dav-fixture';
+  assert.equal((await callRpc('webdav.password', { password })).passwordSaved, true);
+  const davFile = path.join(userData, 'powertools', 'webdav-secrets.json');
+  const davDisk = fs.readFileSync(davFile, 'utf8');
+  assert.equal(Object.keys(JSON.parse(davDisk)).length, 1);
+  assert.ok(!davDisk.includes(password));
+  assert.equal((await configureDav({ webdavUsername: 'fixture' })).settings.webdavUsername, 'fixture');
+  assert.equal((await statusDav()).passwordSaved, false);
+  assert.deepEqual(JSON.parse(fs.readFileSync(davFile, 'utf8')), {});
+  assert.equal((await callRpc('webdav.password', { password })).passwordSaved, true);
+  assert.equal((await configureDav({ webdavUrl: 'https://dav.example/other' })).settings.webdavUrl, 'https://dav.example/other');
+  assert.equal((await statusDav()).passwordSaved, false);
+  assert.equal((await configureDav({ webdavUrl: 'http://127.0.0.1:8080/dav' })).settings.webdavUrl, 'http://127.0.0.1:8080/dav');
+  encryptionAvailable = false;
+  assert.equal((await callRpc('webdav.password', { password })).errorCode, 'webdavKeyring');
+  encryptionAvailable = true;
+  assert.equal((await configureDav({ webdavEnabled: false })).settings.webdavEnabled, false);
+
   for (const [method, list] of [['acpSources.list', 'sources'], ['mods.list', 'mods']]) {
     const result = await callRpc(method);
     assert.deepEqual(result[list], [], method);
     assert.equal(result.labManaged, true, method);
   }
-  assert.match((await callRpc('htmlPreview.register')).error, /AGY Lab 暂不支持/);
-  for (const method of ['beta.enhancePrompt', 'beta.abortEnhance', 'beta.retitleConversation']) {
-    const result = await callRpc(method);
-    assert.equal(result.code, 'disabled', method);
-    assert.equal(result.labManaged, true, method);
-  }
+  const filePath = path.join(dir, 'preview.html');
+  fs.writeFileSync(filePath, '<p>Local fixture</p>');
+  const preview = await callRpc('htmlPreview.register', { filePath });
+  assert.equal(preview.ok, true, preview.error);
+  assert.match(preview.url, /^http:\/\/127\.0\.0\.1:\d+\/local-html\//);
+  const response = await fetch(preview.url);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '<p>Local fixture</p>');
+  await callRpc('settings.set', { settings: { localHtmlPreview: false } });
+  await assert.rejects(fetch(preview.url));
+  assert.equal((await callRpc('htmlPreview.register', { filePath })).errorCode, 'HTML_PREVIEW_DISABLED');
 
   // Custom CSS persists strictly inside Lab's dataDir.
   const cssRes = await callRpc('customCss.set', { css: 'body { color: inherit; }' });
