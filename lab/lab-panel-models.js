@@ -42,8 +42,11 @@
     });
     const newSourceBtn = btn(txt('使用新服务', 'New endpoint'), () => resetSource(true), 'ghost', { hidden: true });
     const siwcFetchBtn = btn(txt('获取 ChatGPT 订阅模型', 'Fetch ChatGPT models'), () => void fetchSiwcModels(), '', { hidden: true });
-    const closePickerBtn = btn(txt('关闭', 'Close'), () => resetSource(), 'ghost');
-    const fetchBtn = btn(txt('获取模型', 'Fetch models'), () => void fetchModels(), 'primary');
+    const closePickerBtn = btn(txt('关闭', 'Close'), () => {
+      if (sourceMode === 'custom') clearModels();
+      else resetSource();
+    }, 'ghost');
+    const fetchBtn = btn(txt('获取模型', 'Fetch models'), null, 'primary', { type: 'submit' });
 
     const selectAllBox = el('input', { type: 'checkbox' });
     const filterInput = el('input', {
@@ -57,7 +60,7 @@
     const countSpan = el('span', { className: 'agy-lab-grow agy-lab-muted' });
     const saveBtn = el('button', { type: 'submit', className: 'agy-lab-btn primary', disabled: true }, txt('添加所选模型', 'Add selected'));
     const pickerCard = el('div', {
-      className: subscriptionOnly ? 'agy-lab-card' : 'agy-lab-drawer',
+      className: subscriptionOnly ? 'agy-lab-card' : 'agy-lab-divider',
       hidden: true, dataset: { testid: 'agy-lab-model-picker' },
     },
       el('div', { className: 'agy-lab-row' },
@@ -345,7 +348,7 @@
           el('div', { className: 'agy-lab-row-between', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
             el('div', { className: 'agy-lab-grow' },
               el('div', { className: 'agy-lab-name' }, row.model),
-              el('div', { className: 'agy-lab-sub' }, row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl),
+              !subscriptionOnly && el('div', { className: 'agy-lab-sub' }, row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl),
               row.skippedModels?.length > 0 && el('div', { className: 'agy-lab-error-text' }, txt('目录已满，本次未加载：', 'Catalog full, skipped: ') + row.skippedModels.join('、'))),
             btn(txt('移除', 'Remove'), () => void runBusy(txt('正在移除…', 'Removing…'), async () => {
               await api.remove(row.id);
@@ -385,6 +388,10 @@
     });
     addForm.addEventListener('submit', event => {
       event.preventDefault();
+      if (event.submitter === fetchBtn || (!availableModels.length && !subscriptionOnly)) {
+        void fetchModels();
+        return;
+      }
       if (!selectedModels.size) return;
       const input = { ...sourceInput(), models: availableModels.filter(m => selectedModels.has(m.id)) };
       void runBusy(txt('正在添加模型…', 'Adding models…'), async () => {

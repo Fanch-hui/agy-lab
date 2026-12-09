@@ -56,6 +56,9 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must be valid JS`);
   }
 
+  const css = fs.readFileSync(path.join(LAB_DIR, 'lab-panel.css'), 'utf8');
+  assert.match(css, /\.agy-lab-ui\[hidden\][^{]*\{\s*display:\s*none\s*!important/);
+
   const standaloneBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: false });
   assert.doesNotThrow(() => new vm.Script(standaloneBundle, { filename: 'lab-standalone-bundle.js' }));
   assert.match(standaloneBundle, /agy-lab-panel-style/);
@@ -226,15 +229,26 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   assert.deepEqual(calls, []);
 
   endpoint.value = baseUrl;
-  findButton(body, 'Fetch models').listeners.get('click')();
+  keyInput.value = 'example-only';
+  const fetch = findButton(body, 'Fetch models');
+  assert.equal(fetch.type, 'submit');
+  const fetchFromForm = () => picker.parentElement.listeners.get('submit')({ submitter: fetch, preventDefault() {} });
+  fetchFromForm();
   await new Promise(setImmediate);
-  assert.deepEqual({ ...calls[0] }, { baseUrl, apiKey: '' });
+  assert.deepEqual({ ...calls.shift() }, { baseUrl, apiKey: 'example-only' });
+  assert.equal(picker.hidden, false);
+  findButton(picker, 'Close').listeners.get('click')();
+  assert.equal(picker.hidden, true);
+  assert.equal(endpoint.value, baseUrl);
+  assert.equal(keyInput.value, 'example-only');
+  fetchFromForm();
+  await new Promise(setImmediate);
   assert.equal(picker.hidden, false);
   const filter = findNode(picker, node => node.type === 'search');
   filter.value = model.id;
   filter.listeners.get('input')();
   await submitModel(picker, model);
-  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { baseUrl, apiKey: '', models: [model] });
+  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { baseUrl, apiKey: 'example-only', models: [model] });
   assert.equal(picker.hidden, true);
   assert.equal(endpoint.value, '');
   assert.equal(keyInput.value, '');
@@ -295,6 +309,7 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { authType: 'siwc', models: [model] });
   assert.equal(picker.hidden, true);
   assert.match(subscription.textContent, /new-subscription-model/);
+  assert.doesNotMatch(modelsRoot.textContent, /ChatGPT 订阅|api\.openai\.com/);
   assert.match(subscription.textContent, /Added 1 model/);
   assert.equal(modelsRoot.hidden, false);
   assert.equal(findButton(subscription, 'Fetch'), undefined, 'only the section header fetches subscription models');
