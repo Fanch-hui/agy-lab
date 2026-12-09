@@ -7,6 +7,26 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
+const { speedsFor, supportsSpeed } = require('../lab/subscription-speed.cjs');
+
+test('offers API Fast based on model codes, including relay prefixes, not the endpoint', () => {
+  const eligible = [
+    'gpt-4o', 'gpt-5.4', 'gpt-6.2-sol', 'gpt5.4', 'gpt6.2sol', 'openai/gpt-6.2-sol', '[官]gpt-6.2-sol',
+    '【官】gpt-5.4', 'vip-gpt-5.4', 'ft:gpt-4.1:org', 'o3', 'o4-mini', '[官]o4-mini', 'codex-mini-latest',
+  ];
+  for (const model of eligible) {
+    const connection = { model, baseUrl: 'https://proxy.example/v1' };
+    assert.deepEqual(speedsFor(connection).map(speed => speed.id), ['fast'], model);
+    assert.equal(supportsSpeed(connection, 'ultrafast'), false, model);
+  }
+  for (const model of ['gpt-oss-120b', 'openai/gpt-oss-20b', 'gpt-image-1', 'gpt-3.5-turbo',
+    'autogpt-5', 'foo-o3', 'glm-5.3', 'claude-opus-4', 'deepseek-v4']) {
+    for (const baseUrl of ['https://proxy.example/v1', 'https://api.openai.com/v1']) {
+      assert.deepEqual(speedsFor({ model, baseUrl }), [], `${baseUrl} ${model}`);
+    }
+  }
+  assert.deepEqual(speedsFor({ authType: 'siwc', model: 'alias' }).map(speed => speed.id), ['fast', 'ultrafast']);
+});
 
 test('adds discovered models with an existing connection credential', context => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-connection-test-'));

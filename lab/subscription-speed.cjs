@@ -10,16 +10,13 @@ function subscriptionSpeed(id) {
   return SUBSCRIPTION_SPEEDS.find(speed => speed.id === id);
 }
 
-const GPT_MODEL_PATTERN = /(?:^|\/)(?:gpt(?:[-.\s_\d]|$)|o[1-9](?:[-.\s_]|$)|chatgpt|codex(?:[-.\s_\d]|$))/i;
-const OPENAI_ORIGIN = 'https://api.openai.com';
+// A model code can follow a relay label, but an arbitrary GPT substring is not enough.
+const GPT_MODEL_PATTERN = /(?<![a-z0-9])(?:chat)?gpt[-.\s_]*(?:[4-9]|[1-9]\d)|(?:^|[\/\]\)】:\s])o[1-9](?:[-.\s_](?:mini|pro|preview|deep-research|\d{4}-\d{2}-\d{2})|$)|(?<![a-z0-9])codex[-.\s_]*(?:mini|\d)/i;
 const RESPONSE_SERVICE_TIERS = new Set(['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast']);
 const API_SPEEDS = SUBSCRIPTION_SPEEDS.slice(0, 1);
 
 function isGptSpeedConnection(connection) {
-  if (connection?.authType === 'siwc' || GPT_MODEL_PATTERN.test(String(connection?.model || '').trim())) return true;
-  if (!connection?.baseUrl) return false;
-  try { return new URL(connection.baseUrl).origin === OPENAI_ORIGIN; }
-  catch { return false; }
+  return GPT_MODEL_PATTERN.test(String(connection?.model || '').trim());
 }
 
 function speedsFor(connection) {
