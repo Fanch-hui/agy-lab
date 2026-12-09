@@ -3,6 +3,7 @@
 const { redactErrorText } = require('./error-report.cjs');
 
 const REQUEST_ID_HEADERS = ['x-request-id', 'request-id', 'x-goog-request-id', 'x-ms-request-id', 'x-amzn-requestid'];
+const SYSTEM_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 class ModelProviderError extends Error {}
 
@@ -18,11 +19,15 @@ function identifier(value, apiKey) {
   return errorText(value, apiKey);
 }
 
+function systemCode(value, apiKey) {
+  return typeof value === 'string' && SYSTEM_ERROR_CODE.test(value) ? identifier(value, apiKey) : '';
+}
+
 function modelFailureMessage(error, apiKey) {
   if (error instanceof ModelProviderError) return error.message;
   const message = errorText(error?.message, apiKey) || '模型请求失败。';
   const cause = error?.cause;
-  const parts = [identifier(cause?.code, apiKey), errorText(cause?.message, apiKey)];
+  const parts = [systemCode(error?.code, apiKey), identifier(cause?.code, apiKey), errorText(cause?.message, apiKey)];
   return [message, ...new Set(parts.filter(part => part && !message.includes(part)))].join(' · ');
 }
 

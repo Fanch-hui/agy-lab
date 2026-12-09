@@ -9,6 +9,7 @@ const { domainToASCII } = require('node:url');
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_CONNECT_HEAD = 16 * 1024;
 const proxyConnectFailures = new WeakSet();
+const tunnelSetupFailures = new WeakSet();
 
 function connectionError(message, code = 'EPROTO') {
   return Object.assign(new Error(message), { code });
@@ -232,6 +233,10 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
         const established = await connectProxy(proxy, target, tlsOptions, signal);
         return !forward && secureTarget ? connectOriginTls(target, established, tlsOptions, signal) : established;
       };
+      const fail = error => {
+        if (error && typeof error === 'object') tunnelSetupFailures.add(error);
+        callback(error);
+      };
       connect().then(({ socket, guard }) => {
         let error;
         if (signal.aborted) error = abortError(signal);
@@ -239,7 +244,7 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
         else if (socket.destroyed) error = connectionError('Proxy tunnel closed during establishment', 'ECONNRESET');
         if (error) {
           socket.destroy();
-          callback(error);
+          fail(error);
           return;
         }
         callback(null, socket);
@@ -247,7 +252,7 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
         process.nextTick(() => {
           if (!socket.destroyed && socket.listenerCount('error') > 1) guard.release();
         });
-      }, callback);
+      }, fail);
     }
 
     destroy() {
@@ -260,4 +265,8 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
   return new TunnelAgent({ keepAlive: true });
 }
 
-module.exports = { createTunnelAgent, isProxyConnectFailure: error => proxyConnectFailures.has(error) };
+module.exports = {
+  createTunnelAgent,
+  isProxyConnectFailure: error => proxyConnectFailures.has(error),
+  isTunnelSetupFailure: error => tunnelSetupFailures.has(error),
+};

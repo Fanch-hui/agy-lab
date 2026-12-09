@@ -293,7 +293,7 @@ test('does not replay a ChatGPT subscription generation whose HTTP response stre
       server.closeAllConnections();
     },
     onTransportFailure: error => diagnostics.push(error),
-  }), /format=SSE · last_event=response\.output_text\.delta · end=read_error/);
+  }), /aborted · ECONNRESET · HTTP 200 · format=SSE · last_event=response\.output_text\.delta · end=read_error/);
   assert.deepEqual(partial, ['partial']);
   assert.equal(received.length, 1);
   assert.equal(received[0].method, 'POST');
@@ -370,4 +370,20 @@ test('cancelling during the retry delay ends the request immediately', { timeout
   setImmediate(() => controller.abort());
   await assert.rejects(request, { name: 'AbortError' });
   assert.equal(calls, 1);
+});
+
+test('modelFailureMessage includes uppercase system error codes without exposing internal codes', () => {
+  const { modelFailureMessage } = require('../lab/model-provider-error.cjs');
+  assert.equal(
+    modelFailureMessage(Object.assign(new Error('aborted'), { code: 'ECONNRESET' })),
+    'aborted · ECONNRESET',
+  );
+  assert.equal(
+    modelFailureMessage(Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })),
+    'read ECONNRESET',
+  );
+  assert.equal(
+    modelFailureMessage(Object.assign(new Error('ChatGPT 拒绝了请求。 (HTTP 403)'), { code: 'siwc_request_failed' })),
+    'ChatGPT 拒绝了请求。 (HTTP 403)',
+  );
 });
