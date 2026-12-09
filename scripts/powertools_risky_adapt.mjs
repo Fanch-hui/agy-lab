@@ -275,8 +275,8 @@ function patchRiskySections(src, replace) {
           {id:'risky-banner',category:'risky',custom:true,alwaysInTab:true,search:[],render:()=>h('div',{
             key:'risky-banner',className:'pt-acct-warn-box','data-testid':'agy-lab-risky-banner'
           },icon('warning',16,{'aria-hidden':true}),text(
-            '这些功能默认关闭。请求改写或额度轮询可能影响兼容性及账号；仅预览可信的 HTML。翻译与 AI 辅助可能向外部服务发送会话内容；WebDAV 会将所选配置上传到指定服务器。',
-            'These features are off by default. Request changes and quota polling can affect compatibility or your account. Preview only trusted HTML. Translation and AI assistance can send conversation content to external services; WebDAV uploads selected settings to your server.'))},
+            '以下功能涉及改写请求或外部请求，默认关闭，请谨慎使用',
+            'The following features modify requests or make external requests. They are off by default; use with caution.'))},
           group('risky-protocol',text('请求与额度','Requests and quota'),protocol,['stageUpdates','efficientIO','labBackgroundQuotaSync',...context.resetKeys]),
           group('risky-local',text('本地预览','Local preview'),[local],['localHtmlPreview']),
           ...move('beta-translate'),{...assist,category:'risky',items:assist.items.filter(it=>!blocked.has(it.id)),
