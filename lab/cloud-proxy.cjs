@@ -28,8 +28,12 @@ function forwardedHeaders(rawHeaders, dropped = []) {
   return headers;
 }
 
+function isJson(contentType) {
+  return /json/i.test(contentType || '');
+}
+
 function jsonBody(body, contentType) {
-  if (!body.length || !/json/i.test(contentType || '')) return undefined;
+  if (!body.length || !isJson(contentType)) return undefined;
   try {
     return JSON.parse(body.toString('utf8'));
   } catch {
@@ -147,8 +151,9 @@ function rewriteResponse(incoming, response, inventory, request, rewrite, record
   });
 }
 
-function trackForward(inventory, request, model, streaming) {
+function trackForward(inventory, request, streaming, { model, jsonParsingSkipped }) {
   const { method, url } = request;
+  const contentType = request.headers['content-type'];
   let recorded = false;
   let done = !streaming;
   let pendingStatus;
@@ -158,7 +163,7 @@ function trackForward(inventory, request, model, streaming) {
   function flush(status) {
     if (recorded) return;
     recorded = true;
-    inventory.record({ method, url, model, status });
+    inventory.record({ method, url, model, status, jsonParsingSkipped });
   }
   function sample(chunk) {
     if (!chunks) return;
@@ -170,10 +175,14 @@ function trackForward(inventory, request, model, streaming) {
     if (!done) {
       done = true;
       request.off('data', sample);
-      if (!status && chunks && size) {
-        const value = jsonBody(Buffer.concat(chunks, size), request.headers['content-type']);
-        model = modelOf(value);
-        inventory.sampleRequest(method, url, value);
+      if (status === undefined && size) {
+        if (chunks) {
+          const value = jsonBody(Buffer.concat(chunks, size), contentType);
+          model = modelOf(value);
+          inventory.sampleRequest(method, url, value);
+        } else {
+          jsonParsingSkipped = isJson(contentType);
+        }
       }
       chunks = undefined;
     }
@@ -188,11 +197,11 @@ function trackForward(inventory, request, model, streaming) {
   return { sample, finish, record };
 }
 
-async function forward({ upstream, transport, inventory }, request, response, body, model, rewrite) {
+async function forward({ upstream, transport, inventory }, request, response, { body, model, jsonParsingSkipped, rewrite }) {
   // Only origin-form paths are accepted, so a request can never redirect the proxy to another host.
   const target = new URL(upstream.origin + request.url);
   const streaming = body === undefined;
-  const { record, sample, finish } = trackForward(inventory, request, model, streaming);
+  const { record, sample, finish } = trackForward(inventory, request, streaming, { model, jsonParsingSkipped });
   // The local HTTP server has already handled Expect: 100-continue.
   const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders, streaming ? ['expect'] : [])];
   if (streaming && request.headers['transfer-encoding']) headers.push('Transfer-Encoding', 'chunked');
@@ -323,7 +332,7 @@ async function startCloudProxy({
     const rewritesExperiments = pathname === EXPERIMENTS_PATH && external?.rewriteExperiments;
     if (!routesGeneration && !rewritesExperiments) {
       const rewrite = pathname === CATALOGUE_PATH ? external?.rewriteCatalogue : undefined;
-      await forward(context, request, response, undefined, undefined, rewrite);
+      await forward(context, request, response, { rewrite });
       return;
     }
     let body;
@@ -343,7 +352,8 @@ async function startCloudProxy({
       throw error;
     }
     const skipLargeParse = routesGeneration && canSkipExternalParse(body, external);
-    const value = skipLargeParse ? undefined : jsonBody(body, request.headers['content-type']);
+    const contentType = request.headers['content-type'];
+    const value = skipLargeParse ? undefined : jsonBody(body, contentType);
     const model = modelOf(value);
     if (routesGeneration && !skipLargeParse && external.matches(model)) {
       // External generations never reach Google and are listed apart from Google traffic.
@@ -360,7 +370,7 @@ async function startCloudProxy({
     const rewrite = rewritesExperiments
       ? document => external.rewriteExperiments(document, () => fetchExperimentCatalogue(context, request, response, value))
       : undefined;
-    await forward(context, request, response, body, model, rewrite);
+    await forward(context, request, response, { body, model, jsonParsingSkipped: skipLargeParse && isJson(contentType), rewrite });
   };
   let host;
   const server = http.createServer((request, response) => {

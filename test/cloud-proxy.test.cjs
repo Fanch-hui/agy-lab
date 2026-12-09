@@ -96,31 +96,30 @@ test('forwards a generation larger than 64 MiB without changing its body', async
   assert.equal(row.requestShape, undefined);
 });
 
-test('rejects oversized uploads without waiting for the full body', { timeout: 5000 }, async context => {
+test('rejects oversized buffered uploads from the headers or as chunks arrive', { timeout: 5000 }, async context => {
+  const limit = 1024;
   const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'),
-    { matches: () => false }, { maxRequestBody: 1024 });
-  const sendPartial = async path => {
-    const request = http.request(proxy.url, { method: 'POST', path, headers: { 'content-length': '131072' } });
-    try {
-      const ready = once(request, 'response');
-      request.write(Buffer.alloc(32 * 1024));
-      const [response] = await ready;
-      const chunks = [];
-      for await (const chunk of response) chunks.push(chunk);
-      return { status: response.statusCode, headers: response.headers, body: JSON.parse(Buffer.concat(chunks)) };
-    } finally {
-      request.destroy();
-    }
-  };
+    { matches: () => false }, { maxRequestBody: limit });
+  const path = '/v1internal:streamGenerateContent';
+  const fixed = http.request(proxy.url, { method: 'POST', path, headers: { 'content-length': String(limit + 1) } });
+  const chunked = http.request(proxy.url, { method: 'POST', path, headers: { 'transfer-encoding': 'chunked' } });
+  context.after(() => { fixed.destroy(); chunked.destroy(); });
 
-  const oversized = await sendPartial('/v1internal:streamGenerateContent');
-  assert.equal(oversized.status, 413);
-  assert.equal(oversized.headers.connection, 'close');
-  assert.deepEqual(oversized.body, { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
-  assert.equal((await sendPartial('//example.invalid/path')).status, 400);
+  const fixedResponse = once(fixed, 'response');
+  fixed.flushHeaders(); // The proxy must return 413 even though the client never sends any body bytes.
+  const chunkedResponse = once(chunked, 'response');
+  chunked.write(Buffer.alloc(limit));
+  chunked.write(Buffer.alloc(1)); // No terminating chunk: the limit is enforced during the upload.
+
+  for (const [response] of await Promise.all([fixedResponse, chunkedResponse])) {
+    const chunks = [];
+    for await (const chunk of response) chunks.push(chunk);
+    assert.equal(response.statusCode, 413);
+    assert.equal(response.headers.connection, 'close');
+    assert.deepEqual(JSON.parse(Buffer.concat(chunks)), { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
+  }
   assert.equal(received.length, 0);
-  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === '/v1internal:streamGenerateContent').statuses,
-    { rejected: 1 });
+  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === path).statuses, { rejected: 2 });
 });
 
 for (const streaming of [false, true]) {
@@ -216,15 +215,17 @@ test('delivers a complete early upstream rejection before the upload finishes', 
   assert.deepEqual(proxy.inventory.snapshot()[0].statuses, { 413: 1 });
 });
 
-for (const { name, model, prompt, local, skipsParse } of [
+for (const { name, model, prompt, local, skipsParse, streaming } of [
   { name: 'ordinary Google model', model: 'gemini-large', skipsParse: true },
+  { name: 'ordinary Google model without an external route', model: 'gemini-large', skipsParse: true, streaming: true },
   { name: 'escaped external model', model: String.raw`\u0061gy-ext-demo`, local: true },
   { name: 'Google prompt with a Lab prefix', model: 'gemini-large', prompt: 'agy-ext-' },
 ]) {
-  test(`routes a large request with an ${name} safely`, async context => {
+  test(`routes a large request with ${name} safely`, async context => {
     const handle = context.mock.fn((_value, response) => response.writeHead(204).end());
     const external = { modelPrefix: 'agy-ext-', matches: model => model?.startsWith('agy-ext-'), handle };
-    const { proxy, received } = await fixture(context, (_request, response) => response.writeHead(204).end(), external);
+    const { proxy, received } = await fixture(context, (_request, response) => response.writeHead(204).end(),
+      streaming ? undefined : external);
     const original = JSON.parse;
     let largeParses = 0;
     context.mock.method(JSON, 'parse', (value, reviver) => {
@@ -241,6 +242,7 @@ for (const { name, model, prompt, local, skipsParse } of [
     if (local) {
       assert.equal(handle.mock.calls[0].arguments[0].model, 'agy-ext-demo');
       assert.equal(received.length, 0);
+      assert.equal(proxy.inventory.snapshot()[0].unparsedJsonRequests, undefined);
       return;
     }
     assert.equal(received.length, 1);
@@ -248,6 +250,7 @@ for (const { name, model, prompt, local, skipsParse } of [
     const [row] = proxy.inventory.snapshot();
     assert.deepEqual(row.statuses, { 204: 1 });
     assert.deepEqual(row.models, skipsParse ? {} : { 'gemini-large': 1 });
+    assert.equal(row.unparsedJsonRequests, skipsParse ? 1 : undefined);
   });
 }
 

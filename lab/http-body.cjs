@@ -8,10 +8,13 @@ function bodyTooLargeError() {
 }
 
 async function readBody(request, limit = MAX_BODY) {
+  const inbound = Boolean(request.method);
+  if (inbound && Number(request.headers['content-length']) > limit) throw bodyTooLargeError();
+
   const chunks = [];
   let size = 0;
   // Keep inbound requests open long enough to send a 413; close oversized upstream responses.
-  const stream = request.method ? request.iterator({ destroyOnReturn: false }) : request;
+  const stream = inbound ? request.iterator({ destroyOnReturn: false }) : request;
   for await (const chunk of stream) {
     size += chunk.length;
     if (size > limit) throw bodyTooLargeError();
