@@ -6,6 +6,32 @@ const http = require('node:http');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { generateResponses, requestFor } = require('../lab/responses.cjs');
 
+test('requests API Fast in Responses without changing headers or Standard', async context => {
+  const cases = [
+    [{ baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4' }, 'fast', 'priority'],
+    [{ baseUrl: 'https://proxy.example/v1', model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, 'fast', 'priority'],
+    [{ baseUrl: 'https://proxy.example/v1', model: 'gpt-6.2-sol', wireApi: 'responses' }, undefined, undefined],
+    [{ baseUrl: 'https://proxy.example/v1', model: 'glm-5.3', wireApi: 'responses' }, 'fast', undefined],
+  ];
+  const sent = [];
+  mockUpstream(context, (url, init) => {
+    sent.push([url, JSON.parse(init.body), init.headers]);
+    return Response.json({ status: 'completed', service_tier: 'fast', output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'OK' }] },
+    ] });
+  });
+  for (const [connection, serviceTier, expected] of cases) {
+    const outcome = await generateResponses({ connection, serviceTier, request: {}, onChunk() {} });
+    const [url, body, headers] = sent.at(-1);
+    assert.equal(url, `${connection.baseUrl}/responses`);
+    assert.equal(Object.hasOwn(body, 'service_tier'), expected !== undefined);
+    assert.equal(body.service_tier, expected);
+    assert.deepEqual(Object.keys(headers).sort(), ['accept', 'accept-encoding', 'content-length', 'content-type', 'user-agent']);
+    assert.equal(headers['user-agent'], 'agy-lab');
+    assert.equal(outcome.serviceTier, 'fast');
+  }
+});
+
 async function serverFor(handler, context) {
   const server = http.createServer(handler);
   await new Promise((resolve, reject) => {

@@ -42,7 +42,7 @@ app.once('ready', () => {
 });
 const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
-const { subscriptionSpeed } = require('./subscription-speed.cjs');
+const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
 const { inventoryPath, skippedModelLabels } = require('./cloud-desktop.cjs');
 const showErrorExport = require('./error-export.cjs').installErrorExport();
@@ -289,9 +289,8 @@ register('test', async (id, mode) => {
     }
     const speed = subscriptionSpeed(mode);
     if (speed) {
-      if (connection.authType !== 'siwc' || !connection[speed.field]) {
-        throw new Error(`请先为这个订阅模型勾选「同时提供 ${speed.label} 版」。`);
-      }
+      if (!supportsSpeed(connection, speed.id)) throw new Error(`该连接不支持 ${speed.label} 版。`);
+      if (connection[speed.field] !== true) throw new Error(`请先为这个模型勾选「同时提供 ${speed.label} 版」。`);
       return await probeChat(connection, signal, { serviceTier: speed.id });
     }
     return await probeChat(connection, signal);

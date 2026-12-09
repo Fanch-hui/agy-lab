@@ -2,6 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
+const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-speed.cjs');
 
 const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
@@ -13,7 +14,7 @@ const { usageTracker } = require('./provider-usage.cjs');
 
 // `cache.systemUpdate` states, after the history, what changed in the stable system prompt
 // and tool list; a user message is the one role every provider accepts there.
-function requestFor(connection, request, reasoningEffort, cache = {}) {
+function requestFor(connection, request, reasoningEffort, cache = {}, serviceTier) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
   const messages = messagesFor(request, cache.historyUpdates);
   if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
@@ -21,6 +22,8 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
   const payload = {
     model: connection.model, messages, stream: true, stream_options: { include_usage: true },
   };
+  const tier = requestServiceTier(connection, serviceTier);
+  if (tier) payload.service_tier = tier;
   // Compatible providers may reject parameters they do not know, so only OpenAI gets the key.
   if (cache.key && isOfficialOpenAI(connection)) payload.prompt_cache_key = cache.key;
   const config = request.generationConfig || {};
@@ -86,7 +89,7 @@ async function generate(options) {
     return generateResponses(options);
   }
   const url = normalizeBaseUrl(connection?.baseUrl) + '/chat/completions';
-  const payload = requestFor(connection, request, reasoningEffort, cache);
+  const payload = requestFor(connection, request, reasoningEffort, cache, options.serviceTier);
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
@@ -107,6 +110,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   let finished = false;
   let hasText = false;
   let emptyStop = false;
+  let serviceTier;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
     let event;
@@ -116,6 +120,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
       throw new Error('The model provider returned invalid stream data');
     }
     meta.observe(event);
+    if (RESPONSE_SERVICE_TIERS.has(event.service_tier)) serviceTier = event.service_tier;
     const usage = observeUsage(event.usage);
     if (event.error) {
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
@@ -165,7 +170,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
   if (emptyStop) throw emptyModelOutputError();
-  return {};
+  return serviceTier ? { serviceTier } : {};
 }
 
 module.exports = { generate, normalizeBaseUrl, requestFor };

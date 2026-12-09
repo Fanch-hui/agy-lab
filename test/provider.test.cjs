@@ -4,6 +4,33 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const { generate, requestFor } = require('../lab/provider.cjs');
+const { mockUpstream } = require('./helpers/upstream-http.cjs');
+
+test('requests API Fast in Chat Completions without changing headers or Standard', async context => {
+  const request = { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
+  const cases = [
+    ['https://api.openai.com/v1', 'gpt-5.4', 'fast', 'priority'],
+    ['https://proxy.example/v1', 'openai/gpt-6.2-sol', 'fast', 'priority'],
+    ['https://proxy.example/v1', 'openai/gpt-6.2-sol', undefined, undefined],
+    ['https://proxy.example/v1', 'glm-5.3', 'fast', undefined],
+  ];
+  const sent = [];
+  mockUpstream(context, (url, init) => {
+    sent.push([url, JSON.parse(init.body), init.headers]);
+    const chunk = { ...streamEvent({ content: 'OK' }, 'stop'), service_tier: 'priority' };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\n`);
+  });
+  for (const [baseUrl, model, serviceTier, expected] of cases) {
+    const outcome = await generate({ connection: { baseUrl, model, fastMode: true }, request, serviceTier, onChunk() {} });
+    const [url, body, headers] = sent.at(-1);
+    assert.equal(url, `${baseUrl}/chat/completions`);
+    assert.equal(Object.hasOwn(body, 'service_tier'), expected !== undefined);
+    assert.equal(body.service_tier, expected);
+    assert.deepEqual(Object.keys(headers).sort(), ['accept', 'accept-encoding', 'content-length', 'content-type', 'user-agent']);
+    assert.equal(headers['user-agent'], 'agy-lab');
+    assert.equal(outcome.serviceTier, 'priority');
+  }
+});
 
 async function serverFor(handler, context) {
   const server = http.createServer(handler);

@@ -7,7 +7,7 @@ const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts } = require('./model-discovery.cjs');
 const { effortsFor, wireApiChoosable } = require('./reasoning.cjs');
-const { SUBSCRIPTION_SPEEDS, subscriptionSpeed } = require('./subscription-speed.cjs');
+const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-desktop.cjs');
@@ -40,11 +40,9 @@ function publicRow(row) {
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
     ...(effortOverride ? { effortOverride } : {}),
   };
-  if (authType === 'siwc') {
-    result.authType = authType;
-    for (const { field } of SUBSCRIPTION_SPEEDS) {
-      if (row[field] === true) result[field] = true;
-    }
+  if (authType === 'siwc') result.authType = authType;
+  for (const { field } of speedsFor(result)) {
+    if (row[field] === true) result[field] = true;
   }
   return result;
 }
@@ -75,12 +73,13 @@ function setContextTokens(id, value) {
 
 // What the connections window shows: the levels in effect and whether the user chose them.
 function describeConnections() {
-  return listConnections().map(row => ({
-    ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
-    ...(row.authType === 'siwc' && {
-      speedOptions: SUBSCRIPTION_SPEEDS.map(({ id, field, label }) => ({ id, label, enabled: row[field] === true })),
-    }),
-  }));
+  return listConnections().map(row => {
+    const speedOptions = speedsFor(row).map(({ id, field, label }) => ({ id, label, enabled: row[field] === true }));
+    return {
+      ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
+      ...(speedOptions.length && { speedOptions }),
+    };
+  });
 }
 
 // Sets the user's own levels for a connection, in the standard order; `null` returns to the
@@ -141,7 +140,7 @@ function setSubscriptionSpeed(id, selection, enabled) {
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
-  if (row.authType !== 'siwc') throw new Error('此设置仅适用于 ChatGPT 订阅连接。');
+  if (!supportsSpeed(row, speed.id)) throw new Error(`该连接不支持 ${speed.label} 版。`);
   if (enabled) row[speed.field] = true;
   else delete row[speed.field];
   write(rows);

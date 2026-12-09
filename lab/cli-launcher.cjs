@@ -19,8 +19,8 @@ const HELP = `agy-lab init                    创建模型配置并显示文件�
 agy-lab models [--refresh]      列出模型 ID；--refresh 从服务商更新推理档位和上下文
 agy-lab discover <ID|chatgpt>   列出服务商提供的模型，加 --add <模型>... 写入配置
 agy-lab chatgpt [list|quota|login|use|logout]  管理 ChatGPT 订阅账号与额度
-agy-lab fast <模型 ID> [on|off|test]  查看或切换是否提供 Fast 版；test 消耗订阅额度测试一次
-agy-lab ultra-fast <模型 ID> [on|off|test]  查看或切换是否提供 Ultra Fast 版；test 消耗订阅额度测试一次
+agy-lab fast <模型 ID> [on|off|test]  查看或切换 Fast（ChatGPT 订阅 / GPT API）；test 可能产生 API 费用或消耗订阅额度
+agy-lab ultra-fast <模型 ID> [on|off|test]  查看或切换 Ultra Fast（仅 ChatGPT 订阅）；test 消耗订阅额度
 agy-lab mode [google|local]     查看或切换登录方式
 agy-lab errors [会话ID|--all|--list] [--output 文件]  导出会话错误，默认最近出错的会话
 agy-lab requests [运行ID|--all|--list] [--output 文件]  导出 local / google 请求清单，默认最近更新的一次

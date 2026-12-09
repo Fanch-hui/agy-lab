@@ -145,6 +145,49 @@ test('one-off Fast and Ultra Fast probes report the tier served without changing
   assert.equal(fs.readFileSync(file, 'utf8'), saved);
 });
 
+test('GPT API CLI Fast probes use priority through official and compatible endpoints', async t => {
+  const dir = directory(t);
+  const file = path.join(dir, 'connections.json');
+  const saved = JSON.stringify([
+    { id: 'official', model: 'gpt-6-luna', baseUrl: 'https://api.openai.com/v1', effortOverride: ['high'] },
+    { id: 'proxy', model: 'vendor/gpt-6-luna', baseUrl: 'https://proxy.example.test/v1', effortOverride: ['high'] },
+    { id: 'plain', model: 'another-model', baseUrl: 'https://proxy.example.test/v1' },
+  ]);
+  fs.writeFileSync(file, saved);
+  const upstream = [];
+  mockUpstream(t, (url, options) => {
+    const body = JSON.parse(options.body);
+    upstream.push([url, body.model, body.service_tier]);
+    const events = url.endsWith('/responses') ? [
+      { type: 'response.output_text.delta', delta: 'OK' },
+      { type: 'response.completed', response: { status: 'completed', service_tier: 'priority' } },
+    ] : [{ service_tier: 'priority', choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: 'stop' }] }];
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  });
+  const open = () => openCliConnections(dir, {});
+  const messages = [];
+  const print = line => messages.push(line);
+  for (const id of ['official', 'proxy']) {
+    await runSpeedCommand(['fast', `agy-ext-${id}-high`, 'test'], dir, open(), print);
+    assert.match(messages.at(-1), /已使用 Fast（priority）/);
+    await assert.rejects(runSpeedCommand(['ultra-fast', id, 'test'], dir, open(), print), /仅适用于 ChatGPT 订阅/);
+  }
+  await assert.rejects(runSpeedCommand(['fast', 'plain', 'test'], dir, open(), print), /仅适用于 ChatGPT 订阅或 GPT API/);
+  assert.deepEqual(upstream, [
+    ['https://api.openai.com/v1/responses', 'gpt-6-luna', 'priority'],
+    ['https://proxy.example.test/v1/chat/completions', 'vendor/gpt-6-luna', 'priority'],
+  ]);
+  assert.equal(fs.readFileSync(file, 'utf8'), saved);
+
+  await runSpeedCommand(['fast', 'proxy', 'on'], dir, open(), print);
+  assert.match(messages.at(-1), /提供普通版和 Fast 版；选用 Fast 版可能产生更高的 API 费用/);
+  await runSpeedCommand(['fast', 'proxy'], dir, open(), print);
+  assert.match(messages.at(-1), /提供普通版和 Fast 版/);
+  await runSpeedCommand(['fast', 'proxy', 'off'], dir, open(), print);
+  assert.match(messages.at(-1), /仅提供普通版/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), JSON.parse(saved));
+});
+
 test('discover adds provider models with their reported settings and refresh keeps user choices', async t => {
   const dir = directory(t);
   const service = await provider(t, [

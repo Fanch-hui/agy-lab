@@ -10,7 +10,7 @@ const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
-const { siwcRequestTier } = require('./siwc.cjs');
+const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
@@ -166,7 +166,7 @@ function createNativeRoute({
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
       systemUpdate: Boolean(cache.systemUpdate || cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
-      requestedServiceTier: siwcRequestTier(variant.serviceTier),
+      requestedServiceTier: requestServiceTier(connection, variant.serviceTier),
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };

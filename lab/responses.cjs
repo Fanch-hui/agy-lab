@@ -1,7 +1,8 @@
 'use strict';
 
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession } = require('./provider-wire.cjs');
-const { SIWC_RESOURCE_URL, formatSiwcError, siwcRequestTier } = require('./siwc.cjs');
+const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
+const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 
@@ -207,6 +208,8 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
     // The AGY language server discards call IDs from tool results.
     parallel_tool_calls: false,
   };
+  const tier = requestServiceTier(connection, serviceTier);
+  if (tier) payload.service_tier = tier;
   // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
   // they return is still replayed with the corresponding tool call.
   if (!isCompatible(connection)) {
@@ -227,7 +230,7 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
 function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
-  const tier = siwcRequestTier(serviceTier);
+  const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
   if (effort) payload.reasoning = { effort };
   if (cacheKey) payload.prompt_cache_key = cacheKey;
@@ -257,7 +260,7 @@ async function generateResponses({
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   }, { apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders },
   response => readResponses(response, onChunk, {
-    openai, isSiwc, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
+    openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
   }));
 }
 

@@ -138,7 +138,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
 
   const speeds = () => connections.describeConnections().find(row => row.id === subscription.id).speedOptions;
   assert.deepEqual(speeds().map(({ enabled }) => enabled), [false, false]);
-  assert.throws(() => connections.setSubscriptionSpeed(key.id, 'ultrafast', true), /仅适用于 ChatGPT 订阅/);
+  assert.throws(() => connections.setSubscriptionSpeed(key.id, 'ultrafast', true), /不支持 Ultra Fast/);
   assert.throws(() => connections.setSubscriptionSpeed(subscription.id, 'fast', 'true'), /设置无效/);
   assert.throws(() => connections.setSubscriptionSpeed(subscription.id, 'priority', true), /设置无效/);
   assert.equal(connections.setSubscriptionSpeed(subscription.id, 'fast', true).fastMode, true);
@@ -160,4 +160,23 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, true);
   assert.equal(connections.setSubscriptionSpeed(subscription.id, 'ultrafast', false).ultraFastMode, undefined);
   assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, undefined);
+
+  const [compatible, unsupported] = connections.saveDiscoveredModels({
+    baseUrl: 'https://example.test/v1', models: [{ id: 'openai/gpt-5.4' }, { id: 'other-model' }],
+  });
+  const describe = id => connections.describeConnections().find(row => row.id === id);
+  assert.deepEqual(describe(key.id).speedOptions, [{ id: 'fast', label: 'Fast', enabled: false }]);
+  assert.deepEqual(describe(compatible.id).speedOptions, [{ id: 'fast', label: 'Fast', enabled: false }]);
+  assert.equal(describe(unsupported.id).speedOptions, undefined);
+  assert.throws(() => connections.setSubscriptionSpeed(unsupported.id, 'fast', true), /不支持 Fast/);
+  assert.equal(connections.setSubscriptionSpeed(compatible.id, 'fast', true).fastMode, true);
+  const [refetched, newModel] = connections.saveDiscoveredModels({
+    connectionId: compatible.id, models: [{ id: 'openai/gpt-5.4' }, { id: 'openai/gpt-6' }],
+  });
+  assert.equal(refetched.fastMode, true);
+  assert.equal(newModel.fastMode, undefined);
+  assert.equal((await connections.resolveConnection(compatible.id, signal)).fastMode, true);
+  assert.deepEqual(describe(compatible.id).speedOptions, [{ id: 'fast', label: 'Fast', enabled: true }]);
+  assert.equal(connections.setSubscriptionSpeed(compatible.id, 'fast', false).fastMode, undefined);
+  assert.equal((await connections.resolveConnection(compatible.id, signal)).fastMode, undefined);
 });

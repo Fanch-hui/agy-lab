@@ -280,7 +280,7 @@ test('does not guess between regenerated calls or unscoped legacy signatures', c
   assert.equal(legacy[1].parts[0].thoughtSignature, undefined);
 });
 
-async function nativeFixture(context, providerReplies, siwc = false, stability = undefined) {
+async function nativeFixture(context, providerReplies, siwc = false, stability = undefined, onSiwcGeneration) {
   const google = [];
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
@@ -325,6 +325,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
     slotTable: new SlotTable(path.join(directory, 'slots.json')),
     signatures: new SignatureStore(path.join(directory, 'signatures.json')),
     stability,
+    onSiwcGeneration,
   });
   const proxy = await startCloudProxy({ upstream: origin, inventoryFile: path.join(directory, 'inventory.json'), external });
   context.after(async () => {
@@ -607,6 +608,28 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
   await (await generation(proxy, official)).text();
   assert.equal(google.find(row => row.url.startsWith('/v1internal:streamGenerateContent')).body.toString(), JSON.stringify(official));
   await proxy.close();
+});
+
+test('routes an opted-in API Fast variant without reporting subscription usage', async context => {
+  const replies = ['default', 'priority'].map(service_tier => ({ events: [{
+    service_tier, choices: [{ index: 0, delta: { content: 'OK' }, finish_reason: 'stop' }],
+  }] }));
+  const quota = context.mock.fn();
+  const { proxy, connections, provider } = await nativeFixture(context, replies, false, undefined, quota);
+  Object.assign(connections[0], { model: 'openai/gpt-6.2-sol', effortOverride: [], fastMode: true });
+  assert.deepEqual(variantsFor(connections[0]).map(variant => variant.id), [GROUP, `${GROUP}-fast`]);
+  const user = { role: 'user', parts: [{ text: 'Hello' }] };
+  for (const model of [GROUP, `${GROUP}-fast`]) {
+    const result = await generation(proxy, { model, request: { contents: [user] } });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /OK/);
+  }
+  assert.equal(Object.hasOwn(provider[0].payload, 'service_tier'), false);
+  assert.equal(provider[1].payload.service_tier, 'priority');
+  const entry = proxy.inventory.snapshot().find(row => row.path.startsWith('/agy-lab-external/'));
+  assert.deepEqual(entry.recentCalls.map(call => [call.requestedServiceTier, call.serviceTier]),
+    [[undefined, 'default'], ['priority', 'priority']]);
+  assert.equal(quota.mock.callCount(), 0);
 });
 
 test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independently', { timeout: 10000 }, async context => {

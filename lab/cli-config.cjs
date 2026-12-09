@@ -9,7 +9,7 @@ const { REASONING_EFFORTS } = require('./model-discovery.cjs');
 const { SIWC_RESOURCE_URL } = require('./siwc.cjs');
 const { contextTokensOf } = require('./native-models.cjs');
 const { effortsFor } = require('./reasoning.cjs');
-const { SUBSCRIPTION_SPEEDS } = require('./subscription-speed.cjs');
+const { SUBSCRIPTION_SPEEDS, supportsSpeed } = require('./subscription-speed.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 
 const CONFIG_FILE = 'connections.json';
@@ -62,10 +62,16 @@ function parseConnection(value, index) {
   } else if (typeof value.baseUrl !== 'string' || !value.baseUrl.trim()) {
     throw invalid('缺少 baseUrl。');
   }
+  const connection = {
+    id: value.id,
+    model: value.model.trim(),
+    baseUrl: chatgpt ? SIWC_RESOURCE_URL : normalizeBaseUrl(value.baseUrl.trim()),
+    ...(chatgpt ? { authType: 'siwc' } : {}),
+  };
   const speeds = {};
   for (const field of SPEED_FIELDS) {
     if (value[field] === undefined) continue;
-    if (!chatgpt) throw invalid(`的 ${field} 仅适用于 ChatGPT 订阅连接。`);
+    if (!supportsSpeed(connection, field)) throw invalid(`的 ${field} ${speedRestriction(field)}`);
     if (typeof value[field] !== 'boolean') throw invalid(`的 ${field} 需为 true 或 false。`);
     if (value[field]) speeds[field] = true;
   }
@@ -93,10 +99,7 @@ function parseConnection(value, index) {
     }
   }
   return {
-    id: value.id,
-    model: value.model.trim(),
-    baseUrl: chatgpt ? SIWC_RESOURCE_URL : normalizeBaseUrl(value.baseUrl.trim()),
-    ...(chatgpt ? { authType: 'siwc' } : {}),
+    ...connection,
     ...speeds,
     ...(value.label !== undefined ? { label: value.label.trim() } : {}),
     ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
@@ -149,14 +152,19 @@ function writeRows(directory, values) {
   }
 }
 
+function speedRestriction(field) {
+  return field === 'fastMode' ? '仅适用于 ChatGPT 订阅或 GPT API 连接。' : '仅适用于 ChatGPT 订阅连接。';
+}
+
 function setCliSpeedMode(directory, id, field, enabled) {
   if (!SPEED_FIELDS.includes(field)) throw new Error('不支持此速度设置。');
   return withCliLock(path.join(directory, CONFIG_FILE), () => {
     const values = readRows(directory);
-    const index = parseRows(values).findIndex(row => row.id === id);
+    const connections = parseRows(values);
+    const index = connections.findIndex(row => row.id === id);
     if (index < 0) throw new Error(`没有 ID 为 ${id} 的连接。`);
+    if (!supportsSpeed(connections[index], field)) throw new Error(`此设置${speedRestriction(field)}`);
     const row = values[index];
-    if (row.auth !== CHATGPT) throw new Error('此设置仅适用于 ChatGPT 订阅连接。');
     if (enabled) row[field] = true;
     else delete row[field];
     writeRows(directory, values);
@@ -206,4 +214,4 @@ function openCliConnections(directory, env = process.env, { chatgptToken, chatgp
   };
 }
 
-module.exports = { CHATGPT, configDirectory, initializeCliConfig, openCliConnections, parseRows, readRows, writeRows, setCliSpeedMode };
+module.exports = { CHATGPT, configDirectory, initializeCliConfig, openCliConnections, parseRows, readRows, writeRows, setCliSpeedMode, speedRestriction };

@@ -1,6 +1,7 @@
 'use strict';
 
 const { usageTracker } = require('./provider-usage.cjs');
+const { RESPONSE_SERVICE_TIERS } = require('./subscription-speed.cjs');
 
 const { responseFrames, responseChunk, responseMetadataTracker } = require('./provider-wire.cjs');
 const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
@@ -118,7 +119,7 @@ function snapshotText(output, streamed, openai) {
   return parts;
 }
 
-async function emitCompleted(response, onChunk, { openai, isSiwc }, { streamed, hasText, usage }) {
+async function emitCompleted(response, onChunk, { openai }, { streamed, hasText, usage }) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
@@ -138,7 +139,7 @@ async function emitCompleted(response, onChunk, { openai, isSiwc }, { streamed, 
   await onChunk(responseChunk(parts, reason));
   if (usage) await onChunk({ usageMetadata: usage.metadata });
   const outcome = { cacheWriteTokens: usage?.cacheWriteTokens };
-  if (isSiwc && ['auto', 'default', 'flex', 'scale', 'fast', 'priority', 'ultrafast'].includes(response.service_tier)) {
+  if (RESPONSE_SERVICE_TIERS.has(response.service_tier)) {
     outcome.serviceTier = response.service_tier;
   }
   return outcome;

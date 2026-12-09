@@ -6,7 +6,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { effortsFor } = require('./reasoning.cjs');
-const { SUBSCRIPTION_SPEEDS } = require('./subscription-speed.cjs');
+const { speedsFor } = require('./subscription-speed.cjs');
 
 // Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
 // stay on the host's native file-path fallback.
@@ -128,10 +128,8 @@ function groupsFor(connection) {
   }
 
   const groups = [family(group, label)];
-  if (connection.authType === 'siwc') {
-    for (const speed of SUBSCRIPTION_SPEEDS) {
-      if (connection[speed.field] === true) groups.push(family(`${group}-${speed.id}`, `${label} ${speed.label}`, speed.id));
-    }
+  for (const speed of speedsFor(connection)) {
+    if (connection[speed.field] === true) groups.push(family(`${group}-${speed.id}`, `${label} ${speed.label}`, speed.id));
   }
   return groups;
 }

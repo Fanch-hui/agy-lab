@@ -256,6 +256,9 @@
 
     function speedControl(row, speed, runTest) {
       const caption = txt(`同时提供 ${speed.label} 版`, `Offer ${speed.label}`);
+      const billingHint = row.authType === 'siwc'
+        ? txt(`选用 ${speed.label} 版可能消耗更多订阅额度`, `${speed.label} may consume more quota`)
+        : txt('选用 Fast 版可能产生更高的 API 费用', 'Fast may incur higher API charges');
       const box = el('input', { type: 'checkbox', checked: speed.enabled, disabled: busy, 'aria-label': `${row.model}: ${caption}` });
       const probeBtn = btn(txt(`测试 ${speed.label}`, `Test ${speed.label}`), () => runTest(speed.id), 'ghost', {
         hidden: !speed.enabled,
@@ -269,7 +272,7 @@
         statusEl.textContent = txt(`重启 Lab 后将${enabled ? '显示' : '隐藏'} ${row.model} 的 ${speed.label} 版。`, `After restart, ${row.model} ${speed.label} will be ${enabled ? 'shown' : 'hidden'}.`);
       }));
       return el('div', { className: 'agy-lab-toolbar', style: { gap: '4px' } },
-        el('label', { className: 'agy-lab-check', style: { fontSize: '12px' }, title: txt(`选用 ${speed.label} 版可能消耗更多订阅额度`, `${speed.label} may consume more quota`) }, box, caption),
+        el('label', { className: 'agy-lab-check', style: { fontSize: '12px' }, title: billingHint }, box, caption),
         probeBtn);
     }
 
