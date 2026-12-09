@@ -7,7 +7,7 @@ const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
-const { readBody, MAX_BODY } = require('./http-body.cjs');
+const { readBody, MAX_BODY, MAX_REQUEST_BODY } = require('./http-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
@@ -207,7 +207,9 @@ function expectProbe() {
 // `external` optionally serves generations for external models and extends the catalogue:
 // { matches(model), handle(envelope, response), rewriteCatalogue(catalogue),
 //   rewriteExperiments?(document, fetchCatalogue) }.
-async function startCloudProxy({ upstream, inventoryFile, external, resolveProxy, allowLoopback }) {
+async function startCloudProxy({
+  upstream, inventoryFile, external, resolveProxy, allowLoopback, maxRequestBody = MAX_REQUEST_BODY,
+}) {
   const upstreamUrl = new URL(upstream);
   if (upstreamUrl.pathname !== '/' || upstreamUrl.search) throw new Error('Cloud endpoint must be an origin');
   const inventory = new Inventory(inventoryFile);
@@ -231,20 +233,27 @@ async function startCloudProxy({ upstream, inventoryFile, external, resolveProxy
       response.end();
       return;
     }
-    let body;
-    try {
-      body = await readBody(request);
-    } catch (error) {
-      inventory.record({ method: request.method, url: request.url, status: 'rejected' });
-      response.writeHead(413, { 'content-type': 'application/json; charset=utf-8' });
-      response.end(JSON.stringify({ error: { code: 413, message: error.message } }));
-      return;
-    }
     if (!request.url.startsWith('/') || request.url.startsWith('//')) {
       inventory.record({ method: request.method, url: '/', status: 'rejected' });
       response.writeHead(400, { 'content-type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({ error: { code: 400, message: 'Only Cloud Code paths are forwarded' } }));
       return;
+    }
+    let body;
+    try {
+      body = await readBody(request, maxRequestBody);
+    } catch (error) {
+      if (error.code === 'BODY_TOO_LARGE') {
+        inventory.record({ method: request.method, url: request.url, status: 'rejected' });
+        response.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+        response.end(JSON.stringify({ error: { code: 413, message: error.message } }));
+        return;
+      }
+      if (request.aborted || response.destroyed || response.writableEnded) {
+        inventory.record({ method: request.method, url: request.url, status: 'aborted' });
+        return;
+      }
+      throw error;
     }
     const pathname = new URL(request.url, 'http://localhost').pathname;
     const value = jsonBody(body, request.headers['content-type']);
@@ -260,7 +269,7 @@ async function startCloudProxy({ upstream, inventoryFile, external, resolveProxy
       }
       return;
     }
-    if (body.length) inventory.sampleRequest(request.method, request.url, value);
+    if (body.length && body.length <= MAX_SAMPLE) inventory.sampleRequest(request.method, request.url, value);
     let rewrite;
     if (pathname === CATALOGUE_PATH) rewrite = external?.rewriteCatalogue;
     if (pathname === EXPERIMENTS_PATH && external?.rewriteExperiments) {

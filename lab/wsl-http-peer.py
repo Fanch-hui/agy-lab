@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 
 
 CHUNK = 32 * 1024
-MAX_BODY = 64 * 1024 * 1024
+MAX_BODY = 256 * 1024 * 1024  # Keep in sync with MAX_REQUEST_BODY in http-body.cjs.
 LOOPBACK_HEX = f"{struct.unpack('=I', socket.inet_aton('127.0.0.1'))[0]:08X}"
 ACTIVE_LINUX_TCP_STATES = {"01", "04", "05"}
 ACTIVE_DARWIN_TCP_STATES = {"ESTABLISHED", "FIN_WAIT_1", "FIN_WAIT_2"}

@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
-const { MAX_BODY } = require('./http-body.cjs');
+const { MAX_REQUEST_BODY } = require('./http-body.cjs');
 
 const CHUNK = 32 * 1024;
 const HOST_METHODS = new Set([
@@ -118,7 +118,7 @@ function requestExchange(endpoints, send) {
     if (op === 'body') {
       const chunk = Buffer.from(frame.data, 'base64');
       call.size += chunk.length;
-      if (call.size > MAX_BODY) return fail(id, { code: 'BODY_TOO_LARGE' });
+      if (call.size > MAX_REQUEST_BODY) return fail(id, { code: 'BODY_TOO_LARGE' });
       call.body.push(chunk);
     } else if (op === 'end') {
       // Both native services use unary request bodies. Wait for a complete upload before

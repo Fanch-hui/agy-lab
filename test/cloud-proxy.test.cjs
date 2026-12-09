@@ -17,7 +17,7 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-async function fixture(context, handler, external) {
+async function fixture(context, handler, external, options) {
   const received = [];
   const upstream = http.createServer(async (request, response) => {
     const chunks = [];
@@ -28,7 +28,7 @@ async function fixture(context, handler, external) {
   const origin = await listen(upstream);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-proxy-test-'));
   const inventoryFile = path.join(directory, 'inventory.json');
-  const proxy = await startCloudProxy({ upstream: origin + '/', inventoryFile, external });
+  const proxy = await startCloudProxy({ upstream: origin + '/', inventoryFile, external, ...options });
   context.after(async () => {
     await proxy.close();
     upstream.closeAllConnections();
@@ -59,6 +59,92 @@ test('forwards requests unchanged and streams responses back', async context => 
   assert.equal(received[0].headers['x-goog-custom'], 'kept');
 });
 
+
+test('forwards a generation larger than 64 MiB without changing its body', async context => {
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const external = { matches: model => model === 'agy-ext-fixture', handle };
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), external);
+  const pathname = '/v1internal:streamGenerateContent';
+  const prefix = Buffer.from('{"request":{"contents":[{"parts":[{"text":"');
+  const suffix = Buffer.from('"}]}]},"model":"gemini-test"}');
+  const block = Buffer.alloc(1024 * 1024, 'x');
+  const blockCount = 65;
+  const bodySize = prefix.length + blockCount * block.length + suffix.length;
+  const body = Readable.from((function* () {
+    yield prefix;
+    for (let i = 0; i < blockCount; i++) yield block;
+    yield suffix;
+  })());
+  const response = await fetch(proxy.url + pathname, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(bodySize) },
+    body, duplex: 'half',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'upstream');
+  assert.equal(handle.mock.callCount(), 0);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].body.length, bodySize);
+  const forwarded = received[0].body;
+  assert.ok(forwarded.subarray(0, prefix.length).equals(prefix));
+  assert.ok(forwarded.subarray(-suffix.length).equals(suffix));
+  for (let offset = prefix.length; offset < bodySize - suffix.length; offset += block.length) {
+    assert.ok(forwarded.subarray(offset, offset + block.length).equals(block));
+  }
+  const [row] = proxy.inventory.snapshot();
+  assert.deepEqual(row.statuses, { 200: 1 });
+  assert.deepEqual(row.models, { 'gemini-test': 1 });
+  assert.equal(row.requestShape, undefined);
+});
+
+test('rejects oversized uploads without waiting for the full body', { timeout: 5000 }, async context => {
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), undefined,
+    { maxRequestBody: 1024 });
+  const sendPartial = async path => {
+    const request = http.request(proxy.url, { method: 'POST', path, headers: { 'content-length': '131072' } });
+    try {
+      const ready = once(request, 'response');
+      request.write(Buffer.alloc(32 * 1024));
+      const [response] = await ready;
+      const chunks = [];
+      for await (const chunk of response) chunks.push(chunk);
+      return { status: response.statusCode, headers: response.headers, body: JSON.parse(Buffer.concat(chunks)) };
+    } finally {
+      request.destroy();
+    }
+  };
+
+  const oversized = await sendPartial('/v1internal:streamGenerateContent');
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.headers.connection, 'close');
+  assert.deepEqual(oversized.body, { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
+  assert.equal((await sendPartial('//example.invalid/path')).status, 400);
+  assert.equal(received.length, 0);
+  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === '/v1internal:streamGenerateContent').statuses,
+    { rejected: 1 });
+});
+
+test('records an interrupted request body as aborted rather than oversized', { timeout: 5000 }, async context => {
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'));
+  const recorded = Promise.withResolvers();
+  const record = proxy.inventory.record.bind(proxy.inventory);
+  context.mock.method(proxy.inventory, 'record', event => {
+    record(event);
+    recorded.resolve(event);
+  });
+  const path = '/v1internal:streamGenerateContent';
+  const request = http.request(proxy.url, {
+    method: 'POST', path, headers: { expect: '100-continue', 'content-length': '1024' },
+  });
+  const continued = once(request, 'continue');
+  request.write('{}');
+  await continued;
+  request.on('error', () => {});
+  request.destroy();
+
+  assert.equal((await recorded.promise).status, 'aborted');
+  assert.deepEqual(proxy.inventory.snapshot()[0].statuses, { aborted: 1 });
+  assert.equal(received.length, 0);
+});
 
 test('answers a probe once without forwarding or recording it', async context => {
   const { proxy, received } = await fixture(context, (_request, response) => response.end('{}'));
