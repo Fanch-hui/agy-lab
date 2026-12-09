@@ -241,7 +241,7 @@ function createNativeRoute({
     return result.catalogue;
   }
 
-  return { matches, handle, rewriteCatalogue };
+  return { matches, handle, rewriteCatalogue, modelPrefix: MODEL_PREFIX };
 }
 
 module.exports = { createNativeRoute };
