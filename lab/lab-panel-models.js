@@ -228,6 +228,18 @@
       return select;
     }
 
+    function imageControl(row) {
+      const box = el('input', { type: 'checkbox', checked: row.supportsImages === true, disabled: busy });
+      const label = txt('图片附件', 'Image attachments');
+      box.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
+        try {
+          await api.setImageSupport(row.id, box.checked);
+          statusEl.textContent = txt('重启 Lab 后生效。', 'Restart Lab to apply.');
+        } finally { await renderConnections(); }
+      }));
+      return el('label', { className: 'agy-lab-context' }, box, label);
+    }
+
     function placementControl(row) {
       const select = el('select', { className: 'agy-lab-select compact', title: txt('显示位置，重启 Lab 后生效', 'Placement (restart to apply)'), disabled: busy });
       select.append(new Option(txt('对话与编排', 'Chat & Orchestrator'), 'all'), new Option(txt('仅编排', 'Orchestrator only'), 'orchestrator'));
@@ -300,6 +312,7 @@
         if (row.wireApiChoosable) controls.append(wireApiControl(row));
         controls.append(
           placementControl(row),
+          imageControl(row),
           effortsControl(row),
           contextControl(row),
           el('div', { className: 'agy-lab-model-actions' },

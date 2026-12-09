@@ -30,12 +30,13 @@ function write(rows) {
 }
 
 function publicRow(row) {
-  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly } = row;
+  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly, supportsImages } = row;
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
     ...(wireApi ? { wireApi } : {}),
     ...(orchestratorOnly ? { orchestratorOnly } : {}),
+    ...(typeof supportsImages === 'boolean' ? { supportsImages } : {}),
     ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
     ...(effortOverride ? { effortOverride } : {}),
   };
@@ -124,6 +125,16 @@ function setOrchestratorOnly(id, enabled) {
   return publicRow(row);
 }
 
+function setImageSupport(id, enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('图片支持设置无效。');
+  const rows = records();
+  const row = rows.find(item => item.id === id);
+  if (!row) throw new Error('该连接已移除。');
+  row.supportsImages = enabled;
+  write(rows);
+  return publicRow(row);
+}
+
 function setSubscriptionSpeed(id, selection, enabled) {
   const speed = subscriptionSpeed(selection);
   if (!speed || typeof enabled !== 'boolean') throw new Error('速度档位设置无效。');
@@ -195,6 +206,7 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
     // A size the service reports fills only an unset one, so a user's choice survives a refetch.
     const reported = contextTokensOf(details.contextTokens);
     if (reported && !row.contextTokens) row.contextTokens = reported;
+    if (row.supportsImages === undefined && typeof details.supportsImages === 'boolean') row.supportsImages = details.supportsImages;
     if (isSiwc) row.authType = 'siwc';
     if (key) row.key = key;
     else delete row.key;
@@ -209,6 +221,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType 
 
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
-  setReasoningEfforts, setWireApi, setOrchestratorOnly, setSubscriptionSpeed,
+  setReasoningEfforts, setWireApi, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels,
 };

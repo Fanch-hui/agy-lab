@@ -56,9 +56,15 @@ function patchHost(src, replaceOnce) {
         }`,
     `        else if (labMode && request.method === 'codexQuota.read') {
           const allowed = !isSshWindow() && !isRemoteSshEnvironment({ platform, env, wsl }) && codexQuotaEnabled();
-          const codexQuota = allowed && typeof labChatgptQuota?.read === 'function'
-            ? await labChatgptQuota.read({ force: request.force === true }) : null;
-          reply = { codexQuota: allowed ? codexQuota : null, labManaged: true };
+          if (allowed && typeof labChatgptQuota?.readSnapshot === 'function') {
+            const chatgpt = await labChatgptQuota.readSnapshot({ force: request.force === true });
+            const codexQuota = chatgpt.accounts.find(item => item.active && item.status === 'connected' && item.sharing) ?? null;
+            reply = { codexQuota, chatgpt, labManaged: true };
+          } else {
+            const codexQuota = allowed && typeof labChatgptQuota?.read === 'function'
+              ? await labChatgptQuota.read({ force: request.force === true }) : null;
+            reply = { codexQuota, labManaged: true };
+          }
         }
         else if (labMode && request.method === 'codexQuota.openUsage') {
           if (typeof labChatgptQuota?.openUsage === 'function') await labChatgptQuota.openUsage();
@@ -127,13 +133,53 @@ function patchUi(src, replaceOnce) {
     };`,
     `    const refreshCodexQuota = (force = false) => {
       if (!codexQuotaEnabled()) return;
-      void request('codexQuota.read', { force }, 20000).then(reply => setCodexQuota(reply?.codexQuota ?? null)).catch(() => {});
+      void request('codexQuota.read', { force }, 20000).then(reply => {
+        if (reply?.chatgpt) setLabQuota({ chatgpt: reply.chatgpt });
+        else setCodexQuota(reply?.codexQuota ?? null);
+      }).catch(() => {});
     };
     let labQuota = null;
+    let labChatgptExpiry;
+    const expireLabChatgpt = () => {
+      clearTimeout(labChatgptExpiry);
+      if (disposed) return;
+      const chatgpt = labQuota?.chatgpt;
+      if (!Array.isArray(chatgpt?.accounts)) return;
+      const now = Date.now();
+      let nextExpiry = Infinity;
+      let changed = false;
+      const accounts = chatgpt.accounts.map(account => {
+        const liveWindow = window => {
+          if (!window) return null;
+          const deadline = window.expiresAt ?? (window.resetsAt ? window.resetsAt * 1000 : Infinity);
+          if (deadline <= now) return null;
+          nextExpiry = Math.min(nextExpiry, deadline);
+          return window;
+        };
+        const fiveHour = liveWindow(account.fiveHour);
+        const weekly = liveWindow(account.weekly);
+        if (fiveHour === (account.fiveHour ?? null) && weekly === (account.weekly ?? null)) return account;
+        changed = true;
+        return { ...account, source: fiveHour || weekly ? account.source : 'local-only', fiveHour, weekly };
+      });
+      if (changed) labQuota = { ...labQuota, chatgpt: { ...chatgpt, accounts } };
+      if (Number.isFinite(nextExpiry)) labChatgptExpiry = setTimeout(() => { expireLabChatgpt(); emit(); }, Math.min(nextExpiry - now, 2147483647));
+    };
     const setLabQuota = next => {
       if (disposed || !globalThis.__agyLabManaged || isRemoteSshWindow()) return;
-      labQuota = next;
+      const previous = labQuota?.chatgpt;
+      const incoming = next.chatgpt;
+      const chatgpt = incoming && (!Number.isFinite(previous?.revision) || incoming.revision > previous.revision) ? incoming : previous;
+      labQuota = { ...labQuota, ...next, chatgpt };
+      expireLabChatgpt();
       emit();
+    };
+    const currentLabCodexQuota = () => {
+      if (!codexQuotaEnabled()) return null;
+      const chatgpt = labQuota?.chatgpt;
+      if (!chatgpt) return codexQuota;
+      const active = chatgpt.accounts.find(item => item.active && item.status === 'connected' && item.sharing);
+      return active ? { ...active, bridgeEnabled: chatgpt.bridgeEnabled, bridgeStatus: chatgpt.bridgeStatus, usageUrl: chatgpt.usageUrl } : null;
     };
     globalThis.__agyPowertoolsSetLabQuota = setLabQuota;
     const refreshLabQuota = (force = false) => {
@@ -158,7 +204,7 @@ function patchUi(src, replaceOnce) {
   return replaceOnce(
     src,
     'codexQuota:()=>codexQuotaEnabled()?codexQuota:null, refreshCodexQuota,',
-    "codexQuota:()=>codexQuotaEnabled()?codexQuota:null, refreshCodexQuota, labQuota:()=>globalThis.__agyLabManaged&&!isRemoteSshWindow()?labQuota:null, refreshLabQuota, openCodexUsage:()=>{if(globalThis.__agyLabManaged)void request('codexQuota.openUsage',{},5000).catch(()=>{});},",
+    "codexQuota:currentLabCodexQuota, refreshCodexQuota, labQuota:()=>globalThis.__agyLabManaged&&!isRemoteSshWindow()?labQuota:null, refreshLabQuota, openCodexUsage:()=>{if(globalThis.__agyLabManaged)void request('codexQuota.openUsage',{},5000).catch(()=>{});},",
     'native-ui.js panels labQuota bindings',
   );
 }
@@ -447,8 +493,8 @@ function patchPanels(src, replaceOnce) {
   );
   src = replaceOnce(
     src,
-    '        try{await env.loadDashboard(force);setError(\'\');}',
-    '        try{await Promise.all([env.loadDashboard(force),globalThis.__agyLabManaged?Promise.resolve(env.refreshLabQuota?.(force)).catch(()=>{}):Promise.resolve()]);setError(\'\');}',
+    '        try{await env.loadDashboard(force,{manualQuota:force});setError(\'\');}',
+    '        try{await Promise.all([env.loadDashboard(force,{manualQuota:force}),globalThis.__agyLabManaged?Promise.resolve(env.refreshLabQuota?.(force)).catch(()=>{}):Promise.resolve()]);setError(\'\');}',
     'native-panels.js Page load refreshes labQuota',
   );
   src = replaceOnce(

@@ -11,6 +11,7 @@ const CHATGPT_USAGE_URL = 'https://chatgpt.com/settings/usage';
 const FIVE_HOUR_MS = 5 * 60 * 60 * 1000;
 const SEVEN_DAY_MS = 7 * 24 * 60 * 60 * 1000;
 const BUCKET_MS = 15 * 60 * 1000;
+const CODEX_QUOTA_TTL_MS = 10 * 60 * 1000;
 const HEADER_QUOTA_TTL_MS = 15 * 60 * 1000;
 const LIMIT_HIT_TTL_MS = FIVE_HOUR_MS;
 const LIMIT_EXCEEDED_CODES = new Set([
@@ -54,11 +55,6 @@ function normalizeWindow(raw) {
   return { remainingFraction, resetsAt, ...(windowMinutes ? { windowMinutes } : {}) };
 }
 
-function isLiveWindow(win, nowMs) {
-  if (!win || !Number.isFinite(win.remainingFraction)) return false;
-  return !win.resetsAt || win.resetsAt * 1000 > nowMs;
-}
-
 function normalizeCachedQuota(entry, fallbackAt) {
   if (!entry || typeof entry !== 'object' || !LIVE_SOURCES.has(entry.source)) return null;
   const fiveHour = normalizeWindow(entry.fiveHour);
@@ -79,35 +75,89 @@ function normalizeCachedQuota(entry, fallbackAt) {
   };
 }
 
-function isLiveCachedWindow(win, observedAt, at) {
-  if (!isLiveWindow(win, at)) return false;
-  return Boolean(win.resetsAt) || (at - observedAt < FIVE_HOUR_MS);
+function cachedQuota(rec, source) {
+  return rec.cachedQuotas?.[source] ?? (rec.cachedQuota?.source === source ? rec.cachedQuota : null);
 }
 
-function resolveCachedQuota(cached, { email, whamAuth, codexEnabled, codexMismatch, bridgeStatus, at }) {
-  if (!cached || typeof cached !== 'object' || !LIVE_SOURCES.has(cached.source)) return null;
-  const observedAt = Number(cached.observedAt) || 0;
-  if (observedAt <= 0 || at - observedAt >= SEVEN_DAY_MS) return null;
-  const cachedEmail = normalizeEmail(cached.email);
-  if (cached.source === 'wham-oauth') {
-    if (whamAuth?.status !== 'connected') return null;
-    if (cachedEmail && email && cachedEmail !== email) return null;
-  } else {
-    if (!codexEnabled || codexMismatch) return null;
-    if (bridgeStatus !== 'idle' && bridgeStatus !== 'ready') return null;
-    if (!email || !cachedEmail || cachedEmail !== email) return null;
-  }
-  const fiveHour = isLiveCachedWindow(cached.fiveHour, observedAt, at) ? cached.fiveHour : null;
-  const weekly = isLiveCachedWindow(cached.weekly, observedAt, at) ? cached.weekly : null;
-  if (!fiveHour && !weekly) return null;
-  return {
-    source: cached.source,
-    fiveHour,
-    weekly,
-    planType: normalizePlanType(cached.planType),
-    limitReached: Boolean(cached.limitReached),
-    observedAt,
+function updateCachedQuota(rec, source, value) {
+  const previous = cachedQuota(rec, source);
+  if (JSON.stringify(previous) === JSON.stringify(value)) return false;
+  const caches = rec.cachedQuotas ??= {};
+  if (LIVE_SOURCES.has(rec.cachedQuota?.source)) caches[rec.cachedQuota.source] ??= rec.cachedQuota;
+  delete rec.cachedQuota;
+  if (value) caches[source] = value;
+  else delete caches[source];
+  return true;
+}
+
+function resolveQuota(candidate, source, at) {
+  const observedAt = candidate?.observedAt;
+  if (!Number.isFinite(observedAt) || observedAt <= 0) return null;
+  let maxAge = SEVEN_DAY_MS;
+  if (source === 'codex-bridge') maxAge = CODEX_QUOTA_TTL_MS;
+  if (source === 'siwc-header') maxAge = HEADER_QUOTA_TTL_MS;
+  const liveWindow = window => {
+    if (!Number.isFinite(window?.remainingFraction)) return null;
+    const resetsAt = window.resetsAt ? window.resetsAt * 1000 : observedAt + FIVE_HOUR_MS;
+    const expiresAt = Math.min(observedAt + maxAge, resetsAt);
+    return expiresAt > at ? { ...window, expiresAt } : null;
   };
+  const fiveHour = liveWindow(candidate.fiveHour);
+  const weekly = liveWindow(candidate.weekly);
+  return fiveHour || weekly ? { ...candidate, source, fiveHour, weekly } : null;
+}
+
+function freshestQuota(live, saved) {
+  if (!saved || live && live.observedAt >= saved.observedAt) return live || null;
+  return saved;
+}
+
+function resolveRemoteQuotas(account, rec, codexSnapshot, oauthData, { bridgeStatus = 'idle', codexEnabled, at }) {
+  const email = normalizeEmail(account.account?.email);
+  const whamAuth = oauthData?.authStates?.[account.id];
+  const whamSnap = oauthData?.snapshots?.[account.id];
+  const whamCache = cachedQuota(rec, 'wham-oauth');
+  const matchesWham = candidate => !email || !candidate?.email || normalizeEmail(candidate.email) === email;
+  const wham = whamAuth?.status === 'connected' && matchesWham(whamAuth) ? freshestQuota(
+    matchesWham(whamSnap) && resolveQuota(whamSnap, 'wham-oauth', at),
+    matchesWham(whamCache) && resolveQuota(whamCache, 'wham-oauth', at),
+  ) : null;
+  const canUseCodex = codexEnabled && (bridgeStatus === 'idle' || bridgeStatus === 'ready');
+  const liveCodex = canUseCodex ? resolveQuota(codexSnapshot, 'codex-bridge', at) : null;
+  const codexEmail = normalizeEmail(liveCodex?.email);
+  const codexMismatch = Boolean(email && codexEmail && email !== codexEmail);
+  const codexCache = cachedQuota(rec, 'codex-bridge');
+  const codex = canUseCodex && email && !codexMismatch ? freshestQuota(
+    email === codexEmail && liveCodex,
+    email === normalizeEmail(codexCache?.email) && resolveQuota(codexCache, 'codex-bridge', at),
+  ) : null;
+  return { wham, codex, codexMismatch, whamAuth };
+}
+
+function updateQuotaCaches(state, { save, clearAccountWham, clearAllCodex }, at) {
+  let changed = false;
+  if (clearAllCodex) {
+    for (const rec of Object.values(state.accounts)) {
+      if (rec && updateCachedQuota(rec, 'codex-bridge', null)) changed = true;
+    }
+  }
+  const clearWham = new Set(clearAccountWham);
+  for (const id of clearWham) {
+    const rec = state.accounts[id];
+    if (rec && updateCachedQuota(rec, 'wham-oauth', null)) changed = true;
+  }
+  for (const item of save) {
+    if (!item?.accountId) continue;
+    if (item.source === 'codex-bridge' && (clearAllCodex || !state.codexBridgeEnabled)) continue;
+    if (item.source === 'wham-oauth' && clearWham.has(item.accountId)) continue;
+    const normalized = normalizeCachedQuota(item, at);
+    if (!normalized) continue;
+    const rec = state.accounts[item.accountId] ??= { buckets: {} };
+    const previous = cachedQuota(rec, normalized.source);
+    if (previous && previous.observedAt > normalized.observedAt) continue;
+    if (updateCachedQuota(rec, normalized.source, normalized)) changed = true;
+  }
+  return changed;
 }
 
 function readHeader(headers, name) {
@@ -289,6 +339,7 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
     const value = Boolean(enabled);
     return mutate(state => {
       state.codexBridgeEnabled = value;
+      if (!value) updateQuotaCaches(state, { save: [], clearAccountWham: [], clearAllCodex: true }, now());
       return { codexBridgeEnabled: value };
     });
   }
@@ -346,34 +397,7 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
     if (!save.length && !clearAccountWham.length && !clearAllCodex) return false;
     return withLock(() => {
       const state = readState();
-      const at = now();
-      let changed = false;
-      if (clearAllCodex) {
-        for (const rec of Object.values(state.accounts)) {
-          if (rec?.cachedQuota?.source === 'codex-bridge') {
-            delete rec.cachedQuota;
-            changed = true;
-          }
-        }
-      }
-      for (const id of clearAccountWham) {
-        const rec = state.accounts[id];
-        if (rec?.cachedQuota?.source === 'wham-oauth') {
-          delete rec.cachedQuota;
-          changed = true;
-        }
-      }
-      for (const item of save) {
-        if (!item?.accountId) continue;
-        const normalized = normalizeCachedQuota(item, at);
-        if (!normalized) continue;
-        const rec = state.accounts[item.accountId] ??= { buckets: {} };
-        if (JSON.stringify(rec.cachedQuota ?? null) !== JSON.stringify(normalized)) {
-          rec.cachedQuota = normalized;
-          if (normalized.planType && rec.planType !== normalized.planType) rec.planType = normalized.planType;
-          changed = true;
-        }
-      }
+      const changed = updateQuotaCaches(state, { save, clearAccountWham, clearAllCodex }, now());
       if (changed) writeState(state);
       return changed;
     });
@@ -381,69 +405,17 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
 
   function summarizeAccount(account, codexSnapshot = null, at = now(), state = readState(), oauthData = null, options = {}) {
     const rec = state.accounts?.[account.id] || {};
-    const email = normalizeEmail(account.account?.email);
     const localUsage = summarizeBuckets(rec.buckets, at);
-
-    const headerFresh = rec.headerQuota && (at - (rec.headerQuota.observedAt || 0) < HEADER_QUOTA_TTL_MS);
-    const headerFive = headerFresh && isLiveWindow(rec.headerQuota.fiveHour, at) ? rec.headerQuota.fiveHour : null;
-    const headerWeek = headerFresh && isLiveWindow(rec.headerQuota.weekly, at) ? rec.headerQuota.weekly : null;
-
-    const whamSnap = oauthData?.snapshots?.[account.id] || null;
-    const whamAuth = oauthData?.authStates?.[account.id] || null;
-    const whamFive = isLiveWindow(whamSnap?.fiveHour, at) ? whamSnap.fiveHour : null;
-    const whamWeek = isLiveWindow(whamSnap?.weekly, at) ? whamSnap.weekly : null;
-
-    const codexEmail = normalizeEmail(codexSnapshot?.email);
-    const codexMatches = Boolean(email && codexEmail && email === codexEmail);
-    const codexMismatch = Boolean(email && codexEmail && email !== codexEmail);
-    const codexFive = codexMatches && isLiveWindow(codexSnapshot?.fiveHour, at) ? codexSnapshot.fiveHour : null;
-    const codexWeek = codexMatches && isLiveWindow(codexSnapshot?.weekly, at) ? codexSnapshot.weekly : null;
-
-    let source = 'local-only';
-    let fiveHour = null;
-    let weekly = null;
-    let observedAt = null;
-    let cachedLive = null;
-    if (headerFive || headerWeek) {
-      source = 'siwc-header';
-      fiveHour = headerFive;
-      weekly = headerWeek;
-      observedAt = rec.headerQuota.observedAt;
-    } else if (whamFive || whamWeek) {
-      source = 'wham-oauth';
-      fiveHour = whamFive;
-      weekly = whamWeek;
-      observedAt = whamSnap.observedAt ?? at;
-    } else if (codexFive || codexWeek) {
-      source = 'codex-bridge';
-      fiveHour = codexFive;
-      weekly = codexWeek;
-      observedAt = codexSnapshot.observedAt ?? at;
-    } else {
-      cachedLive = resolveCachedQuota(rec.cachedQuota, {
-        email,
-        whamAuth,
-        codexEnabled: state.codexBridgeEnabled !== false,
-        codexMismatch,
-        bridgeStatus: options?.bridgeStatus,
-        at,
-      });
-      if (cachedLive) {
-        source = cachedLive.source;
-        fiveHour = cachedLive.fiveHour;
-        weekly = cachedLive.weekly;
-        observedAt = cachedLive.observedAt;
-      }
-    }
-
-    const planType = normalizePlanType(whamSnap?.planType)
-      || (codexMatches && normalizePlanType(codexSnapshot?.planType))
-      || cachedLive?.planType
-      || normalizePlanType(rec.planType);
+    const header = resolveQuota(rec.headerQuota, 'siwc-header', at);
+    const { wham, codex, codexMismatch, whamAuth } = resolveRemoteQuotas(account, rec, codexSnapshot, oauthData, {
+      bridgeStatus: options.bridgeStatus, codexEnabled: state.codexBridgeEnabled !== false, at,
+    });
+    const quota = header || wham || codex;
+    const source = quota?.source || 'local-only';
+    const planType = normalizePlanType(wham?.planType || codex?.planType || rec.planType);
     const limitHitActive = Number.isFinite(rec.limitHitAt) && (at - rec.limitHitAt < LIMIT_HIT_TTL_MS)
       && (!Number.isFinite(rec.limitRetryAt) || rec.limitRetryAt > at);
-    const cachedLimitHit = cachedLive?.limitReached && (at - cachedLive.observedAt < LIMIT_HIT_TTL_MS)
-      ? cachedLive.observedAt : null;
+    const remoteLimitHit = wham?.limitReached && at - wham.observedAt < LIMIT_HIT_TTL_MS ? wham.observedAt : null;
 
     return {
       accountId: account.id,
@@ -454,10 +426,10 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
       source,
       planType,
       planLabel: formatPlanLabel(planType),
-      fiveHour,
-      weekly,
-      observedAt,
-      limitHitAt: limitHitActive ? rec.limitHitAt : (whamSnap?.limitReached ? (whamSnap.observedAt ?? at) : cachedLimitHit),
+      fiveHour: quota?.fiveHour ?? null,
+      weekly: quota?.weekly ?? null,
+      observedAt: quota?.observedAt ?? null,
+      limitHitAt: limitHitActive ? rec.limitHitAt : remoteLimitHit,
       limitRetryAt: limitHitActive && Number.isFinite(rec.limitRetryAt) ? rec.limitRetryAt : null,
       codexAccountMismatch: source === 'local-only' && codexMismatch,
       quotaAuthStatus: whamAuth?.status || 'disconnected',
@@ -477,6 +449,7 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
     recordGeneration,
     removeAccount,
     syncCachedQuotas,
+    hasFreshWhamSnapshot: snapshot => Boolean(resolveQuota(snapshot, 'wham-oauth', now())),
     summarizeAccount,
     summarizeAll,
     readState,
@@ -485,6 +458,7 @@ function createChatgptQuotaStore({ file, lock, now = Date.now } = {}) {
 
 module.exports = {
   CHATGPT_USAGE_URL,
+  CODEX_QUOTA_TTL_MS,
   FIVE_HOUR_MS,
   SEVEN_DAY_MS,
   BUCKET_MS,

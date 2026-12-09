@@ -17,7 +17,7 @@
   const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
   const MARKER_ATTR = 'data-agy-lab-quota-popover';
 
-  let latestSnapshot = null;
+  const quotaState = ui.createQuotaSnapshotState(() => { if (open) getPanels().forEach(renderIntoPanel); });
   let open = false;
   let revision = 0;
   let fetching = false;
@@ -108,24 +108,14 @@
       resetText && el('span', { className: 'col-span-2 truncate text-muted-foreground' }, resetText));
   }
 
-  function isLiveWindow(win, nowMs) {
-    if (!win || !Number.isFinite(win.remainingFraction)) return false;
-    return !Number.isFinite(win.resetsAt) || win.resetsAt <= 0 || win.resetsAt * 1000 > nowMs;
-  }
-
-  function activeLiveChatgpt(snapshot, nowMs = Date.now()) {
-    const accounts = Array.isArray(snapshot?.accounts) ? snapshot.accounts : [];
-    const active = accounts.find(a => a && a.active && a.status === 'connected' && a.sharing);
-    if (!active) return null;
-    const fiveHour = isLiveWindow(active.fiveHour, nowMs) ? active.fiveHour : null;
-    const weekly = isLiveWindow(active.weekly, nowMs) ? active.weekly : null;
-    if (!fiveHour && !weekly) return null;
-    return { ...active, fiveHour, weekly };
+  function activeLiveChatgpt() {
+    const active = quotaState.read()?.accounts.find(a => a.active && a.status === 'connected' && a.sharing);
+    return active?.fiveHour || active?.weekly ? active : null;
   }
 
   function renderIntoPanel(panel) {
     const existing = panel.querySelector(`[${MARKER_ATTR}]`);
-    const acct = activeLiveChatgpt(latestSnapshot);
+    const acct = activeLiveChatgpt();
     if (!acct) {
       existing?.remove();
       return;
@@ -186,14 +176,10 @@
     retryAfterFetch = false;
     try {
       const snapshot = await api.siwcQuota(false);
-      if (requested === revision) {
-        latestSnapshot = snapshot;
-        if (open) getPanels().forEach(renderIntoPanel);
-      }
-    } catch {
-      if (requested === revision && !latestSnapshot && open) {
+      if ((requested === revision || Number.isFinite(snapshot?.revision)) && quotaState.accept(snapshot) && open) {
         getPanels().forEach(renderIntoPanel);
       }
+    } catch { /* Keep any unexpired quota when the refresh fails. */
     } finally {
       fetching = false;
       // Account switches or queued reopens can invalidate a quota lookup while it is still in flight.
@@ -216,14 +202,16 @@
   const observer = new MutationObserver(checkDom);
   observer.observe(document.documentElement, { childList: true, subtree: true });
   api.onSiwcQuotaChange?.(snapshot => {
-    revision++;
-    if (snapshot && Array.isArray(snapshot.accounts)) {
-      retryAfterFetch = false;
-      latestSnapshot = snapshot;
-      if (open) getPanels().forEach(renderIntoPanel);
+    if (Array.isArray(snapshot?.accounts)) {
+      if (quotaState.accept(snapshot)) {
+        revision++;
+        retryAfterFetch = false;
+        if (open) getPanels().forEach(renderIntoPanel);
+      }
       return;
     }
-    latestSnapshot = null;
+    revision++;
+    quotaState.clear();
     if (open) void refreshSnapshot();
   });
   checkDom();

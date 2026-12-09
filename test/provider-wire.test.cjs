@@ -202,6 +202,24 @@ function attachmentPayloads(request) {
     responses.requestFor({ model: 'fixture', authType: 'siwc' }, request).input];
 }
 
+test('decodes declared charsets and Unicode BOMs and rejects invalid text', () => {
+  const parts = [
+    { inlineData: { mimeType: 'text/plain; charset="ISO-8859-1"', data: Buffer.from('café', 'latin1').toString('base64') } },
+    { inlineData: { mimeType: 'text/csv', data: Buffer.from('\ufeff姓名,城市', 'utf16le').toString('base64') } },
+    { inlineData: { mimeType: 'text/plain; charset=utf-16', data: Buffer.from([0xfe, 0xff, 0x00, 0xe9]).toString('base64') } },
+  ];
+  const expected = [{ role: 'user', content: '[text/plain]\ncafé\n[text/csv]\n姓名,城市\n[text/plain]\né' }];
+  for (const wire of attachmentPayloads({ contents: [{ role: 'user', parts }] })) assert.deepEqual(wire, expected);
+
+  for (const [mimeType, bytes, error] of [
+    ['text/plain', [0xff], /invalid encoded bytes/],
+    ['text/plain; charset=unsupported-encoding', [0x61], /Unsupported text attachment encoding/],
+  ]) {
+    const part = { inlineData: { mimeType, data: Buffer.from(bytes).toString('base64') } };
+    assert.throws(() => messagesFor({ contents: [{ role: 'user', parts: [part] }] }), error);
+  }
+});
+
 test('encodes each advertised MIME as an image or UTF-8 text in all external protocols', () => {
   const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
   const content = '附件内容 — café';

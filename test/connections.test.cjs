@@ -83,6 +83,16 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(described().orchestratorOnly, true);
   assert.equal(connections.setOrchestratorOnly(same.id, false).orchestratorOnly, undefined);
   assert.throws(() => connections.setOrchestratorOnly(same.id, 'yes'), /显示位置无效/);
+
+  assert.equal(connections.listConnections().find(row => row.id === same.id).supportsImages, undefined);
+  const rediscover = supportsImages => connections.saveDiscoveredModels({
+    connectionId: source.id, models: [{ id: 'new-model', supportsImages }],
+  })[0];
+  assert.equal(rediscover(true).supportsImages, true);
+  assert.equal(connections.setImageSupport(same.id, false).supportsImages, false);
+  assert.equal(rediscover(true).supportsImages, false);
+  assert.equal(connections.getConnection(same.id).supportsImages, false);
+  assert.throws(() => connections.setImageSupport(same.id, 'yes'), /图片支持设置无效/);
 });
 
 test('keeps SIWC and API key connections separate for the same model', async context => {

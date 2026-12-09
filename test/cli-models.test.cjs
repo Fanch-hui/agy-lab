@@ -199,9 +199,9 @@ test('a pending refresh preserves concurrent adds, edits, deletions and source c
   const respond = index => {
     replies[index].writeHead(200, { 'content-type': 'application/json' });
     replies[index].end(JSON.stringify({ data: [
-      { id: 'base-model', supported_reasoning_efforts: ['high'], context_length: 64000 },
+      { id: 'base-model', supported_reasoning_efforts: ['high'], context_length: 64000, input_modalities: ['text', 'image'] },
       { id: 'changed-model', supported_reasoning_efforts: ['high'] },
-      { id: 'new-model', supported_reasoning_efforts: ['low'], context_length: 32000 },
+      { id: 'new-model', supported_reasoning_efforts: ['low'], context_length: 32000, input_modalities: ['text', 'image'] },
     ] }));
   };
   const baseUrl = `http://127.0.0.1:${server.address().port}/v1`;
@@ -223,6 +223,7 @@ test('a pending refresh preserves concurrent adds, edits, deletions and source c
   changed[0].reasoningEfforts = ['medium'];
   changed[0].effortOverride = ['low'];
   changed[0].contextTokens = 24000;
+  changed[0].supportsImages = false;
   changed[1].model = 'replaced-model';
   fs.writeFileSync(file, JSON.stringify(changed));
   respond(0);
@@ -232,10 +233,12 @@ test('a pending refresh preserves concurrent adds, edits, deletions and source c
   assert.deepEqual(after[0].reasoningEfforts, ['medium']);
   assert.deepEqual(after[0].effortOverride, ['low']);
   assert.equal(after[0].contextTokens, 24000);
+  assert.equal(after[0].supportsImages, false);
   assert.equal(after[1].model, 'replaced-model');
   assert.equal(after[1].reasoningEfforts, undefined);
   assert.equal(after[2].wireApi, 'responses');
   assert.equal(after[3].model, 'new-model');
+  assert.equal(openCliConnections(dir, {}).listConnections().find(row => row.id === 'newmodel').supportsImages, true);
 
   const repeat = open().add('base', ['new-model']);
   await waitForRequest(3);

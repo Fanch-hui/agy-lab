@@ -189,7 +189,7 @@ function enablePowertools(app, session, ipcMain, options = {}) {
 
     const labChatgptQuota = options.labChatgptQuota ?? (process.versions?.electron
       ? {
-        read: ({ force = false } = {}) => chatgptQuotaDesktop.getOverviewQuota({ force }),
+        readSnapshot: ({ force = false } = {}) => chatgptQuotaDesktop.getSnapshot({ force }),
         readAll: async ({ force = false } = {}) => ({
           chatgpt: await chatgptQuotaDesktop.getSnapshot({ force }),
           google: await googleQuotaDesktop.getSnapshot(),
@@ -197,10 +197,8 @@ function enablePowertools(app, session, ipcMain, options = {}) {
         recordGoogle: payload => googleQuotaDesktop.recordSnapshot(payload),
         readGoogleEmails: () => googleQuotaDesktop.listEmails(),
         subscribe: listener => {
-          const offChatgpt = chatgptQuotaDesktop.subscribe(event => {
-            void googleQuotaDesktop.getSnapshot().then(google => {
-              listener({ overview: event?.overview ?? null, labQuota: { chatgpt: event?.snapshot ?? null, google } });
-            }).catch(() => listener({ overview: event?.overview ?? null }));
+          const offChatgpt = chatgptQuotaDesktop.subscribe(({ snapshot }) => {
+            listener({ labQuota: { chatgpt: snapshot } });
           });
           const offGoogle = googleQuotaDesktop.subscribe(() => {
             void googleQuotaDesktop.getSnapshot().then(google => {

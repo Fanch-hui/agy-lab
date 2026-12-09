@@ -754,7 +754,7 @@ test('persisted live ChatGPT quota serves instant peek across restarts, warms up
   assert.equal(restarted.peekSnapshot().accounts[0].weekly, null);
   authStatus = 'connected';
   await restarted.disconnectQuota('default');
-  assert.equal(coldStore.readState().accounts.default?.cachedQuota, undefined);
+  assert.equal(coldStore.readState().accounts.default?.cachedQuotas?.['wham-oauth'], undefined);
 
   // Codex bridge cached quota also survives restart, and clears on bridge disable or failure.
   clock = Date.UTC(2026, 11, 9, 12, 0, 0);
@@ -780,5 +780,5 @@ test('persisted live ChatGPT quota serves instant peek across restarts, warms up
   bridgeReply = { status: 'unauthenticated', snapshot: null };
   const signedOut = await codexCoord.getSnapshot({ force: true });
   assert.equal(signedOut.accounts[0].source, 'local-only');
-  assert.equal(coldStore.readState().accounts.default?.cachedQuota, undefined);
+  assert.equal(coldStore.readState().accounts.default?.cachedQuotas?.['codex-bridge'], undefined);
 });

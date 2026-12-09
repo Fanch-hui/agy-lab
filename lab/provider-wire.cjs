@@ -84,6 +84,23 @@ function isTextInlineMime(mime) {
   return mime.startsWith('text/') || TEXT_INLINE_MIMES.has(mime);
 }
 
+function textAttachment(data, mimeType) {
+  const bytes = Buffer.from(data, 'base64');
+  const charset = /;\s*charset\s*=\s*(?:"([^"]+)"|([^;\s]+))/i.exec(mimeType);
+  let encoding = charset?.[1] ?? charset?.[2] ?? 'utf-8';
+  const bom = bytes.subarray(0, 4).toString('hex');
+  if (bom === '0000feff' || bom === 'fffe0000') throw new Error('Unsupported text attachment encoding');
+  if (bom.startsWith('fffe')) encoding = 'utf-16le';
+  else if (bom.startsWith('feff')) encoding = 'utf-16be';
+  else if (bom.startsWith('efbbbf')) encoding = 'utf-8';
+  try {
+    return new TextDecoder(encoding.trim(), { fatal: true }).decode(bytes);
+  } catch (error) {
+    const message = error instanceof RangeError ? 'Unsupported text attachment encoding' : 'Text attachment contains invalid encoded bytes';
+    throw new Error(message, { cause: error });
+  }
+}
+
 function contentParts(parts) {
   return parts.map((part) => {
     if (typeof part.text === 'string') return { type: 'text', text: part.text };
@@ -94,7 +111,7 @@ function contentParts(parts) {
       return { type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } };
     }
     if (isTextInlineMime(mime)) {
-      const text = Buffer.from(data, 'base64').toString('utf8');
+      const text = textAttachment(data, mimeType);
       const label = displayName ? `${displayName} (${mime})` : mime;
       return { type: 'text', text: `[${label}]\n${text}`, attachment: true };
     }

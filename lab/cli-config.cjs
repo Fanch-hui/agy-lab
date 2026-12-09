@@ -15,7 +15,7 @@ const { withCliLock } = require('./cli-lock.cjs');
 const CONFIG_FILE = 'connections.json';
 const SPEED_FIELDS = SUBSCRIPTION_SPEEDS.map(({ field }) => field);
 const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
-  'effortOverride', 'reasoningEfforts', ...SPEED_FIELDS]);
+  'effortOverride', 'reasoningEfforts', 'supportsImages', ...SPEED_FIELDS]);
 const CLI_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // A ChatGPT subscription connection uses the signed-in account instead of an address and key.
 const CHATGPT = 'chatgpt';
@@ -82,6 +82,9 @@ function parseConnection(value, index) {
   if (value.contextTokens !== undefined && !contextTokensOf(value.contextTokens)) {
     throw invalid('的 contextTokens 需为 8000 至 10000000 的整数。');
   }
+  if (value.supportsImages !== undefined && typeof value.supportsImages !== 'boolean') {
+    throw invalid('的 supportsImages 必须是布尔值。');
+  }
   for (const key of ['effortOverride', 'reasoningEfforts']) {
     const efforts = value[key];
     if (efforts !== undefined && (!Array.isArray(efforts) || efforts.some(effort => !REASONING_EFFORTS.includes(effort)) ||
@@ -99,6 +102,7 @@ function parseConnection(value, index) {
     ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
     ...(value.wireApi === 'responses' ? { wireApi: 'responses' } : {}),
     ...(value.contextTokens !== undefined ? { contextTokens: contextTokensOf(value.contextTokens) } : {}),
+    ...(value.supportsImages !== undefined ? { supportsImages: value.supportsImages } : {}),
     ...(value.effortOverride !== undefined ? { effortOverride: [...value.effortOverride] } : {}),
     ...(value.reasoningEfforts?.length ? { reasoningEfforts: [...value.reasoningEfforts] } : {}),
   };

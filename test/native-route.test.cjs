@@ -92,20 +92,23 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.deepEqual(siwcCatalogue.models[variantsFor(siwcConn)[0].id].iconDetails, gptIcon);
 });
 
-test('advertises picture and text attachments for each external connection without changing Google models', () => {
+test('advertises images only for opted-in external models and leaves Google models unchanged', () => {
   const official = officialCatalogue();
   const connections = [
     { id: CONNECTION_ID, model: 'o3', baseUrl: 'https://api.openai.com/v1' },
     { id: 'b'.repeat(36), model: 'compatible', baseUrl: 'https://api.example.test/v1' },
-    { id: 'c'.repeat(36), model: 'compatible', baseUrl: 'https://api.example.test/v1', wireApi: 'responses' },
-    { id: 'd'.repeat(36), model: 'gpt-6.2-sol', authType: 'siwc', fastMode: true },
+    { id: 'c'.repeat(36), model: 'compatible', baseUrl: 'https://api.example.test/v1', wireApi: 'responses', supportsImages: false },
+    { id: 'd'.repeat(36), model: 'gpt-6.2-sol', authType: 'siwc', fastMode: true, supportsImages: true },
   ];
   const { catalogue, variants } = injectCatalogue(official, connections, new SlotTable());
   assert.equal(new Set([...variants.values()].map(variant => variant.connectionId)).size, connections.length);
-  for (const id of variants.keys()) {
+  for (const [id, { connectionId }] of variants) {
     const { supportsImages, supportedMimeTypes } = catalogue.models[id];
-    assert.equal(supportsImages, true, id);
-    assert.deepEqual(supportedMimeTypes, SUPPORTED_MIME_TYPES, id);
+    const vision = connectionId === 'd'.repeat(36);
+    assert.equal(supportsImages, vision, id);
+    assert.equal(supportedMimeTypes['text/plain'], true, id);
+    if (vision) assert.deepEqual(supportedMimeTypes, SUPPORTED_MIME_TYPES, id);
+    else assert.equal(Object.keys(supportedMimeTypes).some(mime => mime.startsWith('image/')), false, id);
     for (const excluded of ['application/pdf', 'audio/*', 'video/*', 'image/*']) {
       assert.equal(Object.hasOwn(supportedMimeTypes, excluded), false, excluded);
     }

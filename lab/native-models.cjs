@@ -10,12 +10,7 @@ const { SUBSCRIPTION_SPEEDS } = require('./subscription-speed.cjs');
 
 // Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
 // stay on the host's native file-path fallback.
-const SUPPORTED_MIME_TYPES = Object.freeze({
-  'image/png': true,
-  'image/jpeg': true,
-  'image/gif': true,
-  'image/webp': true,
-  'image/svg+xml': true,
+const TEXT_MIME_TYPES = Object.freeze({
   'text/*': true,
   'text/plain': true,
   'text/csv': true,
@@ -27,6 +22,14 @@ const SUPPORTED_MIME_TYPES = Object.freeze({
   'text/x-python': true,
   'text/xml': true,
   'application/json': true,
+});
+const SUPPORTED_MIME_TYPES = Object.freeze({
+  ...TEXT_MIME_TYPES,
+  'image/png': true,
+  'image/jpeg': true,
+  'image/gif': true,
+  'image/webp': true,
+  'image/svg+xml': true,
 });
 
 const MODEL_PREFIX = 'agy-ext-';
@@ -111,6 +114,7 @@ function groupsFor(connection) {
     connectionId: connection.id,
     contextTokens,
     outputTokens: outputTokensFor(connection, contextTokens),
+    ...(connection.supportsImages === true && { supportsImages: true }),
     ...(iconDetails ? { iconDetails } : {}),
   };
 
@@ -191,13 +195,14 @@ function placeholderNumber(value) {
 }
 
 function catalogueEntry(variant, slot) {
+  const supportsImages = variant.supportsImages === true;
   return {
     displayName: variant.label,
     model: `MODEL_PLACEHOLDER_M${slot}`,
     apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
     modelProvider: 'MODEL_PROVIDER_GOOGLE',
-    supportsImages: true,
-    supportedMimeTypes: { ...SUPPORTED_MIME_TYPES },
+    supportsImages,
+    supportedMimeTypes: { ...(supportsImages ? SUPPORTED_MIME_TYPES : TEXT_MIME_TYPES) },
     supportsThinking: Boolean(variant.effort),
     recommended: true,
     maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),

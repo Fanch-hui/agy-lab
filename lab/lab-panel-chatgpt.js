@@ -26,7 +26,8 @@
     let signingIn = false;
     let refreshingQuota = false;
     let accounts = [];
-    let quotaSnapshot = null;
+    const quotaState = ui.createQuotaSnapshotState(render);
+    const acceptQuota = snapshot => !destroyed && quotaState.accept(snapshot);
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-chatgpt-quota-section' } });
     const refreshBtn = btn(svgIcon(REFRESH_ICON, 14), () => void refreshQuota(true), 'ghost icon', {
@@ -62,6 +63,7 @@
       const hasAccounts = accounts.length > 0;
       const sharingAccounts = accounts.filter(a => a.status === 'connected' && a.sharing);
       const hasSharing = sharingAccounts.length > 0;
+      const quotaSnapshot = quotaState.read();
       const quotaById = new Map((quotaSnapshot?.accounts || []).map(a => [a.accountId, a]));
       const allOauthReady = hasSharing && sharingAccounts.every(a => quotaById.get(a.id)?.quotaAuthStatus === 'connected');
       refreshBtn.hidden = !hasSharing;
@@ -143,7 +145,7 @@
         signingIn = true;
         syncControls();
         try {
-          quotaSnapshot = await api.siwcQuotaAuthorize(acct.id);
+          acceptQuota(await api.siwcQuotaAuthorize(acct.id));
           statusEl.textContent = txt(`已连接 ${accountLabel(acct)} 的实时额度查询。`, `Connected live quota for ${accountLabel(acct)}.`);
           render();
           onChanged?.();
@@ -160,7 +162,7 @@
         const authStatus = info?.quotaAuthStatus || 'disconnected';
         if (authStatus === 'connected') {
           items.push(btn(txt('断开额度', 'Disconnect quota'), () => void runBusy(txt('正在断开额度授权…', 'Disconnecting quota…'), async () => {
-            quotaSnapshot = await api.siwcQuotaDisconnect(acct.id);
+            acceptQuota(await api.siwcQuotaDisconnect(acct.id));
             statusEl.textContent = txt(`已断开 ${accountLabel(acct)} 的额度授权。`, `Disconnected quota for ${accountLabel(acct)}.`);
             render();
             onChanged?.();
@@ -205,6 +207,7 @@
         syncControls();
         return;
       }
+      const quotaSnapshot = quotaState.read();
       const quotaById = new Map((quotaSnapshot?.accounts || []).map(a => [a.accountId, a]));
       const sorted = [...accounts].sort((a, b) => Number(b.active) - Number(a.active));
       cardsHost.replaceChildren(...sorted.map(acct => {
@@ -249,7 +252,7 @@
       if (destroyed || refreshingQuota || !api.siwcQuota) return;
       refreshingQuota = true;
       syncControls();
-      try { quotaSnapshot = await api.siwcQuota(force); }
+      try { acceptQuota(await api.siwcQuota(force)); }
       catch { /* preserve previous quota */ }
       finally {
         refreshingQuota = false;
@@ -263,7 +266,7 @@
       refreshingQuota = true;
       syncControls();
       void api.siwcSetCodexBridge(enabled)
-        .then(snap => { quotaSnapshot = snap; })
+        .then(acceptQuota)
         .catch(() => {})
         .finally(() => { refreshingQuota = false; if (!destroyed) render(); });
     });
@@ -271,9 +274,8 @@
     const onFocus = () => { if (!busy && !destroyed) { void refreshAccountsOnly(); void refreshQuota(false); } };
     window.addEventListener('focus', onFocus);
     const offQuota = api.onSiwcQuotaChange?.(snapshot => {
-      if (snapshot && Array.isArray(snapshot.accounts)) {
-        quotaSnapshot = snapshot;
-        if (!destroyed) render();
+      if (Array.isArray(snapshot?.accounts)) {
+        if (acceptQuota(snapshot)) render();
         return;
       }
       void refreshQuota(false);
@@ -284,6 +286,7 @@
       refresh(force = false) { return Promise.all([refreshAccountsOnly(), refreshQuota(force)]); },
       destroy() {
         destroyed = true;
+        quotaState.clear();
         window.removeEventListener('focus', onFocus);
         if (typeof offQuota === 'function') offQuota();
       },

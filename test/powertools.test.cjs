@@ -341,7 +341,6 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(clientSrc, /if \(globalThis\.__agyLabManaged\) allowSideQuestionFallback = false;/);
   assert.match(clientSrc, /const forceRefresh = !globalThis\.__agyLabManaged && Boolean\(opts\?\.forceRefresh\)/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
-  assert.match(uiSrc, /function needsBackgroundQuotaSync\(\) \{\n\s*if \(globalThis\.__agyLabManaged && options\.labBackgroundQuotaSync !== true\) return false;/);
   assert.match(uiSrc, /svc\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
   assert.match(uiSrc, /adapter\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
   assert.match(uiSrc, /ccs\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && Boolean\(isForce\)\)/);

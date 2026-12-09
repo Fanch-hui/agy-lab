@@ -160,6 +160,23 @@ function wireApiField(row) {
   return select;
 }
 
+function imageField(row) {
+  const label = document.createElement('label');
+  label.className = 'check';
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = row.supportsImages === true;
+  box.disabled = busy;
+  box.onchange = () => runBusy('正在保存…', async () => {
+    try {
+      await api.setImageSupport(row.id, box.checked);
+      $('status').textContent = '重启 Lab 后生效。';
+    } finally { await renderConnections(); }
+  });
+  label.append(box, '图片附件');
+  return label;
+}
+
 // Chooses whether a model is also listed in the conversation picker, or only as an Orchestrator role.
 function placementField(row) {
   const select = document.createElement('select');
@@ -336,7 +353,7 @@ async function renderConnections() {
     actions.append(add, chat, tools);
     for (const speed of row.speedOptions || []) controls.append(subscriptionSpeedField(row, speed, test));
     if (row.wireApiChoosable) controls.append(wireApiField(row));
-    controls.append(placementField(row), effortsField(row), contextField(row), actions);
+    controls.append(placementField(row), imageField(row), effortsField(row), contextField(row), actions);
     item.append(header, controls);
     $('list').append(item);
   }

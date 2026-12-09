@@ -97,6 +97,65 @@ function patchHost(src, replace, disabled) {
   return src;
 }
 
+function patchWebdavConsent(src, replace) {
+  src = replace(src, '  const gate = () => {', `  let permission = new AbortController();
+  let pendingDisables = 0;
+  const revokePermission = () => {
+    permission.abort(webdavError('webdavStale'));
+    permission = new AbortController();
+    pendingStatus = null;
+    invalidate();
+  };
+  const gate = () => {`, 'WebDAV permission lifetime');
+  src = replace(src, '  async function run(action, args, owner) {\n    const current = gate();',
+    '  async function run(action, args, owner, signal) {\n    signal.throwIfAborted();\n    const current = gate();', 'reject queued work from a revoked WebDAV session');
+  src = replace(src, '    const client = createWebdavClient(target, { username: current.webdavUsername, password, fetchImpl });\n',
+    '', 'create WebDAV client after consent check');
+  src = replace(src, `    const assertScope = () => {
+      if (!enabled(settings.peek()) || JSON.stringify(configOf(settings.peek())) !== scope) throw webdavError('webdavStale');
+    };`, `    const assertScope = () => {
+      signal.throwIfAborted();
+      const latest = settings.peek();
+      if (!enabled(latest) || JSON.stringify(configOf(latest)) !== scope) throw webdavError('webdavStale');
+    };
+    assertScope();
+    const client = createWebdavClient(target, { username: current.webdavUsername, password, fetchImpl, operationSignal: signal, assertScope });`,
+    'check current WebDAV permission at transport boundary');
+  const validate = "if (!patch || typeof patch !== 'object' || Array.isArray(patch) || Object.keys(patch).some(key => !CONFIG_KEYS.includes(key) || typeof patch[key] !== typeof WEBDAV_DEFAULTS[key]))";
+  src = replace(src, `    invalidate,
+    configure(patch, write = next => settings.set(next), { resetting = false } = {}) {
+      pendingStatus = null;
+      return serialize(async () => {`, `    invalidate: revokePermission,
+    configure(patch, write = next => settings.set(next), { resetting = false } = {}) {
+      ${validate} return Promise.reject(webdavError('webdavEndpoint'));
+      const disabling = patch.webdavEnabled === false;
+      // Revoke now, but keep settings and keyring writes serialized.
+      if (disabling) {
+        pendingDisables++;
+        revokePermission();
+      } else {
+        pendingStatus = null;
+      }
+      const result = serialize(async () => {`, 'revoke WebDAV permission before queued settings write');
+  src = replace(src, `        ${validate} throw webdavError('webdavEndpoint');\n`, '', 'validate WebDAV configuration before revocation');
+  src = replace(src, `      });
+    },
+    dispatch(action, args = {}, owner) {
+      if (!enabled(settings.peek())) {`, `      });
+      return disabling ? result.finally(() => { pendingDisables--; }) : result;
+    },
+    dispatch(action, args = {}, owner) {
+      if (pendingDisables || !enabled(settings.peek())) {`, 'block WebDAV jobs while switch-off is pending');
+  return replace(src, `      const result = serialize(async () => {
+        try { return await run(action, args, owner ?? defaultOwner); }`, `      const { signal } = permission;
+      const result = serialize(async () => {
+        try {
+          const reply = await run(action, args, owner ?? defaultOwner, signal);
+          signal.throwIfAborted();
+          return reply;
+        }`, 'bind WebDAV jobs to current permission');
+}
+
 function patchWebdav(src, replace) {
   src = replace(src, "settings.enabled && settings.updateChannel === 'beta' && settings.webdavEnabled",
     "settings.enabled && (globalThis.__agyLabPowertoolsPaths || settings.updateChannel === 'beta') && settings.webdavEnabled", 'WebDAV Lab runtime consent');
@@ -115,7 +174,28 @@ function patchWebdav(src, replace) {
     'bind WebDAV password use to server and username');
   src = replace(src, 'webdavEndpoint(current.webdavUrl).origin',
     'credentialScope(webdavEndpoint(current.webdavUrl), current.webdavUsername)', 'previous WebDAV credential scope');
-  return replace(src, 'endpoint(next).origin', 'credentialScope(endpoint(next), next.webdavUsername)', 'next WebDAV credential scope');
+  src = replace(src, 'endpoint(next).origin', 'credentialScope(endpoint(next), next.webdavUsername)', 'next WebDAV credential scope');
+  return patchWebdavConsent(src, replace);
+}
+
+function patchWebdavClient(src, replace) {
+  src = replace(src, "    if (authority.includes('@') || url.username || url.password) throw new Error();",
+    `    if (authority.includes('@') || url.username || url.password) throw new Error();
+    if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new Error();`, 'require TLS for non-local WebDAV');
+  src = replace(src, "password = '', fetchImpl = fetch } = {})", "password = '', fetchImpl = fetch, operationSignal, assertScope = () => {} } = {})", 'receive WebDAV permission at HTTP boundary');
+  src = replace(src, `    const signal = AbortSignal.timeout(15000);
+    try {
+      for (let redirects = 0; redirects <= 3; redirects++) {
+        const response = await fetchImpl(url, {`, `    const timeout = AbortSignal.timeout(15000);
+    const signal = operationSignal ? AbortSignal.any([operationSignal, timeout]) : timeout;
+    try {
+      for (let redirects = 0; redirects <= 3; redirects++) {
+        assertScope();
+        const response = await fetchImpl(url, {`, 'check WebDAV permission before each request, including redirects');
+  return replace(src, `    } catch (error) {
+      if (String(error?.code).startsWith('webdav')) throw error;`, `    } catch (error) {
+      operationSignal?.throwIfAborted();
+      if (String(error?.code).startsWith('webdav')) throw error;`, 'preserve WebDAV revoke reason');
 }
 
 export async function adaptRiskyBackend(libDir, { patchFile, replaceOnce, labDisabledSettings }) {
@@ -134,9 +214,7 @@ export async function adaptRiskyBackend(libDir, { patchFile, replaceOnce, labDis
   await patch('ai-provider.mjs', src => replaceOnce(src, '      const nextUrl = new URL(location, currentUrl);',
     `      const nextUrl = new URL(location, currentUrl);
       if (nextUrl.origin !== currentUrl.origin) throw new Error('AI endpoint cannot redirect to another origin');`, 'do not redirect AI requests across origins'));
-  await patch('webdav-client.mjs', src => replaceOnce(src, "    if (authority.includes('@') || url.username || url.password) throw new Error();",
-    `    if (authority.includes('@') || url.username || url.password) throw new Error();
-    if (url.protocol === 'http:' && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) throw new Error();`, 'require TLS for non-local WebDAV'));
+  await patch('webdav-client.mjs', src => patchWebdavClient(src, replaceOnce));
   await patch('webdav-sync.mjs', src => patchWebdav(src, replaceOnce));
   await patch('native-host.mjs', src => patchHost(src, replaceOnce, labDisabledSettings));
 }
@@ -212,11 +290,21 @@ function patchRiskySections(src, replace) {
 }
 
 export async function adaptRiskyFrontend(libDir, { patchFile, replaceOnce }) {
-  await patchFile(path.join(libDir, 'native-ui.js'), src => replaceOnce(src,
-    '    function needsBackgroundQuotaSync() {',
-    '    function needsBackgroundQuotaSync() {\n      if (globalThis.__agyLabManaged && options.labBackgroundQuotaSync !== true) return false;',
-    'gate passive quota sync'));
+  await patchFile(path.join(libDir, 'native-ui.js'), src => {
+    src = replaceOnce(src, '    function needsBackgroundQuotaSync() {',
+      `    const canSyncBackgroundQuota = () => !globalThis.__agyLabManaged || options.labBackgroundQuotaSync === true;
+    function needsBackgroundQuotaSync() {
+      if (!canSyncBackgroundQuota()) return false;`, 'gate passive quota sync');
+    src = replaceOnce(src, '{ refreshQuota = true, replacePending = false, skipKnownVersion = false }',
+      '{ refreshQuota = true, manualQuota = false, replacePending = false, skipKnownVersion = false }', 'distinguish manual quota requests from dashboard reloads');
+    src = replaceOnce(src, 'if (options.enabled && refreshQuota && shouldRefreshQuota)',
+      'if (options.enabled && refreshQuota && shouldRefreshQuota && (manualQuota || canSyncBackgroundQuota()))', 'gate dashboard background Google quota');
+    return replaceOnce(src, '(patch.composerQuota || patch.composerQuotaHalo || patch.overviewQuota) && !currentQuota() && options.enabled)',
+      '(patch.composerQuota || patch.composerQuotaHalo || patch.overviewQuota) && !currentQuota() && options.enabled && canSyncBackgroundQuota())', 'gate automatic quota refresh when showing quota');
+  });
   await patchFile(path.join(libDir, 'native-panels.js'), src => {
+    src = replaceOnce(src, 'await env.loadDashboard(force);', 'await env.loadDashboard(force,{manualQuota:force});', 'allow explicit dashboard quota refresh');
+    src = replaceOnce(src, 'env.loadDashboard?.(true)', 'env.loadDashboard?.(true,{manualQuota:true})', 'allow explicit quick panel quota refresh');
     src = patchProviderEditor(src, replaceOnce);
     src = patchRiskySections(src, replaceOnce);
     return replaceOnce(src, 'if(!trimmedQuery||matchesSearch(sec.search))renderedSections.push(sec.render());',

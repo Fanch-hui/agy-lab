@@ -17,7 +17,11 @@ const labShell = require('./lab-shell.cjs').createLabShell({
   BrowserWindow,
   powertoolsEnabled,
   onHubReady: contents => {
-    try { contents.send('agy-lab:siwc-quota-changed', chatgptQuota.peekSnapshot()); } catch { /* window closing */ }
+    // Do not touch the keyring until the Hub has loaded and Lab UI listeners are attached.
+    setImmediate(() => {
+      if (!labShell.isEligibleHubSender({ sender: contents })) return;
+      try { contents.send('agy-lab:siwc-quota-changed', chatgptQuota.warmUp()); } catch { /* window closing */ }
+    });
   },
 });
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
@@ -96,7 +100,6 @@ app.once('ready', () => {
     labShell.dispose();
   });
   renew();
-  chatgptQuota.warmUp();
 });
 
 function isAuthorizedSettingsWindow(event) {
@@ -233,6 +236,7 @@ register('set-context', connections.setContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
 register('set-orchestrator-only', connections.setOrchestratorOnly);
+register('set-image-support', connections.setImageSupport);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
 register('history-mode', () => ({ mode: history.readMode(app.getPath('userData')), active: history.activeMode() }));
 register('set-history-mode', mode => history.writeMode(app.getPath('userData'), mode));

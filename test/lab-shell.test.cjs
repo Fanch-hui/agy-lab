@@ -307,6 +307,7 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
     window: null, top: null, globalThis: null,
     location: { protocol: 'https:', hostname: '127.0.0.1' },
     navigator: { language: 'zh-CN' },
+    setTimeout: () => 1, clearTimeout() {},
     Date,
     Math,
     Number,
@@ -454,12 +455,15 @@ test('lab-panel-popover renders synchronously from pushed and retained snapshots
   let pendingRead = null;
   let quotaChangeCb = null;
   let mutationCb = null;
+  let expireQuota;
+  let now = Date.now();
   const sandbox = {
     window: null, top: null, globalThis: null,
     location: { protocol: 'https:', hostname: '127.0.0.1' },
     navigator: { language: 'en-US' },
     __agyLocalization: { language: 'zh-CN' },
-    Date, Math, Number, String, JSON, Array, Object,
+    Date: { now: () => now }, Math, Number, String, JSON, Array, Object,
+    setTimeout: fn => { expireQuota = fn; return 1; }, clearTimeout() { expireQuota = undefined; },
     MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
     document: {
       documentElement: { lang: 'en' },
@@ -486,6 +490,7 @@ test('lab-panel-popover renders synchronously from pushed and retained snapshots
 
   const nowSec = Math.floor(Date.now() / 1000);
   const pushed = {
+    revision: 1,
     accounts: [{
       accountId: 'default', active: true, status: 'connected', sharing: true,
       email: 'alice@example.com', planLabel: 'Plus', source: 'wham-oauth',
@@ -512,6 +517,7 @@ test('lab-panel-popover renders synchronously from pushed and retained snapshots
 
   // Background revalidation smoothly updates numbers in place once IPC resolves.
   resolveSlow({
+    revision: 2,
     accounts: [{
       ...pushed.accounts[0],
       weekly: { remainingFraction: 0.58, resetsAt: nowSec + 3 * 86400 },
@@ -527,7 +533,8 @@ test('lab-panel-popover renders synchronously from pushed and retained snapshots
   mutationCb();
   panel = new FakeNode('div');
   panel.append(nativeQuota);
-  pendingRead = new Promise(() => {});
+  let resolveDelayed;
+  pendingRead = new Promise(resolve => { resolveDelayed = resolve; });
   open = true;
   mutationCb();
   const secondRender = panel.querySelector('[data-agy-lab-quota-popover]');
@@ -537,13 +544,40 @@ test('lab-panel-popover renders synchronously from pushed and retained snapshots
 
   // Expired window in a pushed snapshot is filtered out rather than flashing stale numbers.
   quotaChangeCb({
+    revision: 3,
     accounts: [{
       ...pushed.accounts[0],
+      source: 'codex-bridge',
       fiveHour: { remainingFraction: 0.1, resetsAt: nowSec - 60 },
-      weekly: { remainingFraction: 0.58, resetsAt: nowSec + 3 * 86400 },
+      weekly: { remainingFraction: 0.58, resetsAt: nowSec + 3 * 86400, expiresAt: now + 600_000 },
     }],
   });
   const filteredText = panel.querySelector('[data-agy-lab-quota-popover]').textContent;
   assert.match(filteredText, /58% left/);
   assert.doesNotMatch(filteredText, /10% left/);
+
+  // Older invoke replies or pushes must not reintroduce the previous account after a push.
+  resolveDelayed({ ...pushed, revision: 2 });
+  await new Promise(resolve => setImmediate(resolve));
+  quotaChangeCb({ ...pushed, revision: 1 });
+  assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /58% left/);
+
+  // No DOM mutation or network revalidation is needed to remove Codex at its 10-minute deadline.
+  now += 600_000;
+  expireQuota();
+  assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null);
+
+  for (const [index, [source, validMs]] of [['siwc-header', 900_000], ['wham-oauth', 18_000_000]].entries()) {
+    quotaChangeCb({
+      revision: 4 + index,
+      accounts: [{
+        ...pushed.accounts[0], source, weekly: null,
+        fiveHour: { remainingFraction: 0.70, expiresAt: now + validMs },
+      }],
+    });
+    assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /70% left/);
+    now += validMs;
+    expireQuota();
+    assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null);
+  }
 });

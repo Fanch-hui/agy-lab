@@ -46,6 +46,9 @@ function applyReport(raw, reported, previous = raw) {
   if (raw.contextTokens === undefined && previous.contextTokens === undefined && reported.contextTokens) {
     raw.contextTokens = reported.contextTokens;
   }
+  if (raw.supportsImages === undefined && typeof reported.supportsImages === 'boolean') {
+    raw.supportsImages = reported.supportsImages;
+  }
 }
 
 function createModelCatalog(directory, connections) {
