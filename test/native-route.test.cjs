@@ -10,7 +10,7 @@ const zlib = require('node:zlib');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
-const { SlotTable, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
+const { SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
@@ -90,6 +90,27 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   const siwcConn = { id: 'd'.repeat(36), model: 'codex-custom', authType: 'siwc' };
   const siwcCatalogue = injectCatalogue(officialCatalogue(), [siwcConn], new SlotTable(file)).catalogue;
   assert.deepEqual(siwcCatalogue.models[variantsFor(siwcConn)[0].id].iconDetails, gptIcon);
+});
+
+test('advertises picture and text attachments for each external connection without changing Google models', () => {
+  const official = officialCatalogue();
+  const connections = [
+    { id: CONNECTION_ID, model: 'o3', baseUrl: 'https://api.openai.com/v1' },
+    { id: 'b'.repeat(36), model: 'compatible', baseUrl: 'https://api.example.test/v1' },
+    { id: 'c'.repeat(36), model: 'compatible', baseUrl: 'https://api.example.test/v1', wireApi: 'responses' },
+    { id: 'd'.repeat(36), model: 'gpt-6.2-sol', authType: 'siwc', fastMode: true },
+  ];
+  const { catalogue, variants } = injectCatalogue(official, connections, new SlotTable());
+  assert.equal(new Set([...variants.values()].map(variant => variant.connectionId)).size, connections.length);
+  for (const id of variants.keys()) {
+    const { supportsImages, supportedMimeTypes } = catalogue.models[id];
+    assert.equal(supportsImages, true, id);
+    assert.deepEqual(supportedMimeTypes, SUPPORTED_MIME_TYPES, id);
+    for (const excluded of ['application/pdf', 'audio/*', 'video/*', 'image/*']) {
+      assert.equal(Object.hasOwn(supportedMimeTypes, excluded), false, excluded);
+    }
+  }
+  assert.deepEqual(catalogue.models['gemini-4-neon-low'], official.models['gemini-4-neon-low']);
 });
 
 test('keeps Orchestrator-only models out of the group the conversation picker shows', context => {

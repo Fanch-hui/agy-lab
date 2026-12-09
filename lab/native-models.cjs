@@ -8,6 +8,27 @@ const path = require('node:path');
 const { effortsFor } = require('./reasoning.cjs');
 const { SUBSCRIPTION_SPEEDS } = require('./subscription-speed.cjs');
 
+// Declare only formats the wire adapters can encode. Undeclared PDF, audio and video
+// stay on the host's native file-path fallback.
+const SUPPORTED_MIME_TYPES = Object.freeze({
+  'image/png': true,
+  'image/jpeg': true,
+  'image/gif': true,
+  'image/webp': true,
+  'image/svg+xml': true,
+  'text/*': true,
+  'text/plain': true,
+  'text/csv': true,
+  'text/markdown': true,
+  'text/html': true,
+  'text/css': true,
+  'text/javascript': true,
+  'text/x-typescript': true,
+  'text/x-python': true,
+  'text/xml': true,
+  'application/json': true,
+});
+
 const MODEL_PREFIX = 'agy-ext-';
 const SLOT_FIRST = 1200;
 const SLOT_LAST = 1650;
@@ -175,7 +196,8 @@ function catalogueEntry(variant, slot) {
     model: `MODEL_PLACEHOLDER_M${slot}`,
     apiProvider: 'API_PROVIDER_GOOGLE_GEMINI',
     modelProvider: 'MODEL_PROVIDER_GOOGLE',
-    supportsImages: false,
+    supportsImages: true,
+    supportedMimeTypes: { ...SUPPORTED_MIME_TYPES },
     supportsThinking: Boolean(variant.effort),
     recommended: true,
     maxTokens: variant.contextTokens + Math.max(variant.outputTokens, HOST_OUTPUT_RESERVE),
@@ -250,5 +272,6 @@ function contextTokensOf(value) {
 }
 
 module.exports = {
-  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS, SlotTable, contextTokensOf, groupsFor, iconDetailsFor, injectCatalogue, resolveVariant, variantsFor,
+  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS, SUPPORTED_MIME_TYPES,
+  SlotTable, contextTokensOf, groupsFor, iconDetailsFor, injectCatalogue, resolveVariant, variantsFor,
 };

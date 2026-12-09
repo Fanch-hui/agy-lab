@@ -71,22 +71,49 @@ function schemaForOpenAI(schema) {
   }));
 }
 
+const RASTER_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+const TEXT_INLINE_MIMES = new Set(['application/json', 'application/xml', 'application/javascript', 'image/svg+xml']);
+
+function baseMimeType(mimeType) {
+  if (typeof mimeType !== 'string') return '';
+  const base = mimeType.split(';')[0].trim().toLowerCase();
+  return base === 'image/jpg' ? 'image/jpeg' : base;
+}
+
+function isTextInlineMime(mime) {
+  return mime.startsWith('text/') || TEXT_INLINE_MIMES.has(mime);
+}
+
 function contentParts(parts) {
   return parts.map((part) => {
     if (typeof part.text === 'string') return { type: 'text', text: part.text };
-    if (part.inlineData?.mimeType?.startsWith('image/') && typeof part.inlineData.data === 'string') {
-      return {
-        type: 'image_url',
-        image_url: { url: `data:${part.inlineData.mimeType};base64,${part.inlineData.data}` },
-      };
+    const { data, mimeType, displayName } = part.inlineData ?? {};
+    if (typeof data !== 'string') throw new Error('The selected provider does not support this message attachment');
+    const mime = baseMimeType(mimeType);
+    if (RASTER_IMAGE_MIMES.has(mime)) {
+      return { type: 'image_url', image_url: { url: `data:${mime};base64,${data}` } };
+    }
+    if (isTextInlineMime(mime)) {
+      const text = Buffer.from(data, 'base64').toString('utf8');
+      const label = displayName ? `${displayName} (${mime})` : mime;
+      return { type: 'text', text: `[${label}]\n${text}`, attachment: true };
     }
     throw new Error('The selected provider does not support this message attachment');
   });
 }
 
 function compactContent(parts) {
-  if (parts.some((part) => part.type === 'image_url')) return parts;
-  return parts.map((part) => part.text).join('');
+  if (parts.some(part => part.type === 'image_url')) {
+    return parts.map(part => part.type === 'text' ? { type: 'text', text: part.text } : part);
+  }
+  let content = '';
+  let previousAttachment = false;
+  for (const part of parts) {
+    if (content && (part.attachment || previousAttachment) && !content.endsWith('\n')) content += '\n';
+    content += part.text;
+    previousAttachment = part.attachment;
+  }
+  return content;
 }
 
 function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
@@ -96,7 +123,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
   let callNumber = 0;
   if (request.systemInstruction?.parts?.length) {
     const parts = contentParts(request.systemInstruction.parts);
-    if (parts.some((part) => part.type !== 'text')) {
+    if (parts.some(part => part.type !== 'text' || part.attachment)) {
       throw new Error('System instructions must contain text');
     }
     messages.push({ role: 'system', content: compactContent(parts) });
