@@ -16,6 +16,18 @@ function patchSettings(src, replaceOnce) {
   );
 }
 
+function patchQuotaTracker(src, replaceOnce) {
+  return replaceOnce(src, '    recordSnapshot,\n    snapshots(now = Date.now()) {', `    recordSnapshot,
+    removeSnapshot(accountKey) {
+      const email = normalizeEmail(accountKey);
+      if (!email || !Object.hasOwn(offlineSnapshots, email)) return false;
+      delete offlineSnapshots[email];
+      saveSnapshots();
+      return true;
+    },
+    snapshots(now = Date.now()) {`, 'remove cached Powertools quota for a deleted Lab account');
+}
+
 function patchHost(src, replaceOnce) {
   src = replaceOnce(
     src,
@@ -93,6 +105,10 @@ function patchHost(src, replaceOnce) {
     `  const unsubscribeLabChatgptQuota = labMode && typeof labChatgptQuota?.subscribe === 'function'
     ? labChatgptQuota.subscribe(event => {
       if (stopped) return;
+      if (event?.removedGoogleEmail) {
+        try { quota.removeSnapshot(event.removedGoogleEmail); }
+        catch (error) { onStatus('Failed to remove offline Google quota snapshot: ' + error.message); }
+      }
       const parts = [];
       if (codexQuotaEnabled() && event && Object.hasOwn(event, 'overview')) {
         parts.push(\`globalThis.__agyPowertoolsSetCodexQuota?.(\${JSON.stringify(event.overview ?? null)})\`);
@@ -118,7 +134,87 @@ function patchHost(src, replaceOnce) {
   );
 }
 
+function patchNativeQuotaSync(src, replaceOnce) {
+  src = replaceOnce(src, '    }\n    async function loadQuotaHistory() {', `    }
+    const seenNativeQuotaRefs = new WeakSet();
+    const initialQuotaFetchEmails = new Set();
+    let lastObservedCapEmail = '';
+    let accountChangedAtMs = 0;
+    function syncNativeStoreQuota() {
+      if (disposed || !globalThis.__agyLabManaged || !options.enabled || switchingInProgress) return false;
+      const entry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
+      const rawData = entry?.data && typeof entry.data === 'object' ? entry.data : null;
+      const cap = adapter.capabilities?.() || {};
+      const email = quotaEmail(cap.email);
+      if (email !== lastObservedCapEmail && lastObservedCapEmail) {
+        accountChangedAtMs = Date.now();
+        if (rawData) seenNativeQuotaRefs.add(rawData);
+      }
+      if (email) lastObservedCapEmail = email;
+      if (!email || entry?.status !== 'fulfilled' || !rawData || seenNativeQuotaRefs.has(rawData)) return false;
+      if (rawData.readFailed === true || !Array.isArray(rawData.groups) || !rawData.groups.length) return false;
+      const started = entry.startedTimeStamp;
+      const ts = entry.fulfilledTimeStamp;
+      if (!Number.isFinite(started) || started <= 0 || !Number.isFinite(ts) || ts < started) return false;
+      // The native query key is shared across accounts, including requests already in flight.
+      if (started < accountChangedAtMs || ts < accountChangedAtMs) {
+        seenNativeQuotaRefs.add(rawData);
+        return false;
+      }
+      const active = currentQuota();
+      if (active && ts <= active.fetchedAt) return false;
+      const groups = serializeQuotaGroups(rawData.groups);
+      if (!groups.length) return false;
+      seenNativeQuotaRefs.add(rawData);
+      lastAccountAt = Math.max(lastAccountAt, ts);
+      const snapshot = {
+        response: rawData, fetchedAt: ts, email, multiAccount: Boolean(options.multiAccount),
+        scope: accountScope(accountsState), accountKey: email, estimates: active?.estimates || []
+      };
+      quotaSnapshot = snapshot;
+      if (!isRemoteSshWindow()) {
+        void request('labQuota.recordGoogle', {
+          snapshot: { email: cap.email, planName: cap.plan || cap.subscription?.label || '', groups, syncedAtMs: ts }
+        }, 10000).catch(() => {});
+      }
+      void observeQuota(snapshot).catch(() => null);
+      emit();
+      return true;
+    }
+    function ensureQuotaOnce() {
+      if (disposed || !globalThis.__agyLabManaged || !options.enabled || switchingInProgress || currentQuota()) return;
+      if (syncNativeStoreQuota()) return;
+      const email = quotaEmail(adapter.capabilities?.()?.email);
+      if (!email || initialQuotaFetchEmails.has(email)) return;
+      initialQuotaFetchEmails.add(email);
+      void refreshAccount(false).catch(() => null);
+    }
+    async function loadQuotaHistory() {`, 'adopt timestamped native Google quota without requesting it');
+  src = replaceOnce(src, '      if (isForce && refreshQuota) refreshCodexQuota(true);\n      const nowMs = Date.now();',
+    `      if (isForce && refreshQuota) refreshCodexQuota(true);
+      if (typeof syncNativeStoreQuota === 'function') syncNativeStoreQuota();
+      const nowMs = Date.now();`, 'read native quota while loading dashboard');
+  src = replaceOnce(src, '      if (isUserInteracting()) return;\n      void refresh(true);\n    };\n    const timer = setInterval(periodicRefresh, 2000);',
+    `      if (isUserInteracting()) return;
+      syncNativeStoreQuota();
+      void refresh(true);
+    };
+    const timer = setInterval(periodicRefresh, 2000);
+    syncNativeStoreQuota();`, 'observe native quota on existing renderer refresh cycle');
+  return replaceOnce(src, '          emit();\n          if (allowAutoSwitch && !pendingSwitchIgnored && options.enabled && options.multiAccount',
+    `          emit();
+          if (globalThis.__agyLabManaged && response?.groups?.length && force && explicitManual && options.labForceQuotaRefresh !== true) {
+            notify?.({
+              title: uiText('已刷新额度', 'Quota refreshed'),
+              message: uiText('未开启强制刷新，结果可能来自语言服务缓存。可在「实验与风险」开启「手动强制刷新 Google 额度」。', 'Forced refresh is off, so the result may be cached. You can enable Manual forced Google quota refresh under Experimental & Risky.'),
+              tag: 'agy-lab-quota-cached'
+            });
+          }
+          if (allowAutoSwitch && !pendingSwitchIgnored && options.enabled && options.multiAccount`, 'explain ordinary manual Google quota refresh');
+}
+
 function patchUi(src, replaceOnce) {
+  src = patchNativeQuotaSync(src, replaceOnce);
   src = replaceOnce(
     src,
     'overviewQuota: false, overviewCodexQuota: false,',
@@ -204,7 +300,7 @@ function patchUi(src, replaceOnce) {
   return replaceOnce(
     src,
     'codexQuota:()=>codexQuotaEnabled()?codexQuota:null, refreshCodexQuota,',
-    "codexQuota:currentLabCodexQuota, refreshCodexQuota, labQuota:()=>globalThis.__agyLabManaged&&!isRemoteSshWindow()?labQuota:null, refreshLabQuota, openCodexUsage:()=>{if(globalThis.__agyLabManaged)void request('codexQuota.openUsage',{},5000).catch(()=>{});},",
+    "codexQuota:currentLabCodexQuota, refreshCodexQuota, labQuota:()=>globalThis.__agyLabManaged&&!isRemoteSshWindow()?labQuota:null, refreshLabQuota, ensureQuotaOnce, openCodexUsage:()=>{if(globalThis.__agyLabManaged)void request('codexQuota.openUsage',{},5000).catch(()=>{});},",
     'native-ui.js panels labQuota bindings',
   );
 }
@@ -295,6 +391,9 @@ function patchPanels(src, replaceOnce) {
     'native-panels.js OverviewQuota Lab ChatGPT row',
   );
 
+  src = replaceOnce(src, "if(opts.multiAccount||!quotaSnapshots||typeof quotaSnapshots!=='object')return [];",
+    "if(opts.multiAccount||(globalThis.__agyLabManaged&&!isRemoteSsh)||!quotaSnapshots||typeof quotaSnapshots!=='object')return [];",
+    'keep local offline quota in the Lab account table');
   // Enhance management Quotas() page with saved multi-Google accounts + ChatGPT subscription cards.
   src = replaceOnce(
     src,
@@ -314,7 +413,10 @@ function patchPanels(src, replaceOnce) {
         section(opts.multiAccount?text('当前账号额度','Current account quota'):text('订阅','Subscription'),h(TP,null,h(UP,{label:currentLabel,'data-testid':'agy-setting-row-current-plan',`,
     `      const labQuota=globalThis.__agyLabManaged&&!isRemoteSsh?env.labQuota?.():null;
       R.useEffect?.(()=>{
-        if(globalThis.__agyLabManaged&&!isRemoteSsh)void env.refreshLabQuota?.(false);
+        if(globalThis.__agyLabManaged&&!isRemoteSsh){
+          env.ensureQuotaOnce?.();
+          void env.refreshLabQuota?.(false);
+        }
       },[isRemoteSsh]);
       const fmtLabReset=ms=>Number.isFinite(ms)&&ms>0?new Date(ms).toLocaleString(lang,{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'';
       const labUsageByGoogleEmail=(()=>{
@@ -345,11 +447,14 @@ function patchPanels(src, replaceOnce) {
           const h5=(grp.buckets||[]).find(b=>b!==wk);
           return {wk,h5};
         };
-        const renderBucketText=(b,lbl)=>{
+        const renderBucketText=(b,lbl,fromCache)=>{
           if(!b)return null;
           const frac=b.effectiveFraction??b.remainingFraction;
           if(frac==null)return null;
           const pct=\`\${b.isReset?'≈':''}\${Math.round(frac*100)}%\`;
+          if(fromCache&&!b.isReset&&b.resetPassed)return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':'muted',
+            'data-pt-tip':text(\`上次缓存（\${pct}）的重置时间已过，点刷新同步\`,\`Cached value (\${pct}) is past its reset time; click Refresh to sync\`)},
+            h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),h('span',null,text('待同步','Stale')));
           const tone=frac<0.1?'critical':frac<0.25?'warning':'ok';
           const tip=b.isReset?text('已过上次记录的重置时间，切到此账号后将同步实时值','Recorded reset time passed; live value syncs when active')
             :(b.resetTimeMs?text(\`\${lbl} 剩余 \${pct} · \${fmtLabReset(b.resetTimeMs)} 重置\`,\`\${lbl} \${pct} · resets \${fmtLabReset(b.resetTimeMs)}\`):'');
@@ -358,10 +463,10 @@ function patchPanels(src, replaceOnce) {
             h('span',null,pct),
             h('span',{className:'pt-ov-qpill-bar',style:{width:\`\${Math.round(frac*100)}%\`}}));
         };
-        const renderPoolCell=(acctGroups,poolRe)=>{
+        const renderPoolCell=(acctGroups,poolRe,fromCache)=>{
           const pair=poolSummary(acctGroups,poolRe);
           if(!pair)return h('span',{className:'pt-muted'},'-');
-          const pills=[renderBucketText(pair.wk,text('周','7d')),renderBucketText(pair.h5,'5h')].filter(Boolean);
+          const pills=[renderBucketText(pair.wk,text('周','7d'),fromCache),renderBucketText(pair.h5,'5h',fromCache)].filter(Boolean);
           return pills.length?h('span',{className:'pt-ov-quota-pills'},...pills):h('span',{className:'pt-muted'},'-');
         };
         const hasArgon=labGoogleAccounts.some(acct=>{
@@ -382,7 +487,8 @@ function patchPanels(src, replaceOnce) {
               h('tbody',null,...labGoogleAccounts.map(acct=>{
                 const key=String(acct.email||'').trim().toLowerCase();
                 const isLive=Boolean(acct.current||(capEmail&&key===capEmail));
-                const acctGroups=isLive&&liveGroups.length?liveGroups:(acct.groups||[]);
+                const hasLive=Boolean(capEmail&&key===capEmail&&liveGroups.length);
+                const acctGroups=hasLive?liveGroups:(acct.groups||[]);
                 const usage=labUsageByGoogleEmail.get(key);
                 const plan=isLive?(cap.plan||acct.planName):acct.planName;
                 const statusTag=acct.refreshError?h('span',{className:'pt-acct-pill','data-tone':'critical','data-pt-tip':acct.refreshError},text('续期失败','Refresh failed'))
@@ -395,11 +501,13 @@ function patchPanels(src, replaceOnce) {
                       isLive&&h('span',{className:'pt-acct-pill','data-tone':'active'},text('当前','Active')),
                       plan&&h('span',{className:'pt-acct-pill'},plan),
                       statusTag),
-                    !isLive&&acct.syncedAtMs&&h('div',{className:'pt-muted',style:{fontSize:11,marginTop:2}},text(\`上次同步 \${fmtLabReset(acct.syncedAtMs)}\`,\`Synced \${fmtLabReset(acct.syncedAtMs)}\`)),
+                    !hasLive&&acct.syncedAtMs&&h('div',{className:'pt-muted',style:{fontSize:11,marginTop:2}},isLive
+                      ?text(\`缓存于 \${fmtLabReset(acct.syncedAtMs)}\`,\`Cached \${fmtLabReset(acct.syncedAtMs)}\`)
+                      :text(\`上次同步 \${fmtLabReset(acct.syncedAtMs)}\`,\`Synced \${fmtLabReset(acct.syncedAtMs)}\`)),
                     !isLive&&!acct.syncedAtMs&&h('div',{className:'pt-muted',style:{fontSize:11,marginTop:2}},text('切到此账号后自动同步额度','Quota syncs once active'))),
-                  h('td',null,renderPoolCell(acctGroups,/gemini/i)),
-                  h('td',null,renderPoolCell(acctGroups,/claude|gpt|\\b3p\\b/i)),
-                  hasArgon&&h('td',null,renderPoolCell(acctGroups,/argon/i)),
+                  h('td',null,renderPoolCell(acctGroups,/gemini/i,!hasLive)),
+                  h('td',null,renderPoolCell(acctGroups,/claude|gpt|\\b3p\\b/i,!hasLive)),
+                  hasArgon&&h('td',null,renderPoolCell(acctGroups,/argon/i,!hasLive)),
                   h('td',{className:'numeric'},usage
                     ?h('div',null,
                         h('div',null,\`\${n(usage.tokens)} · \${usage.requests} \${text('次','req')}\`),
@@ -527,6 +635,7 @@ function patchPanels(src, replaceOnce) {
 export async function adaptChatgptQuota(libDir, { patchFile, replaceOnce }) {
   for (const [name, patch] of [
     ['settings.mjs', patchSettings],
+    ['quota.mjs', patchQuotaTracker],
     ['native-host.mjs', patchHost],
     ['native-ui.js', patchUi],
     ['native-panels.js', patchPanels],

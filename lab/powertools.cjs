@@ -200,7 +200,8 @@ function enablePowertools(app, session, ipcMain, options = {}) {
           const offChatgpt = chatgptQuotaDesktop.subscribe(({ snapshot }) => {
             listener({ labQuota: { chatgpt: snapshot } });
           });
-          const offGoogle = googleQuotaDesktop.subscribe(() => {
+          const offGoogle = googleQuotaDesktop.subscribe(event => {
+            if (event?.removedEmail) listener({ removedGoogleEmail: event.removedEmail });
             void googleQuotaDesktop.getSnapshot().then(google => {
               listener({ labQuota: { chatgpt: chatgptQuotaDesktop.peekSnapshot(), google } });
             }).catch(() => {});

@@ -368,6 +368,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     requestedTab = 'models';
     assert.equal(panels.Page().props['data-page-tab'], 'quota', 'a legacy model link must open Accounts & Models');
   });
+  assert.match(panelsSrc, /standaloneOfflineSnapshots=useMemo\(\(\)=>\{\s*if\(opts\.multiAccount\|\|\(globalThis\.__agyLabManaged&&!isRemoteSsh\)/);
   assert.ok(panelsSrc.includes('agy-lab-risky-banner'));
   assert.ok(panelsSrc.includes("['risky',text('实验与风险','Experimental & Risky')]"));
   assert.match(panelsSrc, /group\('risky-permissions',text\('权限与分支','Permissions & branching'\)/);
@@ -388,6 +389,58 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   }
   assert.match(clientSrc, /opts\?\.__labManualForce === true && globalThis\.__agyLabForceQuotaRefresh === true/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
+  assert.match(uiSrc, /force && explicitManual && options\.labForceQuotaRefresh !== true\) \{[\s\S]*?tag: 'agy-lab-quota-cached'/);
+  await t.test('uses newer native Google quota without misattributing a late response', () => {
+    const sync = uiSrc.match(/    const seenNativeQuotaRefs = [\s\S]+?(?=    async function loadQuotaHistory\(\))/)?.[0];
+    assert.ok(sync);
+    let email = 'a@example.test';
+    let now = 300;
+    let entry;
+    const records = [];
+    const refreshes = [];
+    const scope = vm.createContext({
+      __agyLabManaged: true, disposed: false, options: { enabled: true }, switchingInProgress: false,
+      accountsState: null, accountScope: () => '', quotaEmail: value => value,
+      adapter: { store: () => ({ getState: () => ({ modelQuotaApi: { queries: { all: entry } } }) }),
+        capabilities: () => ({ email }) },
+      Date: { now: () => now }, isRemoteSshWindow: () => false, serializeQuotaGroups: groups => groups,
+      request: async (method, { snapshot }) => { assert.equal(method, 'labQuota.recordGoogle'); records.push(snapshot); },
+      observeQuota: async () => {}, emit: () => {}, refreshAccount: async force => { refreshes.push(force); },
+    });
+    vm.runInContext(`let lastAccountAt = 0, quotaSnapshot;
+      const currentQuota = () => quotaSnapshot?.email === adapter.capabilities().email ? quotaSnapshot : null;
+      ${sync}`, scope);
+    const adopt = () => vm.runInContext('syncNativeStoreQuota()', scope);
+    const sample = (startedTimeStamp, fulfilledTimeStamp, readFailed = false) => ({
+      status: 'fulfilled', startedTimeStamp, fulfilledTimeStamp, data: { groups: [{}], readFailed },
+    });
+    entry = sample(100, 200);
+    assert.equal(adopt(), true);
+    assert.equal(adopt(), false);
+    for (const rejected of [sample(210, 250, true), sample(undefined, 250), sample(210, undefined), sample(150, 190)]) {
+      entry = rejected;
+      assert.equal(adopt(), false);
+    }
+    entry = sample(210, 260);
+    assert.equal(adopt(), true);
+    email = 'b@example.test';
+    assert.equal(adopt(), false);
+    entry = sample(280, 350);
+    assert.equal(adopt(), false);
+    entry = sample(310, 370);
+    assert.equal(adopt(), true);
+    assert.equal(vm.runInContext('quotaSnapshot.fetchedAt', scope), 370);
+    assert.deepEqual(records.map(row => [row.email, row.syncedAtMs]), [['a@example.test', 200], ['a@example.test', 260], ['b@example.test', 370]]);
+    vm.runInContext('ensureQuotaOnce()', scope);
+    assert.deepEqual(refreshes, []);
+    entry = undefined;
+    now = 400;
+    for (const next of ['c@example.test', 'c@example.test', 'd@example.test', 'c@example.test']) {
+      email = next;
+      vm.runInContext('ensureQuotaOnce()', scope);
+    }
+    assert.deepEqual(refreshes, [false, false]);
+  });
   const quotaGate = uiSrc.match(/const allowForceRefresh = [\s\S]+?const isForce = [^;]+;/)?.[0];
   assert.ok(quotaGate);
   for (const [enabled, source, explicit, cooldown, expected] of [
@@ -418,6 +471,19 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   }
   const readBundle = name => fs.readFileSync(path.join(bundledDir, 'lib', name), 'utf8');
   const importBundle = name => import(pathToFileURL(path.join(bundledDir, 'lib', name)).href);
+  await t.test('removes an account from Powertools offline quota memory and disk', async () => {
+    const { createQuotaTracker } = await importBundle('quota.mjs');
+    const trackerDir = path.join(dir, 'quota-tracker');
+    fs.mkdirSync(trackerDir);
+    const tracker = createQuotaTracker(trackerDir);
+    const email = 'offline@example.test';
+    tracker.recordSnapshot(email, [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', remainingFraction: 0.5 }] }]);
+    assert.ok(tracker.snapshots()[email]);
+    assert.equal(tracker.removeSnapshot(email), true);
+    assert.deepEqual(tracker.snapshots(), {});
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(trackerDir, 'quota-snapshots.json'), 'utf8')), {});
+    assert.equal(tracker.removeSnapshot(email), false);
+  });
   for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs',
     'codex-bridge.mjs', 'ssh-remote.mjs', 'acp-discovery.mjs', 'companion-mods.mjs']) {
     assert.ok(readBundle(stubbed).length < 1500, `${stubbed} must remain a minimal stub`);
