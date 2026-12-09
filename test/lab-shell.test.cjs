@@ -92,6 +92,143 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   }
 });
 
+function rendererFixture() {
+  const makeNode = (tagName, text = '') => ({
+    tagName,
+    dataset: {}, style: {}, children: [], attrs: {}, listeners: new Map(), value: '', hidden: false,
+    ownText: text,
+    get textContent() { return this.ownText + this.children.map(node => node.textContent).join(''); },
+    set textContent(text) { this.ownText = text; this.children = []; },
+    append(...nodes) { nodes.forEach(node => { node.parentElement = this; this.children.push(node); }); },
+    appendChild(node) { this.append(node); },
+    replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
+    remove() { this.parentElement.children = this.parentElement.children.filter(node => node !== this); },
+    setAttribute(key, value) { this.attrs[key] = value; },
+    addEventListener(type, fn) { this.listeners.set(type, fn); },
+    removeEventListener(type) { this.listeners.delete(type); },
+    querySelectorAll(selector) { return descendants(this).filter(node => selector.split(', ').includes(node.tagName)); },
+    focus() { this.focused = true; },
+    scrollIntoView() { this.scrolled = true; },
+  });
+  const document = Object.assign(makeNode('document'), {
+    documentElement: makeNode('html'), body: makeNode('body'),
+    createElement: makeNode, createElementNS: (_ns, tag) => makeNode(tag),
+    createTextNode: text => makeNode('#text', text), querySelector: () => null,
+  });
+  const sandbox = {
+    document, location: { pathname: '/' }, navigator: { language: 'en-US' },
+    innerWidth: 1000, innerHeight: 800, addEventListener() {},
+    MutationObserver: class { observe() {} },
+    Option: function (text) { return makeNode('option', text); },
+    URL,
+  };
+  sandbox.window = sandbox.top = sandbox;
+  vm.createContext(sandbox);
+  const run = name => vm.runInContext(fs.readFileSync(path.join(LAB_DIR, name), 'utf8'), sandbox);
+  run('lab-panel-core.js');
+  return { sandbox, run, document };
+}
+
+function descendants(node) {
+  return node.children.flatMap(child => [child, ...descendants(child)]);
+}
+
+test('standalone legacy Models route opens Accounts & Models and forwards account actions in place', () => {
+  const { sandbox, run, document } = rendererFixture();
+  const calls = [];
+  let openPanel;
+  let accountActions;
+  let accountSlot;
+  let modelSlot;
+  Object.assign(sandbox.__agyLabUi, {
+    createLabApi: () => ({ onOpenPanel: callback => { openPanel = callback; } }),
+    mountAccountsPanel(slot, actions) {
+      calls.push('mount accounts');
+      accountSlot = slot;
+      accountActions = actions;
+      return { destroy: () => calls.push('destroy accounts') };
+    },
+    mountModelsPanel(slot) {
+      calls.push('mount models');
+      modelSlot = slot;
+      return {
+        fetchSiwcModels: ({ scrollIntoView }) => calls.push(['fetch', scrollIntoView]),
+        refresh: () => calls.push('refresh models'),
+        destroy: () => calls.push('destroy models'),
+      };
+    },
+  });
+  run('lab-standalone-host.js');
+  openPanel({ tab: 'models' });
+
+  const tabs = descendants(document.body).filter(node => node.attrs.role === 'tab');
+  assert.deepEqual(tabs.map(tab => tab.textContent), ['Accounts & Models', 'Environment & Tools']);
+  assert.equal(tabs[0].attrs['aria-selected'], 'true');
+  assert.deepEqual(accountSlot.parentElement.children, [accountSlot, modelSlot]);
+  accountActions.onFetchModels();
+  accountActions.onChanged();
+  assert.deepEqual(calls, ['mount models', 'mount accounts', ['fetch', true], 'refresh models']);
+  sandbox.__agyLabStandalone.closePage();
+  assert.deepEqual(calls.slice(-2).sort(), ['destroy accounts', 'destroy models']);
+});
+
+test('model drawer opens on demand, fetches ChatGPT models, and closes after saving', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const model = { id: 'example-model' };
+  const calls = [];
+  const rows = [];
+  const api = {
+    list: async () => rows,
+    siwcAccounts: async () => [{ active: true, sharing: true }],
+    discover: async input => { calls.push(input); return [model]; },
+    saveDiscovered: async input => {
+      calls.push(input);
+      rows.push({ id: 'saved', model: model.id, authType: 'siwc', baseUrl: 'https://api.openai.com/v1', contextTokens: 128000, efforts: [] });
+      return rows;
+    },
+  };
+  run('lab-panel-models.js');
+  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US' });
+  const find = predicate => descendants(document.body).find(predicate);
+  const drawer = find(node => node.dataset.testid === 'agy-lab-models-add-drawer');
+  const add = find(node => node.tagName === 'button' && node.textContent === 'Add models');
+  const url = find(node => node.type === 'url');
+  assert.equal(drawer.hidden, true);
+  assert.equal(add.attrs['aria-expanded'], 'false');
+  add.listeners.get('click')();
+  assert.equal(drawer.hidden, false);
+  assert.equal(url.focused, true);
+  find(node => node.tagName === 'button' && node.textContent === 'Close').listeners.get('click')();
+  assert.equal(drawer.hidden, true);
+  assert.deepEqual(calls, []);
+
+  drawer.scrolled = false;
+  await panel.fetchSiwcModels({ scrollIntoView: true });
+  assert.equal(add.attrs['aria-expanded'], 'true');
+  assert.equal(drawer.scrolled, true);
+  assert.deepEqual({ ...calls[0] }, { authType: 'siwc' });
+  const choice = find(node => node.type === 'checkbox' && node.value === model.id);
+  choice.checked = true;
+  find(node => node.attrs.role === 'group').listeners.get('change')({ target: choice });
+  find(node => node.tagName === 'form').listeners.get('submit')({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(calls[1].authType, 'siwc');
+  assert.deepEqual(Array.from(calls[1].models), [model]);
+  assert.equal(drawer.hidden, true);
+  assert.equal(add.attrs['aria-expanded'], 'false');
+  assert.equal(url.value, '');
+  assert.ok(find(node => node.tagName === 'h2' && node.textContent === 'Models (1)'));
+  assert.match(find(node => node.attrs.role === 'status').textContent, /Added 1 model/);
+
+  drawer.scrolled = false;
+  find(node => node.tagName === 'button' && node.textContent === 'Fetch').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.equal(drawer.hidden, false);
+  assert.equal(drawer.scrolled, true);
+  assert.deepEqual({ ...calls[2] }, { authType: 'siwc' });
+  panel.destroy();
+});
+
 test('standalone sidebar moves the trigger only when its position after Customizations changes', () => {
   const following = {};
   let writes = 0;

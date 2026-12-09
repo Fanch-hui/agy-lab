@@ -66,8 +66,8 @@ Each run includes request paths, models, CLI response statuses, cache statistics
 
 | Where | Accounts and models | Proxy, sync, diagnostics, and updates |
 | --- | --- | --- |
-| Default English or Chinese UI | **AGY Lab** below **Customizations** in the sidebar → **Accounts** or **Models** | **AGY Lab → Environment & Tools** |
-| Agy Powertools | **Accounts & Quota** or **Models** | **Settings → AGY Lab** in Powertools |
+| Default English or Chinese UI | **AGY Lab** below **Customizations** in the sidebar → **Accounts & Models** | **AGY Lab → Environment & Tools** |
+| Agy Powertools | **Accounts & Models** | **Settings → AGY Lab** in Powertools |
 
 You can also use **Accounts & Model Connections…** (*账号与模型连接…*) in the AGY Lab menu, the Windows or Linux system tray, or the Linux application launcher.
 
@@ -75,10 +75,10 @@ To update the desktop app, open **Diagnostics & Updates → Check for updates…
 
 ## Connecting Third-Party Models
 
-1. Open AGY Lab and sign in with your Google account in the main window as usual. Find **Accounts** and **Models** using [Desktop Settings](#desktop-settings).
+1. Open AGY Lab and sign in with your Google account in the main window as usual. Open **Accounts & Models** using [Desktop Settings](#desktop-settings).
 2. Choose a connection method:
-   - **API Key**: In **Models**, enter the base URL and API key of an OpenAI-compatible service and click **Fetch models** (*获取模型*). The endpoint URL must use HTTPS; unencrypted HTTP is accepted only for localhost and private network addresses (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`, IPv6 `fc00::/7` and `fe80::/10`, plus single-label hostnames and `.local`, `.internal`, `.home.arpa` domains), in which case keys and conversations are transmitted in plaintext over the local network. Existing connections can reuse saved credentials from the list. A service's catalog may include non-chat models; use **Test Tools** (*测试工具*) to check tool-calling compatibility. Connections use Chat Completions (`/chat/completions`) by default; if the provider supports it, switch the request format to Responses (`/responses`) in the list, effective from the next request. Official OpenAI and ChatGPT subscription connections pick the format automatically and have no such option. Any model can also be set to **Orchestrator only** (*仅编排*): it can be chosen as an Orchestrator planner or executor but is not listed in the conversation model picker, effective after restarting Lab.
-   - **ChatGPT Subscription (Experimental)**: In **Accounts** (or **Accounts & Quota** with Powertools), click **Sign in with ChatGPT**, finish authorization in your browser and allow subscription sharing. Click **Fetch models** on the ChatGPT account panel or **Fetch ChatGPT models** in **Models**. Availability depends on account eligibility, authorization, and server-side support; this connection uses shared subscription quota and does not automatically fall back to API billing when limits are reached.
+   - **API Key**: Click **Add models**, enter the base URL and API key of an OpenAI-compatible service and click **Fetch models** (*获取模型*). The endpoint URL must use HTTPS; unencrypted HTTP is accepted only for localhost and private network addresses (`10.x`, `172.16–31.x`, `192.168.x`, `169.254.x`, IPv6 `fc00::/7` and `fe80::/10`, plus single-label hostnames and `.local`, `.internal`, `.home.arpa` domains), in which case keys and conversations are transmitted in plaintext over the local network. Existing connections can reuse saved credentials from the list. A service's catalog may include non-chat models; use **Test Tools** (*测试工具*) to check tool-calling compatibility. Connections use Chat Completions (`/chat/completions`) by default; if the provider supports it, switch the request format to Responses (`/responses`) in the list, effective from the next request. Official OpenAI and ChatGPT subscription connections pick the format automatically and have no such option. Any model can also be set to **Orchestrator only** (*仅编排*): it can be chosen as an Orchestrator planner or executor but is not listed in the conversation model picker, effective after restarting Lab.
+   - **ChatGPT Subscription (Experimental)**: In the **ChatGPT Subscription** section, click **Sign in with ChatGPT**, finish authorization in your browser, and allow subscription sharing. Click **Fetch models** in that section. Availability depends on account eligibility, authorization, and server-side support; this connection uses shared subscription quota and does not automatically fall back to API billing when limits are reached.
 3. Select models and click **Add selected** (*添加所选模型*), then restart Lab. Adding or removing connections requires a restart to refresh the model list. Added models and their reasoning levels appear in the native model picker and in the role lists under **Settings → Models → Orchestrator Settings**.
 
 Under **Added Models**, a ChatGPT subscription connection can independently enable **Also offer Fast** (*同时提供 Fast 版*) and **Also offer Ultra Fast** (*同时提供 Ultra Fast 版*). After restarting Lab, the model picker and both Orchestrator role lists show enabled speed variants alongside Standard, with the same reasoning levels. Enabling a speed does not change the current selection; disabling it and restarting hides that variant. **Test Chat** (*测试对话*) uses Standard. **Test Fast** and **Test Ultra Fast** each send one request to check whether the server accepts it and report the returned `service_tier`: `fast` or `priority` means Fast, and `ultrafast` means Ultra Fast. The ChatGPT subscription backend can echo `default` even when acceleration is active, so verify actual speed from output throughput. Acceleration depends on the account, model and server, and can consume more subscription quota. Lab does not automatically retry at another tier after a rejection.
@@ -115,7 +115,7 @@ The standalone CLI uses `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY`
 
 ## Multiple Accounts
 
-Both Google and ChatGPT allow keeping multiple accounts signed in, with one "current" account active at a time that you switch manually. In [Desktop Settings](#desktop-settings), open **Accounts** or, in Powertools, **Accounts & Quota**.
+Both Google and ChatGPT allow keeping multiple accounts signed in, with one "current" account active at a time that you switch manually. In [Desktop Settings](#desktop-settings), open **Accounts & Models**.
 
 ### Google Accounts
 
@@ -332,7 +332,7 @@ At build time, AGY Lab adapts Powertools to run over an in-process Electron IPC 
 
 In Powertools mode, open the dial next to the composer to see per-model generation speed and cache reuse. Use the **All** view for the subagent summary and context usage. The dial uses the same speed calculation as the extension below. The native Antigravity context and quota indicator is enabled by default in Lab, and a saved choice to turn it off is kept.
 
-**Accounts & Quota** shows the latest quota snapshot recorded while each saved Google account was active. Inactive accounts are not refreshed in the background. **Overview** separates usage from Google subscriptions, ChatGPT subscriptions, and external models. Its current weekly quota view defaults to Google subscription usage.
+**Accounts & Models** shows the latest quota snapshot recorded while each saved Google account was active. Inactive accounts are not refreshed in the background. **Overview** separates usage from Google subscriptions, ChatGPT subscriptions, and external models. Its current weekly quota view defaults to Google subscription usage.
 
 In **Powertools → Pricing**, choose **Standard** or **API promo** as the basis for cost estimates. Built-in rates are matched to the recorded Standard, Fast, or Ultra Fast tier where available. Use **Edit price** for a listed model or **Add model** and enter the model ID. Enter input and output prices in USD per million tokens, with optional cache read and write prices. Manual prices take precedence over the built-in rates. Use **Reset to default** to undo an override. The price table is for cost estimates and does not add a model connection, change subscription limits, or affect your provider's bill.
 

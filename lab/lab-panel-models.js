@@ -22,16 +22,13 @@
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-models-panel' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
 
-    // 1. Saved connections card
     const listEl = el('ul', { className: 'agy-lab-list' });
     const emptyEl = el('div', { className: 'agy-lab-empty' }, txt('还没有已添加的模型。', 'No models added yet.'));
-    const savedCard = el('section', { className: 'agy-lab-card' },
-      el('div', { className: 'agy-lab-card-head' },
-        el('h2', { className: 'agy-lab-card-title' }, txt('已添加的模型', 'Added Models'))),
-      listEl,
-      emptyEl);
+    const titleEl = el('h2', { className: 'agy-lab-card-title' }, txt('模型', 'Models'));
+    const addOpenBtn = btn(txt('添加模型', 'Add models'), () => showAddDrawer(addDrawer.hidden, { focus: true, scroll: true }), 'primary', {
+      'aria-expanded': 'false',
+    });
 
-    // 2. Add model form & picker
     const baseUrlInput = el('input', {
       className: 'agy-lab-input',
       type: 'url',
@@ -46,6 +43,7 @@
     });
     const newSourceBtn = btn(txt('使用新服务', 'New endpoint'), () => resetSource(true), 'ghost', { hidden: true });
     const siwcFetchBtn = btn(txt('获取 ChatGPT 订阅模型', 'Fetch ChatGPT models'), () => void fetchSiwcModels(), '', { hidden: true });
+    const closeDrawerBtn = btn(txt('关闭', 'Close'), () => showAddDrawer(false), 'ghost');
     const fetchBtn = btn(txt('获取模型', 'Fetch models'), () => void fetchModels(), 'primary');
 
     const selectAllBox = el('input', { type: 'checkbox' });
@@ -67,19 +65,21 @@
       el('div', { className: 'agy-lab-row' }, countSpan, saveBtn));
 
     const addForm = el('form', { className: 'agy-lab-stack' },
-      el('section', { className: 'agy-lab-card' },
-        el('div', { className: 'agy-lab-card-head' },
-          el('h2', { className: 'agy-lab-card-title' }, txt('添加模型', 'Add Models')),
-          el('div', { className: 'agy-lab-toolbar' }, siwcFetchBtn)),
-        el('div', { className: 'agy-lab-row agy-lab-field' },
-          el('span', null, txt('接口根地址', 'Base URL')), baseUrlInput),
-        el('div', { className: 'agy-lab-row agy-lab-field' },
-          el('span', null, 'API Key'), apiKeyInput),
-        el('div', { className: 'agy-lab-row', style: { justifyContent: 'flex-end' } },
-          newSourceBtn, fetchBtn)),
+      el('label', { className: 'agy-lab-field' },
+        el('span', null, txt('接口根地址', 'Base URL')), baseUrlInput),
+      el('label', { className: 'agy-lab-field' },
+        el('span', null, 'API Key'), apiKeyInput),
+      el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } },
+        newSourceBtn, siwcFetchBtn, closeDrawerBtn, fetchBtn),
       pickerCard);
+    const addDrawer = el('div', {
+      className: 'agy-lab-drawer', hidden: true, dataset: { testid: 'agy-lab-models-add-drawer' },
+    }, addForm);
+    const savedCard = el('section', { className: 'agy-lab-card' },
+      el('div', { className: 'agy-lab-card-head' }, titleEl, addOpenBtn),
+      listEl, emptyEl, addDrawer);
 
-    root.append(savedCard, addForm, statusEl);
+    root.append(savedCard, statusEl);
     container.replaceChildren(root);
 
     function visibleModels() {
@@ -92,7 +92,9 @@
       apiKeyInput.disabled = busy || sourceMode !== 'custom';
       newSourceBtn.hidden = sourceMode === 'custom';
       newSourceBtn.disabled = busy;
-      siwcFetchBtn.hidden = !hasSiwcSharing;
+      addOpenBtn.disabled = busy;
+      closeDrawerBtn.disabled = busy;
+      siwcFetchBtn.hidden = !hasSiwcSharing || sourceMode === 'siwc';
       siwcFetchBtn.disabled = busy;
       fetchBtn.disabled = busy || (sourceMode === 'siwc' && !hasSiwcSharing);
       pickerCard.hidden = !availableModels.length;
@@ -135,15 +137,26 @@
       renderPicker();
     }
 
-    function resetSource(focusInput = false) {
+    function resetSource(focusInput = false, { clearStatus = true } = {}) {
       sourceMode = 'custom';
       sourceId = undefined;
       baseUrlInput.value = '';
       apiKeyInput.value = '';
       apiKeyInput.placeholder = txt('本机模型可留空', 'Optional for local servers');
-      statusEl.textContent = '';
+      if (clearStatus) statusEl.textContent = '';
       clearModels();
       if (focusInput) baseUrlInput.focus();
+    }
+
+    function showAddDrawer(open, { focus = false, scroll = false, clearStatus = true } = {}) {
+      addDrawer.hidden = !open;
+      addOpenBtn.setAttribute('aria-expanded', String(open));
+      if (!open) {
+        resetSource(false, { clearStatus });
+        return;
+      }
+      if (focus) baseUrlInput.focus({ preventScroll: true });
+      if (scroll) addDrawer.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
     function sourceInput() {
@@ -175,7 +188,9 @@
       });
     }
 
-    async function fetchSiwcModels() {
+    async function fetchSiwcModels({ scrollIntoView = false } = {}) {
+      if (busy || destroyed) return;
+      showAddDrawer(true, { scroll: scrollIntoView });
       sourceMode = 'siwc';
       sourceId = undefined;
       baseUrlInput.value = 'https://api.openai.com/v1';
@@ -185,6 +200,7 @@
     }
 
     function useSavedSource(row) {
+      showAddDrawer(true, { scroll: true });
       sourceMode = row.authType === 'siwc' ? 'siwc' : 'saved';
       sourceId = row.id;
       baseUrlInput.value = row.baseUrl;
@@ -304,6 +320,8 @@
     async function renderConnections() {
       if (destroyed) return;
       const rows = await api.list();
+      if (destroyed) return;
+      titleEl.textContent = rows.length ? txt(`模型 (${rows.length})`, `Models (${rows.length})`) : txt('模型', 'Models');
       emptyEl.hidden = rows.length > 0;
       listEl.replaceChildren(...rows.map(row => {
         const runTest = mode => void runBusy(txt(`正在测试 ${row.model}…`, `Testing ${row.model}…`), async () => {
@@ -369,14 +387,8 @@
       const input = { ...sourceInput(), models: availableModels.filter(m => selectedModels.has(m.id)) };
       void runBusy(txt('正在添加模型…', 'Adding models…'), async () => {
         const saved = await api.saveDiscovered(input);
-        sourceMode = saved[0].authType === 'siwc' ? 'siwc' : 'saved';
-        sourceId = saved[0].id;
-        baseUrlInput.value = saved[0].baseUrl;
-        apiKeyInput.value = '';
-        apiKeyInput.placeholder = sourceMode === 'siwc' ? txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription') : txt('使用已保存的密钥', 'Uses saved key');
-        selectedModels.clear();
-        renderPicker();
         await renderConnections();
+        showAddDrawer(false, { clearStatus: false });
         const host = new URL(saved[0].baseUrl);
         const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
         statusEl.textContent = txt(
@@ -394,11 +406,12 @@
     document.addEventListener('click', onDocClick);
 
     void Promise.all([renderConnections(), refreshSiwcAvailability()]).then(() => {
-      if (autoFetchSiwc && hasSiwcSharing && !destroyed) void fetchSiwcModels();
+      if (autoFetchSiwc && hasSiwcSharing && !destroyed) void fetchSiwcModels({ scrollIntoView: true });
     }).catch(e => { if (!destroyed) statusEl.textContent = cleanError(e); });
 
     return {
-      refresh: () => Promise.all([renderConnections(), refreshSiwcAvailability()]),
+      refresh: () => Promise.all([renderConnections(), refreshSiwcAvailability()])
+        .catch(e => { if (!destroyed) statusEl.textContent = cleanError(e); }),
       fetchSiwcModels,
       destroy() {
         destroyed = true;

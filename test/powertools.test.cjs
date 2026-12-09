@@ -332,7 +332,42 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /agy-price-delete/);
   assert.match(panelsSrc, /agy-price-reset-all/);
   assert.match(panelsSrc, /\['lab','AGY Lab'\]/);
-  assert.match(panelsSrc, /\['models',text\('模型','Models'\)\]/);
+  assert.doesNotMatch(panelsSrc, /\['models',text\('模型','Models'\)\]/);
+  assert.equal(panelsSrc.match(/\['quota',globalThis\.__agyLabManaged\?text\('账号与模型','Accounts & Models'\)/g)?.length, 2);
+  assert.match(panelsSrc, /h\(LabModelsHost,\{lang,handleRef:labModelsHandleRef\}\)/);
+  assert.match(panelsSrc, /labModelsHandleRef\.current\.fetchSiwcModels\(\{scrollIntoView:true\}\)/);
+  await t.test('legacy Models selection and links open Accounts & Models', () => {
+    let savedTab = 'models';
+    let requestedTab;
+    const pageSandbox = {
+      __agyLabManaged: true,
+      React: {
+        createElement: (type, props, ...children) => ({ type, props, children }),
+        useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}],
+        useRef: current => ({ current }),
+        useEffect() {},
+      },
+      document: { createElement: () => ({ dataset: {} }), head: { append() {} } },
+      localStorage: { getItem: () => savedTab },
+      dq: () => {},
+    };
+    vm.runInNewContext(panelsSrc, pageSandbox, { filename: 'native-panels.js' });
+    const panels = pageSandbox.__agyPanels({
+      options: () => ({ enabled: true, language: 'en' }),
+      dashboard: () => null,
+      consumeRequestedTab: () => requestedTab,
+    });
+    const page = panels.Page();
+    assert.equal(page.props['data-page-tab'], 'quota', 'a saved Models tab must restore Accounts & Models');
+    const flatten = node => !node?.children ? [] : [node, ...node.children.flatMap(flatten)];
+    const tabs = flatten(page).find(node => node.props?.testId === 'agy-page-tabs').props.items;
+    assert.equal(tabs.find(([key]) => key === 'quota')[1], 'Accounts & Models');
+    assert.ok(!tabs.some(([key]) => key === 'models'));
+    assert.ok(flatten(page).some(node => node.type === panels.Quotas));
+    savedTab = 'overview';
+    requestedTab = 'models';
+    assert.equal(panels.Page().props['data-page-tab'], 'quota', 'a legacy model link must open Accounts & Models');
+  });
   assert.ok(panelsSrc.includes('agy-lab-risky-banner'));
   assert.ok(panelsSrc.includes("['risky',text('实验与风险','Experimental & Risky')]"));
 
@@ -349,6 +384,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(uiSrc, /const showQuota = Boolean\(!globalThis\.__agyLabManaged && options\.composerQuota && resolvedQuotaItems\.length\);/);
   assert.match(uiSrc, /__agyLabBridge\?\.on==='function'/);
   assert.match(uiSrc, /offLabOpenPanel\?\.\(\)/);
+  assert.match(uiSrc, /const tab=\(payload\?\.tab==='settings'\|\|payload\?\.tab==='env'\)\?'settings':'quota';\s+openManagementTab\(tab\)/);
   // Syntax-verify all patched renderer scripts.
   for (const [name, src] of [['native-panels.js', panelsSrc], ['native-client.js', clientSrc], ['native-ui.js', uiSrc]]) {
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must remain valid JS`);
