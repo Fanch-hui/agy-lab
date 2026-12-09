@@ -375,12 +375,17 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /option\('labSideQuestionFork'/);
 
   const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
-  assert.match(clientSrc, /if \(globalThis\.__agyLabManaged && globalThis\.__agyPowertools\?\.settings\?\.labSideQuestionFork !== true\) allowSideQuestionFallback = false;/);
-  const forkGate = 'let allowSideQuestionFallback = true; '
-    + 'if (globalThis.__agyLabManaged && globalThis.__agyPowertools?.settings?.labSideQuestionFork !== true) allowSideQuestionFallback = false; '
-    + 'allowSideQuestionFallback';
-  assert.equal(vm.runInNewContext(forkGate, { __agyLabManaged: true, __agyPowertools: { settings: { labSideQuestionFork: false } } }), false);
-  assert.equal(vm.runInNewContext(forkGate, { __agyLabManaged: true, __agyPowertools: { settings: { labSideQuestionFork: true } } }), true);
+  const forkGate = clientSrc.match(/^    (if \(globalThis\.__agyLabManaged[^\n]*\) allowSideQuestionFallback = false;)$/m)?.[1];
+  assert.ok(forkGate);
+  for (const [settings, expected] of [
+    [{ enabled: true, labSideQuestionFork: false }, false],
+    [{ enabled: false, labSideQuestionFork: true }, false],
+    [undefined, false],
+    [{ enabled: true, labSideQuestionFork: true }, true],
+  ]) {
+    const globals = { __agyLabManaged: true, ...(settings && { __agyPowertools: { settings } }) };
+    assert.equal(vm.runInNewContext(`let allowSideQuestionFallback = true;\n${forkGate}\nallowSideQuestionFallback`, globals), expected);
+  }
   assert.match(clientSrc, /opts\?\.__labManualForce === true && globalThis\.__agyLabForceQuotaRefresh === true/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
   const quotaGate = uiSrc.match(/const allowForceRefresh = [\s\S]+?const isForce = [^;]+;/)?.[0];
@@ -419,8 +424,32 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   }
   assert.doesNotMatch(readBundle('credential-vault.mjs'), /keychain|security /i);
   assert.doesNotMatch(readBundle('relaunch-worker.mjs'), /taskkill|spawn/i);
-  assert.match(readBundle('native-auto-allow.mjs'), /export function installAutoAllow/);
-  assert.match(readBundle('native-auto-allow.mjs'), /querySelector/);
+  await t.test('auto-allow leaves prompts untouched when disabled or outside Turbo', async () => {
+    const { installAutoAllow } = await importBundle('native-auto-allow.mjs');
+    const clicks = [];
+    const card = { nodeType: 1, tagName: 'DIV' };
+    const buttons = ['Submit', 'Yes, allow this time', 'No (tell the agent what to do instead)'].map(textContent => ({
+      tagName: 'BUTTON', parentElement: card, textContent, click: () => clicks.push(textContent),
+    }));
+    const querySelectorAll = selector => selector.startsWith('button,') ? buttons : [];
+    card.querySelectorAll = querySelectorAll;
+    let options = { enabled: true, autoAllow: false };
+    const controller = installAutoAllow({ querySelectorAll }, { getOptions: () => options, pollIntervalMs: 0 });
+    try {
+      assert.equal(controller.scan(), 0);
+      options = { enabled: false, autoAllow: true, autoAllowTurboOnly: false };
+      assert.equal(controller.scan(), 0);
+      assert.deepEqual(controller.getLog(), []);
+      options = { enabled: true, autoAllow: true, autoAllowTurboOnly: true, autoAllowScope: 'once' };
+      assert.equal(controller.scan(), 0);
+      assert.deepEqual(clicks, []);
+      assert.deepEqual(controller.getLog().map(({ event, reason }) => ({ event, reason })), [
+        { event: 'skipped', reason: 'not-turbo' },
+      ]);
+    } finally {
+      controller.dispose();
+    }
+  });
   assert.ok(readBundle('safety-monitor.mjs').includes('if (false && includeCliUsage)'));
   assert.ok(readBundle('ai-provider.mjs').includes('AI endpoint cannot redirect to another origin'));
 
@@ -433,11 +462,14 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     betaThinkingTranslate: true, betaActivityTranslate: true, betaSidebarTitleTranslate: true,
     betaComposerPredict: true, betaPromptEnhance: true, webdavEnabled: true,
   };
-  // Simulate a Lab profile from before the content translation feature was disabled.
+  const widerAutoAllow = { autoAllowScope: 'session', autoAllowTurboOnly: false };
+  // Simulate a Lab profile saved before experimental settings were isolated.
   const userData = path.join(dir, 'AGY Lab');
   const labSettingsFile = path.join(userData, 'powertools', 'settings.json');
   fs.mkdirSync(path.dirname(labSettingsFile), { recursive: true });
-  fs.writeFileSync(labSettingsFile, JSON.stringify({ ...newOptIns, betaThinkingTranslate: true, betaActivityTranslate: true, webdavEnabled: true }));
+  fs.writeFileSync(labSettingsFile, JSON.stringify({
+    ...newOptIns, ...widerAutoAllow, betaThinkingTranslate: true, betaActivityTranslate: true, webdavEnabled: true,
+  }));
   const prevPaths = globalThis.__agyLabPowertoolsPaths;
   t.after(() => {
     if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
@@ -561,21 +593,25 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
 
   const { sanitizeImportedSettings, createSettingsStore, normalizeSettings } = await importBundle('settings.mjs');
   const imported = sanitizeImportedSettings({ format: 'agy-powertools-settings', schemaVersion: 1,
-    settings: { ...riskOn, language: 'en', labRiskyMigrated: true, updateChannel: 'beta' } });
+    settings: { ...riskOn, ...widerAutoAllow, language: 'en', labRiskyMigrated: true, updateChannel: 'beta' } });
   assert.deepEqual(imported.patch, { language: 'en' });
 
   const fresh = createSettingsStore(path.join(dir, 'fresh-settings'));
   for (const candidate of [fresh.get(), normalizeSettings({ labRiskyMigrated: true })]) {
     for (const key of Object.keys(newOptIns)) assert.equal(candidate[key], false, key);
   }
-  fresh.set(newOptIns);
+  fresh.set({ ...newOptIns, ...widerAutoAllow });
   const reset = fresh.reset();
   for (const key of Object.keys(newOptIns)) assert.equal(reset[key], false, key);
+  assert.equal(reset.autoAllowScope, 'once');
+  assert.equal(reset.autoAllowTurboOnly, true);
 
   const settings = createSettingsStore(path.dirname(labSettingsFile));
   const before = settings.get();
   for (const key of Object.keys(riskOn)) assert.equal(before[key], key === 'contextLimit' ? 0 : false, key);
   assert.equal(before.labRiskyMigrated, false);
+  assert.equal(before.autoAllowScope, 'once');
+  assert.equal(before.autoAllowTurboOnly, true);
   assert.equal((await callRpc('htmlPreview.register')).errorCode, 'HTML_PREVIEW_DISABLED');
   const blocked = [
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled', 'macAutoRelaunch',
@@ -598,6 +634,11 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(saved.syncSshHosts, '');
   assert.equal(saved.labRiskyMigrated, true);
   for (const [key, value] of Object.entries(optIns)) assert.equal(settings.get()[key], value, key);
+  await callRpc('settings.set', { settings: widerAutoAllow });
+  const localAutoAllow = settings.get();
+  assert.equal(localAutoAllow.autoAllowScope, 'session');
+  assert.equal(localAutoAllow.autoAllowTurboOnly, false);
+  await callRpc('settings.set', { settings: { autoAllowScope: 'once', autoAllowTurboOnly: true } });
   assert.equal((await callRpc('settings.set', { settings: { betaPromptEnhanceGlobalRules: true } })).betaPromptEnhanceGlobalRules, true);
   await callRpc('settings.set', { settings: { betaPromptEnhanceGlobalRules: false } });
   assert.equal(fs.existsSync(path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools')), false);

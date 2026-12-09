@@ -290,7 +290,7 @@ async function adaptBackendModules(libDir) {
 }
 
 async function adaptFrontendModules(libDir) {
-  // Preserve the native fork restriction and limit forced quota refresh to explicit Lab actions.
+  // Gate side-question fork fallback and forced quota refresh behind explicit Lab opt-ins.
   await patchFile(path.join(libDir, 'native-client.js'), src => {
     src = replaceOnce(
       src,
@@ -301,7 +301,7 @@ async function adaptFrontendModules(libDir) {
     return replaceOnce(
       src,
       '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {',
-      '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {\n    if (globalThis.__agyLabManaged && globalThis.__agyPowertools?.settings?.labSideQuestionFork !== true) allowSideQuestionFallback = false;',
+      '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {\n    if (globalThis.__agyLabManaged && !(globalThis.__agyPowertools?.settings?.enabled === true && globalThis.__agyPowertools?.settings?.labSideQuestionFork === true)) allowSideQuestionFallback = false;',
       'native-client.js gate forkViaSideQuestion fallback',
     );
   });
