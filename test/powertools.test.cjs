@@ -370,9 +370,17 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   });
   assert.ok(panelsSrc.includes('agy-lab-risky-banner'));
   assert.ok(panelsSrc.includes("['risky',text('实验与风险','Experimental & Risky')]"));
+  assert.match(panelsSrc, /group\('risky-permissions',text\('权限与分支','Permissions & branching'\)/);
+  assert.match(panelsSrc, /\['autoAllow','autoAllowScope','autoAllowTurboOnly','labSideQuestionFork'\]/);
+  assert.match(panelsSrc, /option\('labSideQuestionFork'/);
 
   const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
-  assert.match(clientSrc, /if \(globalThis\.__agyLabManaged\) allowSideQuestionFallback = false;/);
+  assert.match(clientSrc, /if \(globalThis\.__agyLabManaged && globalThis\.__agyPowertools\?\.settings\?\.labSideQuestionFork !== true\) allowSideQuestionFallback = false;/);
+  const forkGate = 'let allowSideQuestionFallback = true; '
+    + 'if (globalThis.__agyLabManaged && globalThis.__agyPowertools?.settings?.labSideQuestionFork !== true) allowSideQuestionFallback = false; '
+    + 'allowSideQuestionFallback';
+  assert.equal(vm.runInNewContext(forkGate, { __agyLabManaged: true, __agyPowertools: { settings: { labSideQuestionFork: false } } }), false);
+  assert.equal(vm.runInNewContext(forkGate, { __agyLabManaged: true, __agyPowertools: { settings: { labSideQuestionFork: true } } }), true);
   assert.match(clientSrc, /opts\?\.__labManualForce === true && globalThis\.__agyLabForceQuotaRefresh === true/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
   const quotaGate = uiSrc.match(/const allowForceRefresh = [\s\S]+?const isForce = [^;]+;/)?.[0];
@@ -406,17 +414,18 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const readBundle = name => fs.readFileSync(path.join(bundledDir, 'lib', name), 'utf8');
   const importBundle = name => import(pathToFileURL(path.join(bundledDir, 'lib', name)).href);
   for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs',
-    'codex-bridge.mjs', 'native-auto-allow.mjs', 'ssh-remote.mjs', 'acp-discovery.mjs', 'companion-mods.mjs']) {
+    'codex-bridge.mjs', 'ssh-remote.mjs', 'acp-discovery.mjs', 'companion-mods.mjs']) {
     assert.ok(readBundle(stubbed).length < 1500, `${stubbed} must remain a minimal stub`);
   }
   assert.doesNotMatch(readBundle('credential-vault.mjs'), /keychain|security /i);
   assert.doesNotMatch(readBundle('relaunch-worker.mjs'), /taskkill|spawn/i);
-  assert.doesNotMatch(readBundle('native-auto-allow.mjs'), /querySelector/);
+  assert.match(readBundle('native-auto-allow.mjs'), /export function installAutoAllow/);
+  assert.match(readBundle('native-auto-allow.mjs'), /querySelector/);
   assert.ok(readBundle('safety-monitor.mjs').includes('if (false && includeCliUsage)'));
   assert.ok(readBundle('ai-provider.mjs').includes('AI endpoint cannot redirect to another origin'));
 
-  const newOptIns = { labForceQuotaRefresh: true, betaPromptEnhanceContext: true,
-    betaPromptEnhanceHistory: true, betaPromptEnhanceGlobalRules: true };
+  const newOptIns = { labForceQuotaRefresh: true, labSideQuestionFork: true, autoAllow: true,
+    betaPromptEnhanceContext: true, betaPromptEnhanceHistory: true, betaPromptEnhanceGlobalRules: true };
   const riskOn = {
     ...newOptIns,
     stageUpdates: true, efficientIO: true, contextLimit: 500000, sessionContextLimit: true,
@@ -535,6 +544,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(injectedSource, /"betaThinkingTranslate":false/);
   assert.match(injectedSource, /"betaActivityTranslate":false/);
   assert.match(injectedSource, /"webdavEnabled":false/);
+  assert.match(injectedSource, /"autoAllow":false/);
+  assert.match(injectedSource, /"labSideQuestionFork":false/);
 
   let seq = 0;
   const callRpc = async (method, payload = {}) => {
@@ -568,7 +579,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal((await callRpc('htmlPreview.register')).errorCode, 'HTML_PREVIEW_DISABLED');
   const blocked = [
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled', 'macAutoRelaunch',
-    'autoCheckUpdates', 'autoInstallUpdates', 'externalSubagents', 'autoAllow', 'contextRing',
+    'autoCheckUpdates', 'autoInstallUpdates', 'externalSubagents', 'contextRing',
     'composerQuota', 'syncEnabled', 'includeCliUsage', 'includeT3Acp', 'includeOrcaAcp', 'includeExternalAcp',
   ];
   const optIns = { ...riskOn };
@@ -617,8 +628,17 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(workers.labManaged, true);
 
   const autoAllowRes = await callRpc('autoAllow.history');
-  assert.equal(autoAllowRes.ok, false);
-  assert.equal(autoAllowRes.labManaged, true);
+  assert.equal(autoAllowRes.ok, true);
+  assert.deepEqual(autoAllowRes.items, []);
+  const autoAllowLogRes = await callRpc('autoAllow.log', {
+    entry: { event: 'approved', mode: 'options', scope: 'once', optionKind: 'once', promptSummary: 'fixture prompt' },
+  });
+  assert.equal(autoAllowLogRes.ok, true);
+  const autoAllowHistory = await callRpc('autoAllow.history');
+  assert.equal(autoAllowHistory.items.length, 1);
+  assert.equal(autoAllowHistory.items[0].event, 'approved');
+  assert.equal(autoAllowHistory.items[0].promptSummary, 'fixture prompt');
+  assert.ok(fs.existsSync(path.join(userData, 'powertools', 'auto-allow.jsonl')));
 
   // overviewQuota is off by default, so codexQuota.read returns null until overviewQuota is enabled.
   const codexQuotaOff = await callRpc('codexQuota.read', { force: true });

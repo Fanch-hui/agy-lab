@@ -49,7 +49,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   autoCheckUpdates: false,
   autoInstallUpdates: false,
   externalSubagents: false,
-  autoAllow: false,
   contextRing: false,
   composerQuota: false,
   syncEnabled: false,
@@ -232,7 +231,7 @@ async function adaptBackendModules(libDir) {
       'delete globalThis.__agyCompatibilityError;if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}',
       'native-host.mjs keep build-time scope bindings on reinjection',
     );
-    const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|autoAllow|sync)\\./.test(request.method)) {
+    const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|sync)\\./.test(request.method)) {
           if (request.method === 'update.check' || request.method === 'update.autoCheck') reply = { status: 'current', version: pluginVersion, labManaged: true };
           else if (request.method === 'update.status') reply = { status: 'idle', labManaged: true };
           else if (request.method === 'update.dismiss' || request.method === 'update.localizeNotes') reply = { ok: true, notes: '', labManaged: true };
@@ -243,7 +242,6 @@ async function adaptBackendModules(libDir) {
           else if (request.method === 'accounts.list' || request.method === 'accounts.syncActive') reply = { accounts: [], activeId: '', vaultSupported: false, labManaged: true };
           else if (request.method === 'accounts.autoSwitchCandidate') reply = { candidate: null, candidates: [], cooldownRemainingMs: 0, labManaged: true };
           else if (request.method.startsWith('accounts.')) throw new Error('请在 AGY Lab「账号与模型连接」中管理 Google 账号');
-          else if (request.method.startsWith('autoAllow.')) reply = { ok: false, items: [], labManaged: true };
           else if (request.method.startsWith('sync.')) reply = { ok: false, enabled: false, peers: [], labManaged: true };
           else if (request.method === 'external.workers.list' || request.method === 'external.workers.status') reply = { ok: true, enabled: false, active: [], recent: [], workers: [], labManaged: true };
           else reply = { ok: false, enabled: false, labManaged: true, error: '请直接使用 AGY Lab 原生第三方模型与编排功能' };
@@ -303,8 +301,8 @@ async function adaptFrontendModules(libDir) {
     return replaceOnce(
       src,
       '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {',
-      '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {\n    if (globalThis.__agyLabManaged) allowSideQuestionFallback = false;',
-      'native-client.js disable forkViaSideQuestion bypass',
+      '  async function fork(conversationId, stepIndex = -1, { exact = false, autoRename = true, allowSideQuestionFallback = true } = {}) {\n    if (globalThis.__agyLabManaged && globalThis.__agyPowertools?.settings?.labSideQuestionFork !== true) allowSideQuestionFallback = false;',
+      'native-client.js gate forkViaSideQuestion fallback',
     );
   });
 

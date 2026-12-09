@@ -333,7 +333,7 @@ git clone --branch v2.20.0 https://github.com/WhiteBr1ck/agy-powertools.git /pat
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。为避免触发风控或与 Lab 功能冲突，构建期会自动停用并剔除出网协议改写（阶段汇报 Prompt 注入、并行检索提示、上下文目标覆写、子代理分支绕过）、后台高频额度轮询与强制刷新、多账号切换/钥匙串、免 TUN 代理重启、启动器、Powertools 独立自更新、自动允许审批、明文自定义供应商、多设备用量同步及外部子代理 MCP，账号、模型和额度管理由 Lab 提供。思维过程、步骤和命令摘要的联网翻译不可用，不影响本地界面翻译。内置更新器升级时会自动保留 Powertools 变体。
+AGY Lab 在构建期将 Powertools 适配为无调试端口（无 CDP）的内建 Electron IPC 桥接，仅作用于默认会话的主界面窗口（不影响内置浏览器标签页），并将数据目录与会话读取严格隔离在 AGY Lab 独立目录内，不读取原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。为避免触发风控或与 Lab 功能冲突，构建期会自动停用并剔除出网协议改写（阶段汇报 Prompt 注入、并行检索提示、上下文目标覆写）、后台高频额度轮询与强制刷新、多账号切换/钥匙串、免 TUN 代理重启、启动器、Powertools 独立自更新、明文自定义供应商、多设备用量同步及外部子代理 MCP，账号、模型和额度管理由 Lab 提供。自动允许权限审批与子智能体分支的 side question 回退默认关闭，可在「实验与风险」中逐项开启。思维过程、步骤和命令摘要的联网翻译不可用，不影响本地界面翻译。内置更新器升级时会自动保留 Powertools 变体。
 
 Powertools 的「概览」按 Google 订阅、ChatGPT 订阅和外接模型分别显示用量。点输入框旁的速度表可按模型查看生成速度和缓存复用；子智能体汇总及上下文在「全部」视图里查看。外接模型运行时会区分准备工具、思考和生成回复。无需另外安装侧边面板。发送按钮旁另有 AGY 原生上下文与配额圆环，Lab 默认开启；已手动关闭的设置会保留。
 

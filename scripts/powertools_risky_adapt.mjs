@@ -7,11 +7,12 @@ const LAB_RISKY_RESET = {
   betaComposerPredict: false, betaPromptEnhance: false, webdavEnabled: false,
   labForceQuotaRefresh: false, betaPromptEnhanceContext: false,
   betaPromptEnhanceHistory: false, betaPromptEnhanceGlobalRules: false,
+  autoAllow: false, labSideQuestionFork: false,
 };
 const NON_PORTABLE = [...Object.keys(LAB_RISKY_RESET), 'labRiskyMigrated', 'updateChannel'];
 
 function patchSettings(src, replace) {
-  src = replace(src, '  ...WEBDAV_DEFAULTS,', '  ...WEBDAV_DEFAULTS,\n  labBackgroundQuotaSync: false,\n  labForceQuotaRefresh: false,\n  labRiskyMigrated: false,', 'risk settings defaults');
+  src = replace(src, '  ...WEBDAV_DEFAULTS,', '  ...WEBDAV_DEFAULTS,\n  labBackgroundQuotaSync: false,\n  labForceQuotaRefresh: false,\n  labSideQuestionFork: false,\n  labRiskyMigrated: false,', 'risk settings defaults');
   src = replace(src, 'betaPromptEnhanceContext: true,', 'betaPromptEnhanceContext: !globalThis.__agyLabPowertoolsPaths,', 'workspace context defaults off in Lab');
   src = replace(src, '      return this.set({ ...DEFAULT_SETTINGS });',
     '      return this.set({ ...DEFAULT_SETTINGS, ...(globalThis.__agyLabPowertoolsPaths && { betaPromptEnhanceContext: false, overviewCodexQuota: true }) });', 'restore Lab defaults');
@@ -333,7 +334,7 @@ function patchRiskySections(src, replace) {
     `      if(globalThis.__agyLabManaged){
         const byId=new Map(sections.map(sec=>[sec.id,sec]));
         const chat=byId.get('features-chat');
-        const riskKeys=['stageUpdates','efficientIO','localHtmlPreview'];
+        const riskKeys=['stageUpdates','efficientIO','localHtmlPreview','autoAllow'];
         const pick=id=>chat.items.find(it=>it.id===id);
         const option=(id,label,desc)=>({id,search:[label,desc],render:()=>[toggle(id,label,desc)]});
         const group=(id,title,items,resetKeys)=>({id,category:'risky',title,items,resetKeys});
@@ -341,6 +342,7 @@ function patchRiskySections(src, replace) {
         const context=byId.get('system-context');
         const assist=byId.get('beta-assist');
         const local=pick('localHtmlPreview');
+        const autoAllowItem=pick('autoAllow');
         const protocol=[pick('stageUpdates'),pick('efficientIO'),
           option('labBackgroundQuotaSync',text('后台刷新 Google 额度','Refresh Google quota in the background'),
             text('定期刷新显示的额度，不发送强制刷新请求。','Periodically update the displayed quota without forcing a refresh.')),
@@ -348,7 +350,7 @@ function patchRiskySections(src, replace) {
             text('默认关闭。开启后，手动点击刷新可向 Google 请求实时额度；不用于后台刷新，也不会绕过额度限制。','Off by default. Clicking Refresh can request live quota from Google. Background refreshes and quota limits are unchanged.')),
           ...context.items];
         const hidden=new Set(['accounts-switch','accounts-proxy','system-macos','system-sync','system-context','system-webdav','beta-translate','beta-assist','beta-ai-model','beta-companion-mods']);
-        const blocked=new Set(['autoAllow','contextRing','composerQuota','externalSubagents','extraUsageSources']);
+        const blocked=new Set(['contextRing','composerQuota','externalSubagents','extraUsageSources']);
         const ordinary=sections.filter(sec=>!hidden.has(sec.id)).map(sec=>{
           if(!sec.items)return sec;
           return {...sec,items:sec.items.filter(it=>!blocked.has(it.id)&&!riskKeys.includes(it.id)),
@@ -358,9 +360,14 @@ function patchRiskySections(src, replace) {
           {id:'risky-banner',category:'risky',custom:true,alwaysInTab:true,search:[],render:()=>h('div',{
             key:'risky-banner',className:'pt-acct-warn-box','data-testid':'agy-lab-risky-banner'
           },icon('warning',16,{'aria-hidden':true}),text(
-            '以下功能涉及改写请求或外部请求，默认关闭，请谨慎使用',
-            'The following features modify requests or make external requests. They are off by default; use with caution.'))},
+            '以下功能会改写请求、自动操作界面或创建临时分支，默认关闭，请谨慎使用',
+            'The following features modify requests, automate the UI, or create temporary branches. They are off by default; use with caution.'))},
           group('risky-protocol',text('请求与额度','Requests and quota'),protocol,['stageUpdates','efficientIO','labBackgroundQuotaSync','labForceQuotaRefresh',...context.resetKeys]),
+          group('risky-permissions',text('权限与分支','Permissions & branching'),[
+            ...(autoAllowItem?[autoAllowItem]:[]),
+            option('labSideQuestionFork',text('子智能体会话分支回退','Side-question fork fallback'),
+              text('默认关闭。原生分支因会话调用过子智能体而失败时，先创建临时 side question 分支再从中派生；原生分支可用时不会使用。','Off by default. When native forking fails because the conversation invoked subagents, create a temporary side-question branch and fork from it; unused when native forking works.'))
+          ],['autoAllow','autoAllowScope','autoAllowTurboOnly','labSideQuestionFork']),
           group('risky-local',text('本地预览','Local preview'),[local],['localHtmlPreview']),
           ...move('beta-translate'),{...assist,category:'risky',items:assist.items.filter(it=>!blocked.has(it.id)),
             resetKeys:assist.resetKeys.filter(k=>!k.startsWith('external'))},...move('beta-ai-model'),

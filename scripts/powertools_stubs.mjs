@@ -1,7 +1,8 @@
 // Upstream modules omitted or replaced to preserve Lab's runtime boundaries when bundling
 // WhiteBr1ck/agy-powertools (MIT) into AGY Lab. Eliminates keychain/account switching,
 // relaunch/taskkill workers, standalone updaters, external MCP/Codex scrapers, plaintext
-// AI-key storage, SSH remote scrapers, and DOM auto-allow clickers from the built app.
+// AI-key storage, and SSH remote scrapers from the built app. The auto-allow clicker is
+// kept but gated by the off-by-default Experimental & Risky setting.
 
 export const REMOVED_LIB_FILES = [
   'mac-switch-worker.mjs',
@@ -219,9 +220,6 @@ export function createExternalAgentService() {
   'proxy-detect.mjs': `export async function detectLocalProxies() {
   return { ok: false, labManaged: true };
 }
-`,
-  'native-auto-allow.mjs': `export function sanitizeAutoAllowLogEntry() { return null; }
-export function installAutoAllow() { return { sync() {}, dispose() {} }; }
 `,
   'relaunch-worker.mjs': `import { resolve } from 'node:path';
 export function samePath(a, b) {
