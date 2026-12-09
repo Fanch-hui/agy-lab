@@ -270,7 +270,14 @@
 
     const onFocus = () => { if (!busy && !destroyed) { void refreshAccountsOnly(); void refreshQuota(false); } };
     window.addEventListener('focus', onFocus);
-    const offQuota = api.onSiwcQuotaChange?.(() => { void refreshQuota(false); });
+    const offQuota = api.onSiwcQuotaChange?.(snapshot => {
+      if (snapshot && Array.isArray(snapshot.accounts)) {
+        quotaSnapshot = snapshot;
+        if (!destroyed) render();
+        return;
+      }
+      void refreshQuota(false);
+    });
     void Promise.all([refreshAccountsOnly(), refreshQuota(false)]);
 
     return {

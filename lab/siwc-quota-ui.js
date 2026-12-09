@@ -238,7 +238,14 @@
     isRefreshing: () => refreshing,
   };
 
-  quotaApi?.onSiwcQuotaChange?.(() => { void refreshQuota(false); });
+  quotaApi?.onSiwcQuotaChange?.(snapshot => {
+    if (snapshot && Array.isArray(snapshot.accounts)) {
+      latestSnapshot = snapshot;
+      decorateAccounts();
+      return;
+    }
+    void refreshQuota(false);
+  });
   window.addEventListener('focus', () => { void refreshQuota(false); });
   void refreshQuota(false);
 })();

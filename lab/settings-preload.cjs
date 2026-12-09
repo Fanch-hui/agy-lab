@@ -20,7 +20,7 @@ contextBridge.exposeInMainWorld('modelConnections', {
   siwcQuotaDisconnect: id => ipcRenderer.invoke('agy-lab:siwc-quota-disconnect', id),
   siwcSetCodexBridge: enabled => ipcRenderer.invoke('agy-lab:siwc-set-codex-bridge', enabled),
   siwcOpenUsage: () => ipcRenderer.invoke('agy-lab:siwc-open-usage'),
-  onSiwcQuotaChange: listener => { ipcRenderer.on('agy-lab:siwc-quota-changed', () => listener()); },
+  onSiwcQuotaChange: listener => { ipcRenderer.on('agy-lab:siwc-quota-changed', (_event, snapshot) => listener(snapshot)); },
   list: () => ipcRenderer.invoke('agy-lab:list'),
   discover: input => ipcRenderer.invoke('agy-lab:discover', input),
   saveDiscovered: input => ipcRenderer.invoke('agy-lab:save-discovered', input),

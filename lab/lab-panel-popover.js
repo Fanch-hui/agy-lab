@@ -21,8 +21,12 @@
   let open = false;
   let revision = 0;
   let fetching = false;
+  let retryAfterFetch = false;
 
   function detectChinese(panel, existing) {
+    const activeLang = typeof globalThis.__agyLocalization?.language === 'string'
+      ? globalThis.__agyLocalization.language : '';
+    if (activeLang) return /^zh\b/i.test(activeLang);
     const sample = Array.from(panel.children, child => child === existing ? '' : child.textContent).join(' ');
     if (/[\u4e00-\u9fff]/.test(sample)) return true;
     if (/Weekly limit|5-hour limit/i.test(sample)) return false;
@@ -104,14 +108,19 @@
       resetText && el('span', { className: 'col-span-2 truncate text-muted-foreground' }, resetText));
   }
 
-  function activeLiveChatgpt(snapshot) {
+  function isLiveWindow(win, nowMs) {
+    if (!win || !Number.isFinite(win.remainingFraction)) return false;
+    return !Number.isFinite(win.resetsAt) || win.resetsAt <= 0 || win.resetsAt * 1000 > nowMs;
+  }
+
+  function activeLiveChatgpt(snapshot, nowMs = Date.now()) {
     const accounts = Array.isArray(snapshot?.accounts) ? snapshot.accounts : [];
     const active = accounts.find(a => a && a.active && a.status === 'connected' && a.sharing);
     if (!active) return null;
-    const hasFive = Number.isFinite(active.fiveHour?.remainingFraction);
-    const hasWeek = Number.isFinite(active.weekly?.remainingFraction);
-    if (!hasFive && !hasWeek) return null;
-    return active;
+    const fiveHour = isLiveWindow(active.fiveHour, nowMs) ? active.fiveHour : null;
+    const weekly = isLiveWindow(active.weekly, nowMs) ? active.weekly : null;
+    if (!fiveHour && !weekly) return null;
+    return { ...active, fiveHour, weekly };
   }
 
   function renderIntoPanel(panel) {
@@ -167,24 +176,31 @@
   const getPanels = () => document.querySelectorAll('[data-testid="model-quota-panel"]');
 
   async function refreshSnapshot() {
+    if (!open) return;
     const requested = ++revision;
-    if (!open || fetching) return;
+    if (fetching) {
+      retryAfterFetch = true;
+      return;
+    }
     fetching = true;
+    retryAfterFetch = false;
     try {
       const snapshot = await api.siwcQuota(false);
-      if (open && requested === revision) {
+      if (requested === revision) {
         latestSnapshot = snapshot;
-        getPanels().forEach(renderIntoPanel);
+        if (open) getPanels().forEach(renderIntoPanel);
       }
     } catch {
-      if (open && requested === revision) {
-        latestSnapshot = null;
+      if (requested === revision && !latestSnapshot && open) {
         getPanels().forEach(renderIntoPanel);
       }
     } finally {
       fetching = false;
-      // Account switches can invalidate a quota lookup while it is still in flight.
-      if (open && requested !== revision) void refreshSnapshot();
+      // Account switches or queued reopens can invalidate a quota lookup while it is still in flight.
+      if (open && retryAfterFetch) {
+        retryAfterFetch = false;
+        void refreshSnapshot();
+      }
     }
   }
 
@@ -192,19 +208,23 @@
     const panels = getPanels();
     const wasOpen = open;
     open = panels.length > 0;
-    if (!open) {
-      if (wasOpen) {
-        revision++;
-        latestSnapshot = null;
-      }
-      return;
-    }
+    if (!open) return;
     panels.forEach(renderIntoPanel);
-    if (!wasOpen) void refreshSnapshot();
+    if (!wasOpen && !fetching) void refreshSnapshot();
   }
 
   const observer = new MutationObserver(checkDom);
   observer.observe(document.documentElement, { childList: true, subtree: true });
-  api.onSiwcQuotaChange?.(() => { if (open) void refreshSnapshot(); });
+  api.onSiwcQuotaChange?.(snapshot => {
+    revision++;
+    if (snapshot && Array.isArray(snapshot.accounts)) {
+      retryAfterFetch = false;
+      latestSnapshot = snapshot;
+      if (open) getPanels().forEach(renderIntoPanel);
+      return;
+    }
+    latestSnapshot = null;
+    if (open) void refreshSnapshot();
+  });
   checkDom();
 })();

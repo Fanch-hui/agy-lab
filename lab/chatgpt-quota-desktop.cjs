@@ -3,15 +3,43 @@
 // Desktop coordinator for ChatGPT subscription quota: merges local SIWC stats with an
 // optional read-only local Codex CLI bridge and notifies Connections UI & Powertools.
 const path = require('node:path');
-const { CHATGPT_USAGE_URL, createChatgptQuotaStore } = require('./chatgpt-quota.cjs');
+const { CHATGPT_USAGE_URL, createChatgptQuotaStore, normalizeEmail } = require('./chatgpt-quota.cjs');
 const { createChatgptQuotaOAuth } = require('./chatgpt-quota-oauth.cjs');
 const { createCodexQuotaBridge } = require('./codex-quota-bridge.cjs');
 const siwcAccounts = require('./siwc-desktop.cjs');
 const { childProxyEnvFor } = require('./proxy-desktop.cjs');
 
 const CODEX_ORIGINS = ['https://chatgpt.com', 'https://auth.openai.com'];
+const BRIDGE_CLEAR_STATUSES = new Set([
+  'not_found', 'unauthenticated', 'no_limits', 'store_blocked', 'proxy_conflict', 'error',
+]);
 
 let singleton;
+
+function snapshotKey(snapshot) {
+  if (!snapshot) return '';
+  return JSON.stringify([
+    snapshot.bridgeEnabled,
+    snapshot.bridgeStatus,
+    snapshot.accounts.map(a => [
+      a.accountId,
+      a.active,
+      a.status,
+      a.sharing,
+      a.source,
+      a.planType,
+      a.observedAt,
+      a.fiveHour?.remainingFraction ?? null,
+      a.fiveHour?.resetsAt ?? null,
+      a.weekly?.remainingFraction ?? null,
+      a.weekly?.resetsAt ?? null,
+      a.limitHitAt ?? null,
+      a.quotaAuthStatus,
+      a.quotaAuthError,
+      a.codexAccountMismatch,
+    ]),
+  ]);
+}
 
 function createDesktopChatgptQuota({
   store,
@@ -20,8 +48,10 @@ function createDesktopChatgptQuota({
   listAccounts = () => siwcAccounts.list(),
 } = {}) {
   const listeners = new Set();
+  let lastEmittedKey = '';
 
   function emit(detail) {
+    lastEmittedKey = snapshotKey(detail?.snapshot);
     for (const listener of [...listeners]) {
       try { listener(detail); } catch { /* Listener errors stay isolated. */ }
     }
@@ -32,12 +62,41 @@ function createDesktopChatgptQuota({
   }
 
   function buildSnapshot(accounts, { snapshot, status }, bridgeEnabled, oauthData = null) {
+    const bridgeStatus = bridgeEnabled ? status : 'disabled';
     return {
       bridgeEnabled,
-      bridgeStatus: bridgeEnabled ? status : 'disabled',
+      bridgeStatus,
       usageUrl: CHATGPT_USAGE_URL,
-      accounts: store.summarizeAll(accounts, bridgeEnabled ? snapshot : null, undefined, oauthData),
+      accounts: store.summarizeAll(accounts, bridgeEnabled ? snapshot : null, undefined, oauthData, { bridgeStatus }),
     };
+  }
+
+  function persistSnapshots(accounts, oauthData, result, bridgeEnabled) {
+    if (typeof store.syncCachedQuotas !== 'function') return;
+    const save = [];
+    const clearAccountWham = [];
+    const codexEmail = normalizeEmail(result?.snapshot?.email);
+    for (const account of accounts) {
+      const whamSnap = oauthData?.snapshots?.[account.id];
+      const whamStatus = oauthData?.authStates?.[account.id]?.status;
+      let savedWham = false;
+      if (whamSnap && (whamSnap.fiveHour || whamSnap.weekly)) {
+        save.push({ accountId: account.id, source: 'wham-oauth', ...whamSnap });
+        savedWham = true;
+      } else if (whamStatus === 'reauth_required' || whamStatus === 'disconnected') {
+        clearAccountWham.push(account.id);
+      }
+      if (!savedWham && bridgeEnabled && result?.snapshot && (result.snapshot.fiveHour || result.snapshot.weekly)) {
+        const acctEmail = normalizeEmail(account.account?.email);
+        if (acctEmail && codexEmail && acctEmail === codexEmail) {
+          save.push({ accountId: account.id, source: 'codex-bridge', ...result.snapshot });
+        }
+      }
+    }
+    const clearAllCodex = bridgeEnabled && BRIDGE_CLEAR_STATUSES.has(result?.status);
+    try {
+      store.syncCachedQuotas({ save, clearAccountWham, clearAllCodex });
+    } catch { /* Cache persistence is best-effort. */ }
   }
 
   function buildOverviewQuota(snapshotData) {
@@ -85,12 +144,21 @@ function createDesktopChatgptQuota({
     return buildSnapshot(accounts, peeked, codexBridgeEnabled, oauthData);
   }
 
-  async function getSnapshot({ force = false } = {}) {
+  async function fetchSnapshot({ force = false } = {}) {
     const accounts = safeAccounts();
     const connectedIds = accounts.filter(item => item.status === 'connected' && item.sharing).map(item => item.id);
     const oauthData = quotaOAuth ? await quotaOAuth.fetchAll(connectedIds, { force }) : null;
     const { bridgeEnabled, result } = await readBridge(accounts, force, oauthData);
+    persistSnapshots(accounts, oauthData, result, bridgeEnabled);
     return buildSnapshot(accounts, result, bridgeEnabled, oauthData);
+  }
+
+  async function getSnapshot({ force = false } = {}) {
+    const snapshot = await fetchSnapshot({ force });
+    if (snapshotKey(snapshot) !== lastEmittedKey) {
+      emit({ overview: buildOverviewQuota(snapshot), snapshot });
+    }
+    return snapshot;
   }
 
   async function getOverviewQuota({ force = false } = {}) {
@@ -99,7 +167,7 @@ function createDesktopChatgptQuota({
 
   async function setCodexBridgeEnabled(enabled) {
     store.setCodexBridgeEnabled(enabled);
-    const snapshot = await getSnapshot({ force: Boolean(enabled) });
+    const snapshot = await fetchSnapshot({ force: Boolean(enabled) });
     emit({ overview: buildOverviewQuota(snapshot), snapshot });
     return snapshot;
   }
@@ -112,26 +180,35 @@ function createDesktopChatgptQuota({
       ...options,
       expectedEmail: target.account?.email || '',
     });
-    const snapshot = await getSnapshot({ force: false });
+    const snapshot = await fetchSnapshot({ force: false });
     emit({ overview: buildOverviewQuota(snapshot), snapshot });
     return snapshot;
   }
 
   async function disconnectQuota(accountId) {
     quotaOAuth?.disconnect(accountId);
-    const snapshot = await getSnapshot({ force: false });
+    try { store.syncCachedQuotas?.({ clearAccountWham: [accountId] }); } catch { /* best-effort */ }
+    const snapshot = await fetchSnapshot({ force: false });
     emit({ overview: buildOverviewQuota(snapshot), snapshot });
     return snapshot;
   }
 
   function refreshInBackground(previous) {
+    const hasConnected = previous.accounts.some(account => account.status === 'connected' && account.sharing);
+    if (!hasConnected) return;
     const hasOauth = previous.accounts.some(account => account.quotaAuthStatus === 'connected');
     if (!store.getSettings().codexBridgeEnabled && !hasOauth) return;
-    const prevKey = JSON.stringify([previous.bridgeStatus, previous.accounts.map(a => [a.accountId, a.observedAt, a.source, a.quotaAuthStatus])]);
-    void getSnapshot({ force: false }).then(fresh => {
-      const nextKey = JSON.stringify([fresh.bridgeStatus, fresh.accounts.map(a => [a.accountId, a.observedAt, a.source, a.quotaAuthStatus])]);
-      if (nextKey !== prevKey) emit({ overview: buildOverviewQuota(fresh), snapshot: fresh });
+    const prevKey = snapshotKey(previous);
+    void fetchSnapshot({ force: false }).then(fresh => {
+      const nextKey = snapshotKey(fresh);
+      if (nextKey !== prevKey || nextKey !== lastEmittedKey) {
+        emit({ overview: buildOverviewQuota(fresh), snapshot: fresh });
+      }
     }).catch(() => {});
+  }
+
+  function warmUp() {
+    refreshInBackground(peekSnapshot());
   }
 
   function recordGeneration(event) {
@@ -165,6 +242,7 @@ function createDesktopChatgptQuota({
     getSnapshot,
     getOverviewQuota,
     peekSnapshot,
+    warmUp,
     setCodexBridgeEnabled,
     authorizeQuota,
     disconnectQuota,
@@ -196,7 +274,7 @@ function defaults() {
 }
 
 const METHODS = [
-  'getSnapshot', 'getOverviewQuota', 'peekSnapshot', 'setCodexBridgeEnabled',
+  'getSnapshot', 'getOverviewQuota', 'peekSnapshot', 'warmUp', 'setCodexBridgeEnabled',
   'authorizeQuota', 'disconnectQuota', 'recordGeneration', 'removeAccount', 'notifyChanged', 'subscribe',
 ];
 

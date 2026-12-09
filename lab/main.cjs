@@ -11,7 +11,15 @@ const proxy = require('./proxy-desktop.cjs').initProxy(app, session);
 const mcpImport = require('./mcp-import.cjs');
 require('./zh.cjs').enableChinese(app, session);
 const powertoolsEnabled = Boolean(require('./powertools.cjs').enablePowertools(app, session, ipcMain));
-const labShell = require('./lab-shell.cjs').createLabShell({ app, session, BrowserWindow, powertoolsEnabled });
+const labShell = require('./lab-shell.cjs').createLabShell({
+  app,
+  session,
+  BrowserWindow,
+  powertoolsEnabled,
+  onHubReady: contents => {
+    try { contents.send('agy-lab:siwc-quota-changed', chatgptQuota.peekSnapshot()); } catch { /* window closing */ }
+  },
+});
 // Runs before the language server starts, which reads these from the Lab's gemini directory.
 require('./shared-config.cjs').linkSharedConfig(
   path.join(app.getPath('userData'), 'gemini'), path.join(require('node:os').homedir(), '.gemini'));
@@ -68,21 +76,27 @@ app.once('ready', () => {
     broadcastUiEvent('agy-lab:google-renewal-changed');
     googleQuota.notifyChanged();
   });
-  const unsubscribeSiwcQuota = chatgptQuota.subscribe(() => broadcastUiEvent('agy-lab:siwc-quota-changed'));
+  const unsubscribeSiwcQuota = chatgptQuota.subscribe(event =>
+    broadcastUiEvent('agy-lab:siwc-quota-changed', event?.snapshot ?? null));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
+  const onResume = () => {
+    renew();
+    chatgptQuota.warmUp();
+  };
   const timer = setInterval(renew, 60000);
   timer.unref();
-  powerMonitor.on('resume', renew);
+  powerMonitor.on('resume', onResume);
   app.once('will-quit', () => {
     clearInterval(timer);
-    powerMonitor.off('resume', renew);
+    powerMonitor.off('resume', onResume);
     unsubscribe();
     unsubscribeSiwcQuota();
     labShell.dispose();
   });
   renew();
+  chatgptQuota.warmUp();
 });
 
 function isAuthorizedSettingsWindow(event) {

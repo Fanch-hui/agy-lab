@@ -168,12 +168,14 @@ test('createLabShell injects only eligible Hub windows, routes openInHub, and br
     fromWebContents: contents => winByContents.get(contents) || null,
   };
 
+  const readyHubIds = [];
   const shell = createLabShell({
     app,
     session: { defaultSession },
     BrowserWindow,
     powertoolsEnabled: false,
     assetsDir: LAB_DIR,
+    onHubReady: contents => readyHubIds.push(contents.id),
   });
 
   const hub1 = makeContents({ id: 10, session: defaultSession, url: 'https://127.0.0.1:41111/' });
@@ -201,6 +203,7 @@ test('createLabShell injects only eligible Hub windows, routes openInHub, and br
   assert.equal(hub2.executed.length, 1);
   assert.equal(browserTab.executed.length, 0);
   assert.equal(external.executed.length, 0);
+  assert.deepEqual(readyHubIds, [10, 11]);
 
   // openInHub prefers the focused Hub window.
   focusedWin = win2;
@@ -381,4 +384,166 @@ test('lab-panel-popover renders ChatGPT quota into native model-quota-panel only
   resolveOldAccount(oldAccount);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null, 'the latest account selection wins');
+});
+
+test('lab-panel-popover renders synchronously from pushed and retained snapshots while revalidating in background', async () => {
+  const coreSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-core.js'), 'utf8');
+  const popoverSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-popover.js'), 'utf8');
+
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = tag;
+      this.children = [];
+      this.attrs = {};
+      this.dataset = {};
+      this.style = {};
+      this.parentElement = null;
+      this.className = '';
+      this._text = '';
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k]; }
+    append(...items) {
+      for (const item of items) {
+        if (item == null) continue;
+        if (typeof item === 'string') { this._text += item; continue; }
+        item.parentElement = this;
+        this.children.push(item);
+      }
+    }
+    appendChild(item) { this.append(item); return item; }
+    insertBefore(item, ref) {
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      item.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, item);
+      else this.children.push(item);
+      return item;
+    }
+    replaceChildren(...items) { this.children = []; this._text = ''; this.append(...items); }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      this.parentElement = null;
+    }
+    get lastElementChild() { return this.children[this.children.length - 1] || null; }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+    }
+    get textContent() {
+      return this._text + this.children.map(c => c.textContent).join(' ');
+    }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (sel === '[data-agy-lab-quota-popover]' && child.attrs['data-agy-lab-quota-popover']) return child;
+        if (sel === '[data-testid="model-quota-plan-footer"]' && child.attrs['data-testid'] === 'model-quota-plan-footer') return child;
+        const found = child.querySelector(sel);
+        if (found) return found;
+      }
+      return null;
+    }
+  }
+
+  let panel = new FakeNode('div');
+  const nativeQuota = new FakeNode('div');
+  nativeQuota._text = 'Usage Weekly limit';
+  panel.append(nativeQuota);
+  let open = false;
+  let reads = 0;
+  let pendingRead = null;
+  let quotaChangeCb = null;
+  let mutationCb = null;
+  const sandbox = {
+    window: null, top: null, globalThis: null,
+    location: { protocol: 'https:', hostname: '127.0.0.1' },
+    navigator: { language: 'en-US' },
+    __agyLocalization: { language: 'zh-CN' },
+    Date, Math, Number, String, JSON, Array, Object,
+    MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
+    document: {
+      documentElement: { lang: 'en' },
+      createElement: tag => new FakeNode(tag),
+      createElementNS: (_ns, tag) => new FakeNode(tag),
+      createTextNode: text => String(text),
+      querySelectorAll: sel => (open && sel === '[data-testid="model-quota-panel"]' ? [panel] : []),
+    },
+    __agyLabBridge: {
+      invoke: async cmd => {
+        assert.equal(cmd, 'siwc-quota');
+        reads++;
+        return pendingRead;
+      },
+      on: (ev, fn) => { if (ev === 'siwc-quota-changed') quotaChangeCb = fn; return () => {}; },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(coreSrc, sandbox);
+  vm.runInNewContext(popoverSrc, sandbox);
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pushed = {
+    accounts: [{
+      accountId: 'default', active: true, status: 'connected', sharing: true,
+      email: 'alice@example.com', planLabel: 'Plus', source: 'wham-oauth',
+      weekly: { remainingFraction: 0.62, resetsAt: nowSec + 3 * 86400 },
+      fiveHour: { remainingFraction: 0.31, resetsAt: nowSec + 7200 },
+    }],
+  };
+
+  // Main process pushes cached snapshot on Hub ready while popover is closed -> zero IPC queries.
+  quotaChangeCb(pushed);
+  assert.equal(reads, 0);
+
+  // Opening the popover renders synchronously BEFORE slow IPC resolves, in Chinese via __agyLocalization.
+  let resolveSlow;
+  pendingRead = new Promise(resolve => { resolveSlow = resolve; });
+  open = true;
+  mutationCb();
+  const firstRender = panel.querySelector('[data-agy-lab-quota-popover]');
+  assert.ok(firstRender, 'popover must render cached quota synchronously on frame 0');
+  assert.match(firstRender.textContent, /ChatGPT 订阅/);
+  assert.match(firstRender.textContent, /62% left/);
+  assert.match(firstRender.textContent, /31% left/);
+  assert.equal(reads, 1);
+
+  // Background revalidation smoothly updates numbers in place once IPC resolves.
+  resolveSlow({
+    accounts: [{
+      ...pushed.accounts[0],
+      weekly: { remainingFraction: 0.58, resetsAt: nowSec + 3 * 86400 },
+      fiveHour: { remainingFraction: 0.25, resetsAt: nowSec + 7200 },
+    }],
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /58% left/);
+  assert.match(panel.querySelector('[data-agy-lab-quota-popover]').textContent, /25% left/);
+
+  // Closing and reopening a freshly mounted panel retains the snapshot and renders synchronously again.
+  open = false;
+  mutationCb();
+  panel = new FakeNode('div');
+  panel.append(nativeQuota);
+  pendingRead = new Promise(() => {});
+  open = true;
+  mutationCb();
+  const secondRender = panel.querySelector('[data-agy-lab-quota-popover]');
+  assert.ok(secondRender, 'reopening a fresh popover must still render immediately from retained snapshot');
+  assert.match(secondRender.textContent, /58% left/);
+  assert.match(secondRender.textContent, /25% left/);
+
+  // Expired window in a pushed snapshot is filtered out rather than flashing stale numbers.
+  quotaChangeCb({
+    accounts: [{
+      ...pushed.accounts[0],
+      fiveHour: { remainingFraction: 0.1, resetsAt: nowSec - 60 },
+      weekly: { remainingFraction: 0.58, resetsAt: nowSec + 3 * 86400 },
+    }],
+  });
+  const filteredText = panel.querySelector('[data-agy-lab-quota-popover]').textContent;
+  assert.match(filteredText, /58% left/);
+  assert.doesNotMatch(filteredText, /10% left/);
 });
