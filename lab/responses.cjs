@@ -202,7 +202,9 @@ async function generateResponses({
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   }, { apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders },
-  response => readResponses(response, onChunk, { openai, isSiwc, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase }));
+  response => readResponses(response, onChunk, {
+    openai, isSiwc, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
+  }));
 }
 
 module.exports = { generateResponses, requestFor };

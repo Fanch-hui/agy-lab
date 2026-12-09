@@ -400,3 +400,74 @@ test('replays a reply that continued after a rejected tool call and reached the 
   ]);
   assert.throws(() => requestFor(connection, history(['Something else.']), 'low'), /Cannot replay/);
 });
+
+test('attaches response modelVersion and responseId across Responses SSE and JSON replies', async context => {
+  let step = 0;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    step++;
+    if (step === 1) {
+      sendEvents(response, [
+        { type: 'response.created', response: { id: 'resp_001', model: 'gpt-5.4' } },
+        { type: 'response.output_text.delta', id: 'delta_not_response', item_id: 'msg_1', delta: 'hello' },
+        {
+          type: 'response.completed',
+          response: {
+            id: 'resp_001',
+            model: 'gpt-5.4-2026-03-05',
+            status: 'completed',
+            output: [],
+            usage: { input_tokens: 20, output_tokens: 4, total_tokens: 24 },
+          },
+        },
+      ]);
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({
+      id: step === 2 ? 'resp_json_2' : '',
+      model: step === 2 ? 'gpt-6.2-sol' : undefined,
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+      usage: { input_tokens: 5, output_tokens: 1, total_tokens: 6 },
+    }));
+  }, context);
+
+  const sseChunks = [];
+  await generateResponses({
+    connection: { baseUrl, model: 'gpt-5.4' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => sseChunks.push(chunk),
+  });
+  assert.equal(sseChunks.length, 3);
+  assert.equal(sseChunks[0].modelVersion, 'gpt-5.4');
+  assert.equal(sseChunks[0].responseId, 'resp_001');
+  assert.equal(sseChunks[1].modelVersion, 'gpt-5.4-2026-03-05');
+  assert.equal(sseChunks[1].responseId, 'resp_001');
+  assert.equal(sseChunks[2].modelVersion, 'gpt-5.4-2026-03-05');
+  assert.equal(sseChunks[2].responseId, 'resp_001');
+
+  const jsonChunks = [];
+  await generateResponses({
+    connection: { baseUrl, model: 'gpt-6.2-sol' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => jsonChunks.push(chunk),
+  });
+  assert.equal(jsonChunks.length, 3);
+  for (const chunk of jsonChunks) {
+    assert.equal(chunk.modelVersion, 'gpt-6.2-sol');
+    assert.equal(chunk.responseId, 'resp_json_2');
+  }
+
+  const fallbackChunks = [];
+  await generateResponses({
+    connection: { baseUrl, model: 'fallback-model' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => fallbackChunks.push(chunk),
+  });
+  assert.equal(fallbackChunks.length, 3);
+  for (const chunk of fallbackChunks) {
+    assert.equal(chunk.modelVersion, 'fallback-model');
+    assert.equal(Object.hasOwn(chunk, 'responseId'), false);
+  }
+});

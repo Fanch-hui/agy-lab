@@ -449,7 +449,7 @@ test('serves external models natively and keeps Google traffic unchanged', async
   const { proxy, google, provider, providerUrl } = await nativeFixture(context, [
     { events: [{ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_a', function: { name: 'read_file', arguments: '{"Path":"/w/a.txt"}' } }] } }] },
       { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }] },
-    { events: [{ choices: [{ index: 0, delta: { content: 'done' }, finish_reason: 'stop' }] },
+    { events: [{ id: 'chatcmpl-native-2', model: 'local-coder-2026-12-01', choices: [{ index: 0, delta: { content: 'done' }, finish_reason: 'stop' }] },
       { choices: [], usage: { prompt_tokens: 100, completion_tokens: 2, total_tokens: 102, prompt_tokens_details: { cached_tokens: 80 } } }] },
     { status: 503 },
   ]);
@@ -481,9 +481,12 @@ test('serves external models natively and keeps Google traffic unchanged', async
       { role: 'user', parts: [{ functionResponse: { id: 'call_a', name: 'read_file', response: { output: 'A' } } }] },
     ] },
   });
-  const text = events(await second.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || [])
+  const secondEvents = events(await second.text());
+  const text = secondEvents.flatMap(event => event.response.candidates?.[0]?.content?.parts || [])
     .map(part => part.text || '').join('');
   assert.equal(text, 'done');
+  assert.equal(secondEvents.at(-1).response.modelVersion, 'local-coder-2026-12-01');
+  assert.equal(secondEvents.at(-1).response.responseId, 'chatcmpl-native-2');
   assert.deepEqual(provider[1].payload.messages.at(-1), { role: 'tool', tool_call_id: 'call_a', content: '{"output":"A"}' });
 
   const failed = await generation(proxy, { model: GROUP, request: { contents: [{ role: 'user', parts: [{ text: 'x' }] }] } });

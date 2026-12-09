@@ -2,7 +2,7 @@
 
 const { usageTracker } = require('./provider-usage.cjs');
 
-const { responseFrames, responseChunk } = require('./provider-wire.cjs');
+const { responseFrames, responseChunk, responseMetadataTracker } = require('./provider-wire.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 
 const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
@@ -176,9 +176,11 @@ async function emitDelta(type, event, onChunk, openai, streamed) {
 }
 
 async function readResponses(response, onChunk, options) {
-  const { openai, formatError, apiKey, signal } = options;
+  const { openai, formatError, apiKey, signal, fallbackModel } = options;
   const streamed = new Set();
   const observeUsage = usageTracker(options.onUsage);
+  const meta = responseMetadataTracker(fallbackModel);
+  const emit = chunk => onChunk(meta.attach(chunk));
   let format;
   let lastEvent = 'none';
   let end = 'EOF';
@@ -195,6 +197,9 @@ async function readResponses(response, onChunk, options) {
       const event = parseFrame(frame);
       const type = event.type ?? frame.event ?? (event.error ? 'error' : undefined);
       const snapshot = event.response ?? event;
+      if (format === 'JSON' || event.response || type === 'response.completed' || type === 'response.incomplete') {
+        meta.observe(snapshot);
+      }
       usage = observeUsage(snapshot.usage) ?? usage;
       if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
@@ -209,10 +214,10 @@ async function readResponses(response, onChunk, options) {
           throw new Error('The model provider returned a response without a valid output list');
         }
         // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
-        return await emitCompleted(snapshot, onChunk, options, streamed, usage);
+        return await emitCompleted(snapshot, emit, options, streamed, usage);
       }
       emitPhase(type, event, options.onPhase);
-      await emitDelta(type, event, onChunk, openai, streamed);
+      await emitDelta(type, event, emit, openai, streamed);
       end = 'read_error';
     }
     format ??= 'SSE';

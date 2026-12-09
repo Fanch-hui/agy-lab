@@ -324,3 +324,50 @@ test('names the output limit as official OpenAI models require', () => {
   assert.deepEqual(limits('https://api.openai.com/v1'), { max_tokens: undefined, max_completion_tokens: 100 });
   assert.deepEqual(limits('https://gateway.example.test/v1'), { max_tokens: 100, max_completion_tokens: undefined });
 });
+
+test('attaches upstream modelVersion and responseId to streamed chat chunks with connection fallback', async (context) => {
+  let call = 0;
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    call++;
+    if (call === 1) {
+      sendEvents(response, [
+        { id: 'chatcmpl-123', model: 'gpt-5.4-2026-03-05', ...streamEvent({ reasoning_content: '想一想' }) },
+        { id: 'chatcmpl-123', model: 'gpt-5.4-2026-03-05', ...streamEvent({ content: '好' }) },
+        { id: '', model: '   ', ...streamEvent({}, 'stop') },
+        { choices: [], usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 } },
+        '[DONE]',
+      ]);
+      return;
+    }
+    sendEvents(response, [
+      streamEvent({ content: 'fallback' }, 'stop'),
+      { choices: [], usage: { prompt_tokens: 4, completion_tokens: 1, total_tokens: 5 } },
+      '[DONE]',
+    ]);
+  }, context);
+
+  const chunks = [];
+  await generate({
+    connection: { baseUrl, model: 'gpt-5.4' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => chunks.push(chunk),
+  });
+  assert.equal(chunks.length, 4);
+  for (const chunk of chunks) {
+    assert.equal(chunk.modelVersion, 'gpt-5.4-2026-03-05');
+    assert.equal(chunk.responseId, 'chatcmpl-123');
+  }
+
+  const fallbackChunks = [];
+  await generate({
+    connection: { baseUrl, model: 'local-coder' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] },
+    onChunk: chunk => fallbackChunks.push(chunk),
+  });
+  assert.equal(fallbackChunks.length, 3);
+  for (const chunk of fallbackChunks) {
+    assert.equal(chunk.modelVersion, 'local-coder');
+    assert.equal(Object.hasOwn(chunk, 'responseId'), false);
+  }
+});

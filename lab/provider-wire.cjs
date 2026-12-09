@@ -357,7 +357,37 @@ function responseChunk(parts, finishReason) {
   return { candidates: [candidate] };
 }
 
+function cleanResponseField(value) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+// Tracks the upstream model name and response ID across a stream so the language server records
+// them in gen_metadata (responseModel / response_id) instead of leaving them blank.
+function responseMetadataTracker(fallbackModel) {
+  let modelVersion = cleanResponseField(fallbackModel);
+  let responseId;
+  return {
+    observe(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return;
+      const model = cleanResponseField(snapshot.model);
+      if (model) modelVersion = model;
+      const id = cleanResponseField(snapshot.id);
+      if (id) responseId = id;
+    },
+    attach(chunk) {
+      if (!modelVersion && !responseId) return chunk;
+      return {
+        ...chunk,
+        ...(modelVersion ? { modelVersion } : {}),
+        ...(responseId ? { responseId } : {}),
+      };
+    },
+  };
+}
+
 module.exports = {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, requestProviderStream,
-  clientHeaders, generationSession,
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
+  requestProviderStream, clientHeaders, generationSession,
 };

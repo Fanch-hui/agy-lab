@@ -193,7 +193,9 @@ test('accepts the CLI Gemini stream and sends an unwrapped response from the sel
   const chunks = (await response.text()).trim().split(/\r?\n\r?\n/)
     .map(event => JSON.parse(event.slice('data: '.length)));
   assert.equal(chunks[0].candidates[0].content.parts[0].text, 'Hello from Lab');
+  assert.equal(chunks[0].modelVersion, 'external-model');
   assert.equal(chunks.at(-1).usageMetadata.totalTokenCount, 5);
+  assert.equal(chunks.at(-1).modelVersion, 'external-model');
   assert.equal(chunks[0].response, undefined);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].body.model, 'external-model');

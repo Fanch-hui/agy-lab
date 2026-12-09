@@ -4,7 +4,8 @@ const { randomUUID } = require('node:crypto');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 
 const {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, requestProviderStream, clientHeaders, generationSession,
+  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
+  requestProviderStream, clientHeaders, generationSession,
 } = require('./provider-wire.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
@@ -95,12 +96,14 @@ async function generate(options) {
   return requestProviderStream(url, {
     method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
   }, { apiKey: connection.apiKey, onPost, onTransportFailure },
-  response => readCompletions(response, onChunk, onUsage, connection.apiKey, onPhase));
+  response => readCompletions(response, onChunk, onUsage, connection.apiKey, onPhase, connection.model));
 }
 
-async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
+async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fallbackModel) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage);
+  const meta = responseMetadataTracker(fallbackModel);
+  const emit = chunk => onChunk(meta.attach(chunk));
   let finished = false;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
@@ -110,6 +113,7 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
     } catch {
       throw new Error('The model provider returned invalid stream data');
     }
+    meta.observe(event);
     const usage = observeUsage(event.usage);
     if (event.error) {
       throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
@@ -120,16 +124,16 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
       const reasoning = delta.reasoning_content ?? delta.reasoning;
       if (typeof reasoning === 'string' && reasoning) {
         onPhase?.({ phase: 'thinking' });
-        await onChunk(responseChunk([{ text: reasoning, thought: true }]));
+        await emit(responseChunk([{ text: reasoning, thought: true }]));
       }
       if ((typeof delta.content === 'string' && delta.content) || (typeof delta.refusal === 'string' && delta.refusal)) {
         onPhase?.({ phase: 'streaming' });
       }
       if (typeof delta.content === 'string' && delta.content) {
-        await onChunk(responseChunk([{ text: delta.content }]));
+        await emit(responseChunk([{ text: delta.content }]));
       }
       if (typeof delta.refusal === 'string' && delta.refusal) {
-        await onChunk(responseChunk([{ text: delta.refusal }]));
+        await emit(responseChunk([{ text: delta.refusal }]));
       }
       if (onPhase && Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
         const named = delta.tool_calls.find(fragment => typeof fragment?.function?.name === 'string' && fragment.function.name);
@@ -152,11 +156,11 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase) {
         }
         const finishReason = finishReasonFor(choice.finish_reason);
         const parts = finishReason === 'STOP' ? toolParts(calls) : [];
-        await onChunk(responseChunk(parts, finishReason));
+        await emit(responseChunk(parts, finishReason));
         finished = true;
       }
     }
-    if (usage) await onChunk({ usageMetadata: usage.metadata });
+    if (usage) await emit({ usageMetadata: usage.metadata });
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
   return {};

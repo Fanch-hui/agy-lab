@@ -752,7 +752,7 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   await bundlePowertools(STAGED_POWERTOOLS, fakeRenderer, bundledDir);
 
   const importLib = name => import(pathToFileURL(path.join(bundledDir, 'lib', name)).href);
-  const { modelIdentity, resolveWeeklyQuotaWindow, summarizeRequests } = await importLib('dashboard.mjs');
+  const { modelIdentity, classifyModelRouting, resolveWeeklyQuotaWindow, summarizeRequests } = await importLib('dashboard.mjs');
   const { createQuotaTracker } = await importLib('quota.mjs');
   const { resolveModelQuotaGroup } = await importLib('account-helpers.mjs');
   const { shortModelName, modelContexts } = await importLib('context.mjs');
@@ -764,6 +764,19 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
   assert.deepEqual(modelIdentity('gpt-6.2-sol · ChatGPT 订阅 (High)'), { id: 'gpt-6.2-sol · ChatGPT 订阅', effort: 'high' });
   assert.deepEqual(modelIdentity('gpt-6.2-sol · ChatGPT 订阅 Fast (None)'), { id: 'gpt-6.2-sol · ChatGPT 订阅 Fast', effort: 'none' });
   assert.deepEqual(modelIdentity('gpt-6.2-sol · api.openai.com (Low)'), { id: 'gpt-6.2-sol · api.openai.com', effort: 'low' });
+
+  // 1b. classifyModelRouting matches external display labels against upstream responseModel without false mismatches.
+  assert.equal(classifyModelRouting({ model: 'gpt-6.2-sol · ChatGPT 订阅 (High)', responseModel: 'gpt-6.2-sol' }).kind, 'matched');
+  assert.equal(classifyModelRouting({ model: 'gpt-6.2-sol · ChatGPT 订阅 Fast (Medium)', responseModel: 'gpt-6.2-sol' }).kind, 'matched');
+  assert.equal(classifyModelRouting({ model: 'gpt-6.2-sol · ChatGPT 订阅 Ultra Fast (High)', responseModel: 'gpt-6.2-sol' }).kind, 'matched');
+  assert.equal(classifyModelRouting({ model: 'openai/gpt-5.4 · openrouter.ai (High)', responseModel: 'gpt-5.4' }).kind, 'matched');
+  assert.equal(classifyModelRouting({ model: 'gpt-5.4 · relay.example (High)', responseModel: 'openai/gpt-5.4' }).kind, 'matched');
+  const extVariant = classifyModelRouting({ model: 'gpt-5.4 · api.openai.com (High)', responseModel: 'gpt-5.4-2026-03-05' });
+  assert.equal(extVariant.kind, 'variant');
+  assert.equal(extVariant.suffix, '2026-03-05');
+  assert.equal(classifyModelRouting({ model: 'gpt-5.4 · relay.example (High)', responseModel: 'claude-sonnet-4' }).kind, 'mismatch');
+  assert.equal(classifyModelRouting({ model: 'Gemini 4 Neon (High)', responseModel: 'gemini-4-neon' }).kind, 'matched');
+  assert.equal(classifyModelRouting({ model: 'Gemini 4 Neon (High)', responseModel: 'gemini-4-hydrogen' }).kind, 'mismatch');
 
   // 2. External models must NOT bind to Google's Claude/GPT quota pool or vanish from default weeklyQuota Overview.
   assert.equal(resolveModelQuotaGroup('gpt-6.2-sol · ChatGPT 订阅 (High)'), '');
