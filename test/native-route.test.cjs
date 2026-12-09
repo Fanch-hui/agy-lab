@@ -295,7 +295,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
   const providerServer = http.createServer(async (request, response) => {
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
-    provider.push({ headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
+    provider.push({ method: request.method, headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
     const reply = providerReplies[provider.length - 1];
     if (reply.status) {
       response.writeHead(reply.status, reply.headers);
@@ -402,6 +402,42 @@ test('preserves the ChatGPT subscription error and its upstream request ID', asy
   assert.match((await response.json()).error.message,
     /ChatGPT 订阅共享额度已达上限.*HTTP 429.*request_id=req-subscription.*Shared usage reached its limit/);
 });
+
+const emptySuccessEvents = {
+  chat: [
+    { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    { choices: [], usage: { prompt_tokens: 125, completion_tokens: 18 } },
+  ],
+  responses: [
+    { type: 'response.completed', response: {
+      status: 'completed', output: [], usage: { input_tokens: 125, output_tokens: 18 },
+    } },
+  ],
+};
+
+for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
+  test(`rejects an empty ${wireApi} success without retrying or falling back to Google`, async context => {
+    const { proxy, google, provider, connections } = await nativeFixture(context, [{ events }]);
+    if (wireApi === 'responses') connections[0].wireApi = wireApi;
+    const response = await generation(proxy, {
+      model: GROUP,
+      request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+    });
+
+    assert.equal(response.status, 400);
+    const { error } = await response.json();
+    assert.equal(error.code, 400);
+    assert.equal(error.status, 'FAILED_PRECONDITION');
+    assert.match(error.message, /The model returned no text or tool calls/i);
+    assert.match(error.message, /\bMODEL_OUTPUT_EMPTY\b/);
+    assert.deepEqual(provider.map(call => call.method), ['POST']);
+    assert.deepEqual(google, []);
+    const [row] = proxy.inventory.snapshot();
+    const [call] = row.recentCalls;
+    assert.equal(call.failed, true);
+    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [1, 1, 125, 18]);
+  });
+}
 
 test('retains reported usage and keeps private output out of errors for failed Responses events', async context => {
   const { proxy, connections } = await nativeFixture(context, [{ events: [
@@ -527,7 +563,7 @@ test('routes SIWC Responses with local reasoning replay and unchanged Google tra
     const output = sent.length === 1 ? [
       { type: 'reasoning', id: 'rs_a', encrypted_content: 'opaque-reasoning', summary: [] },
       { type: 'function_call', id: 'fc_a', call_id: 'call_a', name: 'read_file', arguments: '{}' },
-    ] : [];
+    ] : [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }];
     return new Response(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`);
   });
   const catalog = await (await fetch(proxy.url + '/v1internal:fetchAvailableModels', { method: 'POST', body: '{}' })).json();
@@ -594,7 +630,10 @@ test('routes concurrent Standard, Fast and Ultra Fast SIWC selections independen
     const error = { code: 'unsupported_value', param: 'service_tier' };
     if (prompt === 'Ultra Rejected') return Response.json({ error }, { status: 400 });
     const event = tiers.has(prompt)
-      ? { type: 'response.completed', response: { status: 'completed', service_tier: tiers.get(prompt) } }
+      ? { type: 'response.completed', response: {
+        status: 'completed', service_tier: tiers.get(prompt),
+        output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }],
+      } }
       : { type: 'response.failed', response: { error } };
     return new Response(`data: ${JSON.stringify(event)}\n\n`);
   });
@@ -655,7 +694,8 @@ test('replays encrypted reasoning to a Responses gateway after a ProtoJSON tool 
   const reasoning = { type: 'reasoning', id: 'rs_read', encrypted_content: 'opaque-state', summary: [] };
   const toolCall = { type: 'function_call', id: 'fc_read', call_id: 'call_read', name: 'read_file', arguments: '{"path":"a.txt"}' };
   const reply = output => ({ events: [{ type: 'response.completed', response: { status: 'completed', output } }] });
-  const { proxy, provider, connections } = await nativeFixture(context, [reply([reasoning, toolCall]), reply([])]);
+  const answer = { type: 'message', content: [{ type: 'output_text', text: 'line one' }] };
+  const { proxy, provider, connections } = await nativeFixture(context, [reply([reasoning, toolCall]), reply([answer])]);
   Object.assign(connections[0], { model: 'gpt-6-luna', wireApi: 'responses' });
   const contents = [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }];
   const request = { sessionId: 'executor-session', contents, tools: [{ functionDeclarations: [{ name: 'read_file' }] }] };
@@ -691,7 +731,7 @@ test('replays distinct Responses states for repeated calls after AGY strips thei
       { type: 'reasoning', id: `reason_${number}`, encrypted_content: `state_${number}`, summary: [] },
       { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] },
       { type: 'function_call', call_id: `call_${number}`, name: 'read_file', arguments: '{"path":"a.txt"}' },
-    ] : [];
+    ] : [{ type: 'message', content: [{ type: 'output_text', text: 'Done.' }] }];
     const stream = number <= 2 ? [`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: text })}\n\n`] : [];
     stream.push(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`);
     return new Response(stream.join(''));

@@ -7,7 +7,7 @@ const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession,
 } = require('./provider-wire.cjs');
-const { withProviderDetails } = require('./model-provider-error.cjs');
+const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 
@@ -105,6 +105,8 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   let finished = false;
+  let hasText = false;
+  let emptyStop = false;
   for await (const data of sseData(response.body)) {
     if (data === '[DONE]') break;
     let event;
@@ -126,14 +128,11 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
         onPhase?.({ phase: 'thinking' });
         await emit(responseChunk([{ text: reasoning, thought: true }]));
       }
-      if ((typeof delta.content === 'string' && delta.content) || (typeof delta.refusal === 'string' && delta.refusal)) {
-        onPhase?.({ phase: 'streaming' });
-      }
-      if (typeof delta.content === 'string' && delta.content) {
-        await emit(responseChunk([{ text: delta.content }]));
-      }
-      if (typeof delta.refusal === 'string' && delta.refusal) {
-        await emit(responseChunk([{ text: delta.refusal }]));
+      const texts = [delta.content, delta.refusal].filter(text => typeof text === 'string' && text);
+      if (texts.length) onPhase?.({ phase: 'streaming' });
+      for (const text of texts) {
+        hasText ||= Boolean(text.trim());
+        await emit(responseChunk([{ text }]));
       }
       if (onPhase && Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
         const named = delta.tool_calls.find(fragment => typeof fragment?.function?.name === 'string' && fragment.function.name);
@@ -156,13 +155,16 @@ async function readCompletions(response, onChunk, onUsage, apiKey, onPhase, fall
         }
         const finishReason = finishReasonFor(choice.finish_reason);
         const parts = finishReason === 'STOP' ? toolParts(calls) : [];
-        await emit(responseChunk(parts, finishReason));
+        emptyStop = finishReason === 'STOP' && !hasText && !parts.length;
+        if (!emptyStop) await emit(responseChunk(parts, finishReason));
         finished = true;
       }
     }
-    if (usage) await emit({ usageMetadata: usage.metadata });
+    // Providers can report usage after STOP. Count it without sending a successful empty reply.
+    if (usage && !emptyStop) await emit({ usageMetadata: usage.metadata });
   }
   if (!finished) throw new Error('The model stream ended before a finish event');
+  if (emptyStop) throw emptyModelOutputError();
   return {};
 }
 

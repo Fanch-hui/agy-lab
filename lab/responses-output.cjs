@@ -3,7 +3,7 @@
 const { usageTracker } = require('./provider-usage.cjs');
 
 const { responseFrames, responseChunk, responseMetadataTracker } = require('./provider-wire.cjs');
-const { withProviderDetails } = require('./model-provider-error.cjs');
+const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
 
 const SIGNATURE_PREFIX = 'agy-openai-reasoning-v1:';
 const DELTA_TYPES = new Map([
@@ -82,6 +82,10 @@ function textPart(kind, text) {
   return kind === 'summary_text' || kind === 'reasoning_text' ? { text, thought: true } : { text };
 }
 
+function isVisibleText(part) {
+  return !part.thought && Boolean(part.text.trim());
+}
+
 function partKey(kind, outputIndex, partIndex) {
   // Compatible providers sometimes omit both indices from deltas.
   if (!Number.isInteger(outputIndex) || !Number.isInteger(partIndex)) return kind;
@@ -114,7 +118,7 @@ function snapshotText(output, streamed, openai) {
   return parts;
 }
 
-async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed, usage) {
+async function emitCompleted(response, onChunk, { openai, isSiwc }, { streamed, hasText, usage }) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
@@ -129,6 +133,7 @@ async function emitCompleted(response, onChunk, { openai, isSiwc }, streamed, us
     throw new Error(`The model response did not complete: ${status}`);
   }
   const text = snapshotText(response.output || [], streamed, openai);
+  if (reason === 'STOP' && !parts.length && !hasText && !text.some(isVisibleText)) throw emptyModelOutputError();
   if (text.length) await onChunk(responseChunk(text));
   await onChunk(responseChunk(parts, reason));
   if (usage) await onChunk({ usageMetadata: usage.metadata });
@@ -173,6 +178,7 @@ async function emitDelta(type, event, onChunk, openai, streamed) {
   const index = kind === 'summary_text' ? event.summary_index : event.content_index;
   if (part.text) streamed.add(partKey(kind, event.output_index, index));
   await onChunk(responseChunk([part]));
+  return isVisibleText(part);
 }
 
 async function readResponses(response, onChunk, options) {
@@ -186,6 +192,7 @@ async function readResponses(response, onChunk, options) {
   let end = 'EOF';
   let usage;
   let problem;
+  let hasText = false;
   try {
     for await (const frame of responseFrames(response)) {
       format = frame.format;
@@ -214,10 +221,10 @@ async function readResponses(response, onChunk, options) {
           throw new Error('The model provider returned a response without a valid output list');
         }
         // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
-        return await emitCompleted(snapshot, emit, options, streamed, usage);
+        return await emitCompleted(snapshot, emit, options, { streamed, hasText, usage });
       }
       emitPhase(type, event, options.onPhase);
-      await emitDelta(type, event, emit, openai, streamed);
+      if (await emitDelta(type, event, emit, openai, streamed)) hasText = true;
       end = 'read_error';
     }
     format ??= 'SSE';
@@ -227,7 +234,7 @@ async function readResponses(response, onChunk, options) {
     if (signal?.aborted || !format) throw error;
     const details = [`format=${format}`];
     if (format === 'SSE') details.push(`last_event=${lastEvent}`);
-    details.push(`end=${end}`);
+    details.push(`end=${error.code === 'MODEL_OUTPUT_EMPTY' ? 'empty_output' : end}`);
     throw withProviderDetails(error, response, problem, apiKey, details);
   }
 }

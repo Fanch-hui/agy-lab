@@ -156,6 +156,28 @@ test('rejects invalid tool arguments and an unfinished stream', async (context) 
   await assert.rejects(generate(options), /before a finish event/);
 });
 
+test('rejects whitespace and reasoning-only completions without losing trailing usage', async context => {
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    sendEvents(response, [
+      streamEvent({ reasoning_content: 'internal reasoning' }),
+      streamEvent({ content: ' \t\n' }, 'stop'),
+      { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5 } },
+      '[DONE]',
+    ]);
+  }, context);
+  const chunks = [];
+  let usage;
+  await assert.rejects(generate({ connection: { baseUrl, model: 'test' }, request: { contents: [] },
+    onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
+  }), { code: 'MODEL_OUTPUT_EMPTY', message: /no text or tool calls/ });
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates[0].content.parts), [
+    { text: 'internal reasoning', thought: true }, { text: ' \t\n' },
+  ]);
+  assert.equal(chunks.some(chunk => chunk.candidates[0].finishReason), false);
+  assert.equal(usage.outputTokenCount, 5);
+});
+
 test('reports truncation and filtering with usage even when tool arguments are incomplete', async context => {
   const reasons = ['length', 'content_filter'];
   const baseUrl = await serverFor((request, response) => {

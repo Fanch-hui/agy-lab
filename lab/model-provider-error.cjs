@@ -7,6 +7,10 @@ const SYSTEM_ERROR_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 class ModelProviderError extends Error {}
 
+function emptyModelOutputError() {
+  return Object.assign(new Error('The model returned no text or tool calls'), { code: 'MODEL_OUTPUT_EMPTY' });
+}
+
 function errorText(value, apiKey) {
   if (typeof value !== 'string') return '';
   const text = apiKey ? value.replaceAll(apiKey, '[已隐去]') : value;
@@ -68,4 +72,4 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   return Object.assign(new ModelProviderError([message, ...extras].join(' · ')), { code: error.code });
 }
 
-module.exports = { modelFailureMessage, upstreamProblem, withProviderDetails };
+module.exports = { emptyModelOutputError, modelFailureMessage, upstreamProblem, withProviderDetails };

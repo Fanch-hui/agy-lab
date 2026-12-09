@@ -151,7 +151,8 @@ test('finishes at the Responses terminal event and preserves split usage without
   const frames = [
     { type: 'response.in_progress', response: { usage: { input_tokens: 21117, output_tokens: 10,
       input_tokens_details: { cached_tokens: 11003, cache_write_tokens: 1000 } } } },
-    { type: 'response.completed', response: { status: 'completed', output: [],
+    { type: 'response.completed', response: { status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }],
       usage: { output_tokens: 1702, total_tokens: 22819, output_tokens_details: { reasoning_tokens: 1301 } } } },
   ];
   let closed = false;
@@ -175,13 +176,36 @@ test('finishes at the Responses terminal event and preserves split usage without
   });
   assert.equal(posts, 1);
   assert.equal(closed, true);
-  assert.equal(chunks[0].candidates[0].finishReason, 'STOP');
-  assert.deepEqual(chunks[1].usageMetadata, {
+  assert.deepEqual(replyParts(chunks), [{ text: 'Done' }]);
+  assert.equal(chunks[1].candidates[0].finishReason, 'STOP');
+  assert.deepEqual(chunks[2].usageMetadata, {
     promptTokenCount: 21117, cachedContentTokenCount: 11003, candidatesTokenCount: 401,
     thoughtsTokenCount: 1301, totalTokenCount: 22819,
   });
   assert.equal(reported.outputTokenCount, 1702);
   assert.equal(outcome.cacheWriteTokens, 1000);
+});
+
+test('rejects empty Responses JSON and reasoning-only SSE completions', async context => {
+  const terminal = { status: 'completed', output: [], usage: { input_tokens: 12, output_tokens: 5 } };
+  const replies = [
+    Response.json(terminal),
+    subscriptionSse([
+      { type: 'response.reasoning_summary_text.delta', delta: 'internal reasoning' },
+      { type: 'response.completed', response: terminal },
+    ].map(frame => 'data: ' + JSON.stringify(frame) + '\n\n').join('')),
+  ];
+  mockUpstream(context, () => replies.shift());
+  for (const parts of [[], [{ text: 'internal reasoning', thought: true }]]) {
+    const chunks = [];
+    let usage;
+    await assert.rejects(generateResponses({ connection: { model: 'fixture', authType: 'siwc' },
+      request: { contents: [] }, onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
+    }), { code: 'MODEL_OUTPUT_EMPTY', message: /no text or tool calls.*end=empty_output/ });
+    assert.deepEqual(replyParts(chunks), parts);
+    assert.equal(chunks.some(chunk => chunk.candidates?.[0].finishReason), false);
+    assert.equal(usage.outputTokenCount, 5);
+  }
 });
 
 test('keeps a resumed subscription prefix stable when the host reorders structured tool fields', async context => {
@@ -191,7 +215,9 @@ test('keeps a resumed subscription prefix stable when the host reorders structur
   mockUpstream(context, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
     const sequence = payloads.push(JSON.parse(options.body));
-    return Response.json({ status: 'completed', output: sequence === 1 ? [privateReasoning, providerCall] : [] });
+    const output = sequence === 1 ? [privateReasoning, providerCall]
+      : [{ type: 'message', content: [{ type: 'output_text', text: 'Done' }] }];
+    return Response.json({ status: 'completed', output });
   });
   const connection = { model: 'gpt-6.2-sol', authType: 'siwc' };
   const tools = [{ functionDeclarations: [{ name: 'read_file' }] }];
