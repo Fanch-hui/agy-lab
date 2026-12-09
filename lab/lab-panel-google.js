@@ -56,10 +56,10 @@
     let previewVersion = 0;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-google-section' } });
-    const titleEl = el('h2', { className: 'agy-lab-card-title' }, txt('Google 账号', 'Google Accounts'));
+    const titleEl = el('h2', { className: 'agy-lab-section-title' }, txt('Google 账号', 'Google Accounts'));
     const importOpenBtn = btn(txt('导入 RT / JSON…', 'Import RT / JSON…'), () => showBackup(importDrawer.hidden), '', { hidden: true });
     const addBtn = btn(txt('添加账号', 'Add account'), () => void handleAdd(), 'primary');
-    const cardHead = el('div', { className: 'agy-lab-card-head' },
+    const sectionHead = el('div', { className: 'agy-lab-section-head' },
       titleEl,
       el('div', { className: 'agy-lab-toolbar' }, importOpenBtn, addBtn));
     const bodyHost = el('div', null);
@@ -86,8 +86,8 @@
       backupStatus,
       el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } }, chooseBtn, cancelBtn, submitBtn));
 
-    const card = el('section', { className: 'agy-lab-card' }, cardHead, bodyHost, importDrawer);
-    root.append(card, statusEl);
+    const card = el('div', { className: 'agy-lab-card' }, bodyHost, importDrawer);
+    root.append(sectionHead, card, statusEl);
     container.replaceChildren(root);
 
     function syncDisabled() {
@@ -304,7 +304,7 @@
       importOpenBtn.hidden = !state.importAvailable;
       if (!state.importAvailable && !importDrawer.hidden) showBackup(false);
       titleEl.textContent = state.accounts.length
-        ? txt(`已登录 Google 账号 (${state.accounts.length})`, `Signed-in Google accounts (${state.accounts.length})`)
+        ? txt(`Google 账号 (${state.accounts.length})`, `Google Accounts (${state.accounts.length})`)
         : txt('Google 账号', 'Google Accounts');
 
       if (!state.accounts.length) {

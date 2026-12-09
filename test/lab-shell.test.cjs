@@ -108,6 +108,7 @@ function rendererFixture() {
     removeEventListener(type) { this.listeners.delete(type); },
     querySelectorAll(selector) { return descendants(this).filter(node => selector.split(', ').includes(node.tagName)); },
     focus() { this.focused = true; },
+    reportValidity() { return !this.required || Boolean(this.value); },
     scrollIntoView() { this.scrolled = true; },
   });
   const document = Object.assign(makeNode('document'), {
@@ -117,10 +118,10 @@ function rendererFixture() {
   });
   const sandbox = {
     document, location: { pathname: '/' }, navigator: { language: 'en-US' },
-    innerWidth: 1000, innerHeight: 800, addEventListener() {},
+    innerWidth: 1000, innerHeight: 800, addEventListener() {}, removeEventListener() {},
     MutationObserver: class { observe() {} },
     Option: function (text) { return makeNode('option', text); },
-    URL,
+    URL, setTimeout, clearTimeout,
   };
   sandbox.window = sandbox.top = sandbox;
   vm.createContext(sandbox);
@@ -133,100 +134,171 @@ function descendants(node) {
   return node.children.flatMap(child => [child, ...descendants(child)]);
 }
 
-test('standalone legacy Models route opens Accounts & Models and forwards account actions in place', () => {
+test('standalone legacy Models route opens Accounts & Models with a separate API model panel', () => {
   const { sandbox, run, document } = rendererFixture();
   const calls = [];
   let openPanel;
-  let accountActions;
   let accountSlot;
   let modelSlot;
   Object.assign(sandbox.__agyLabUi, {
     createLabApi: () => ({ onOpenPanel: callback => { openPanel = callback; } }),
-    mountAccountsPanel(slot, actions) {
+    mountAccountsPanel(slot) {
       calls.push('mount accounts');
       accountSlot = slot;
-      accountActions = actions;
       return { destroy: () => calls.push('destroy accounts') };
     },
-    mountModelsPanel(slot) {
-      calls.push('mount models');
+    mountModelsPanel(slot, { scope }) {
+      calls.push(`mount ${scope} models`);
       modelSlot = slot;
-      return {
-        fetchSiwcModels: ({ scrollIntoView }) => calls.push(['fetch', scrollIntoView]),
-        refresh: () => calls.push('refresh models'),
-        destroy: () => calls.push('destroy models'),
-      };
+      return { destroy: () => calls.push('destroy models') };
     },
   });
   run('lab-standalone-host.js');
-  openPanel({ tab: 'models' });
-
-  const tabs = descendants(document.body).filter(node => node.attrs.role === 'tab');
-  assert.deepEqual(tabs.map(tab => tab.textContent), ['Accounts & Models', 'Environment & Tools']);
-  assert.equal(tabs[0].attrs['aria-selected'], 'true');
-  assert.deepEqual(accountSlot.parentElement.children, [accountSlot, modelSlot]);
-  accountActions.onFetchModels();
-  accountActions.onChanged();
-  assert.deepEqual(calls, ['mount models', 'mount accounts', ['fetch', true], 'refresh models']);
-  sandbox.__agyLabStandalone.closePage();
-  assert.deepEqual(calls.slice(-2).sort(), ['destroy accounts', 'destroy models']);
+  for (const tab of ['models', 'accounts']) {
+    openPanel({ tab });
+    const tabs = descendants(document.body).filter(node => node.attrs.role === 'tab');
+    assert.deepEqual(tabs.map(node => node.textContent), ['Accounts & Models', 'Environment & Tools']);
+    assert.equal(tabs[0].attrs['aria-selected'], 'true');
+    assert.deepEqual(accountSlot.parentElement.children, [accountSlot, modelSlot]);
+    assert.deepEqual(calls.splice(0).sort(), ['mount accounts', 'mount api models']);
+    sandbox.__agyLabStandalone.closePage();
+    assert.deepEqual(calls.splice(0).sort(), ['destroy accounts', 'destroy models']);
+  }
 });
 
-test('model drawer opens on demand, fetches ChatGPT models, and closes after saving', async () => {
+function findNode(root, predicate) {
+  return descendants(root).find(predicate);
+}
+
+function findButton(root, text) {
+  return findNode(root, node => node.tagName === 'button' && node.textContent === text);
+}
+
+function submitModel(picker, model) {
+  const choice = findNode(picker, node => node.type === 'checkbox' && node.value === model.id);
+  choice.checked = true;
+  findNode(picker, node => node.attrs.role === 'group').listeners.get('change')({ target: choice });
+  picker.parentElement.listeners.get('submit')({ preventDefault() {} });
+  return new Promise(setImmediate);
+}
+
+function savedModel(id, model, baseUrl, authType) {
+  return { id, model, baseUrl, authType, contextTokens: 128000, efforts: [] };
+}
+
+test('API model panel keeps its endpoint form mounted and excludes subscription models', async () => {
   const { sandbox, run, document } = rendererFixture();
+  const baseUrl = 'http://127.0.0.1:1234/v1';
   const model = { id: 'example-model' };
   const calls = [];
-  const rows = [];
+  const rows = [
+    savedModel('api-saved', 'saved-api-model', baseUrl, 'api'),
+    savedModel('siwc-saved', 'saved-subscription-model', 'https://api.openai.com/v1', 'siwc'),
+  ];
   const api = {
     list: async () => rows,
     siwcAccounts: async () => [{ active: true, sharing: true }],
     discover: async input => { calls.push(input); return [model]; },
     saveDiscovered: async input => {
       calls.push(input);
-      rows.push({ id: 'saved', model: model.id, authType: 'siwc', baseUrl: 'https://api.openai.com/v1', contextTokens: 128000, efforts: [] });
-      return rows;
+      const saved = savedModel('new-api', model.id, baseUrl, 'api');
+      rows.push(saved);
+      return [saved];
     },
   };
   run('lab-panel-models.js');
-  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US' });
-  const find = predicate => descendants(document.body).find(predicate);
-  const drawer = find(node => node.dataset.testid === 'agy-lab-models-add-drawer');
-  const add = find(node => node.tagName === 'button' && node.textContent === 'Add models');
-  const url = find(node => node.type === 'url');
-  assert.equal(drawer.hidden, true);
-  assert.equal(add.attrs['aria-expanded'], 'false');
-  add.listeners.get('click')();
-  assert.equal(drawer.hidden, false);
-  assert.equal(url.focused, true);
-  find(node => node.tagName === 'button' && node.textContent === 'Close').listeners.get('click')();
-  assert.equal(drawer.hidden, true);
+  const panel = sandbox.__agyLabUi.mountModelsPanel(document.body, { api, lang: 'en-US', scope: 'api' });
+  await panel.refresh();
+
+  const body = document.body;
+  const picker = findNode(body, node => node.dataset.testid === 'agy-lab-model-picker');
+  const endpoint = findNode(body, node => node.type === 'url');
+  const keyInput = findNode(body, node => node.type === 'password');
+  assert.ok(endpoint);
+  assert.ok(keyInput);
+  assert.equal(findNode(body, node => node.tagName === 'h2').textContent, 'API Access (1)');
+  for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
+  assert.equal(picker.hidden, true);
+  assert.ok(!findButton(body, 'Fetch ChatGPT models'));
+  assert.match(body.textContent, /saved-api-model/);
+  assert.doesNotMatch(body.textContent, /saved-subscription-model/);
+  await panel.fetchSiwcModels();
   assert.deepEqual(calls, []);
 
-  drawer.scrolled = false;
-  await panel.fetchSiwcModels({ scrollIntoView: true });
-  assert.equal(add.attrs['aria-expanded'], 'true');
-  assert.equal(drawer.scrolled, true);
-  assert.deepEqual({ ...calls[0] }, { authType: 'siwc' });
-  const choice = find(node => node.type === 'checkbox' && node.value === model.id);
-  choice.checked = true;
-  find(node => node.attrs.role === 'group').listeners.get('change')({ target: choice });
-  find(node => node.tagName === 'form').listeners.get('submit')({ preventDefault() {} });
+  endpoint.value = baseUrl;
+  findButton(body, 'Fetch models').listeners.get('click')();
   await new Promise(setImmediate);
-  assert.equal(calls[1].authType, 'siwc');
-  assert.deepEqual(Array.from(calls[1].models), [model]);
-  assert.equal(drawer.hidden, true);
-  assert.equal(add.attrs['aria-expanded'], 'false');
-  assert.equal(url.value, '');
-  assert.ok(find(node => node.tagName === 'h2' && node.textContent === 'Models (1)'));
-  assert.match(find(node => node.attrs.role === 'status').textContent, /Added 1 model/);
-
-  drawer.scrolled = false;
-  find(node => node.tagName === 'button' && node.textContent === 'Fetch').listeners.get('click')();
-  await new Promise(setImmediate);
-  assert.equal(drawer.hidden, false);
-  assert.equal(drawer.scrolled, true);
-  assert.deepEqual({ ...calls[2] }, { authType: 'siwc' });
+  assert.deepEqual({ ...calls[0] }, { baseUrl, apiKey: '' });
+  assert.equal(picker.hidden, false);
+  const filter = findNode(picker, node => node.type === 'search');
+  filter.value = model.id;
+  filter.listeners.get('input')();
+  await submitModel(picker, model);
+  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { baseUrl, apiKey: '', models: [model] });
+  assert.equal(picker.hidden, true);
+  assert.equal(endpoint.value, '');
+  assert.equal(keyInput.value, '');
+  assert.equal(filter.value, '');
+  assert.equal(findNode(body, node => node.type === 'url'), endpoint);
+  for (let node = endpoint; node && node !== body; node = node.parentElement) assert.equal(node.hidden, false);
+  assert.match(body.textContent, /Added 1 model/);
+  assert.match(body.textContent, /example-model/);
   panel.destroy();
+});
+
+test('ChatGPT accounts fetch and save subscription models in place without showing API form fields', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const baseUrl = 'https://api.openai.com/v1';
+  const model = { id: 'new-subscription-model' };
+  const calls = [];
+  const rows = [
+    savedModel('api-saved', 'saved-api-model', 'http://127.0.0.1:1234/v1', 'api'),
+  ];
+  const api = {
+    list: async () => rows,
+    siwcAccounts: async () => [{ id: 'signed-in', active: true, sharing: true, status: 'connected' }],
+    discover: async input => { calls.push(input); return [model]; },
+    saveDiscovered: async input => {
+      calls.push(input);
+      const saved = savedModel('new-siwc', model.id, baseUrl, 'siwc');
+      rows.push(saved);
+      return [saved];
+    },
+  };
+  run('lab-panel-models.js');
+  const mount = sandbox.__agyLabUi.mountModelsPanel;
+  const scopes = [];
+  sandbox.__agyLabUi.mountModelsPanel = (slot, options) => {
+    scopes.push(options.scope);
+    return mount(slot, options);
+  };
+  run('lab-panel-chatgpt.js');
+  const accounts = sandbox.__agyLabUi.mountChatgptAccounts(document.body, { api, lang: 'en-US' });
+  await new Promise(setImmediate);
+
+  const subscription = findNode(document.body, node => node.dataset.testid === 'agy-lab-chatgpt-quota-section');
+  assert.deepEqual(scopes, ['siwc']);
+  const modelsRoot = findNode(subscription, node => node.dataset.testid === 'agy-lab-models-panel');
+  assert.equal(modelsRoot.hidden, true);
+  assert.doesNotMatch(subscription.textContent, /saved-api-model/);
+  assert.ok(!findNode(subscription, node => node.type === 'url' || node.type === 'password'));
+  const picker = findNode(subscription, node => node.dataset.testid === 'agy-lab-model-picker');
+  assert.equal(picker.hidden, true);
+  const fetch = findButton(subscription, 'Fetch models');
+  assert.equal(fetch.hidden, false);
+  fetch.listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...calls[0] }, { authType: 'siwc' });
+  assert.equal(picker.scrolled, true);
+  assert.equal(picker.hidden, false);
+  await submitModel(picker, model);
+  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { authType: 'siwc', models: [model] });
+  assert.equal(picker.hidden, true);
+  assert.match(subscription.textContent, /new-subscription-model/);
+  assert.match(subscription.textContent, /Added 1 model/);
+  assert.equal(modelsRoot.hidden, false);
+  assert.equal(findButton(subscription, 'Fetch'), undefined, 'only the section header fetches subscription models');
+  accounts.destroy();
 });
 
 test('standalone sidebar moves the trigger only when its position after Customizations changes', () => {

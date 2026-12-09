@@ -8,13 +8,16 @@
 
   const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
-  function mountModelsPanel(container, { api = ui.createLabApi(), lang = 'zh-CN', autoFetchSiwc = false } = {}) {
+  function mountModelsPanel(container, { api = ui.createLabApi(), lang = 'zh-CN', scope = 'all', autoFetchSiwc = false } = {}) {
     if (!api) return { destroy() {}, refresh() {}, fetchSiwcModels() {} };
     const txt = makeText(lang);
+    const subscriptionOnly = scope === 'siwc';
+    const matchesScope = row => scope === 'all' || (row.authType === 'siwc') === subscriptionOnly;
     let destroyed = false;
     let busy = false;
     let sourceId;
-    let sourceMode = 'custom';
+    let sourceMode = subscriptionOnly ? 'siwc' : 'custom';
+    let savedCount = 0;
     let hasSiwcSharing = false;
     let availableModels = [];
     const selectedModels = new Set();
@@ -22,12 +25,8 @@
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-models-panel' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
 
-    const listEl = el('ul', { className: 'agy-lab-list' });
-    const emptyEl = el('div', { className: 'agy-lab-empty' }, txt('还没有已添加的模型。', 'No models added yet.'));
-    const titleEl = el('h2', { className: 'agy-lab-card-title' }, txt('模型', 'Models'));
-    const addOpenBtn = btn(txt('添加模型', 'Add models'), () => showAddDrawer(addDrawer.hidden, { focus: true, scroll: true }), 'primary', {
-      'aria-expanded': 'false',
-    });
+    const listEl = el('ul', { className: subscriptionOnly ? 'agy-lab-list' : 'agy-lab-list agy-lab-divider', hidden: true });
+    const titleEl = el('h2', { className: 'agy-lab-section-title' }, txt('API 接入', 'API Access'));
 
     const baseUrlInput = el('input', {
       className: 'agy-lab-input',
@@ -43,7 +42,7 @@
     });
     const newSourceBtn = btn(txt('使用新服务', 'New endpoint'), () => resetSource(true), 'ghost', { hidden: true });
     const siwcFetchBtn = btn(txt('获取 ChatGPT 订阅模型', 'Fetch ChatGPT models'), () => void fetchSiwcModels(), '', { hidden: true });
-    const closeDrawerBtn = btn(txt('关闭', 'Close'), () => showAddDrawer(false), 'ghost');
+    const closePickerBtn = btn(txt('关闭', 'Close'), () => resetSource(), 'ghost');
     const fetchBtn = btn(txt('获取模型', 'Fetch models'), () => void fetchModels(), 'primary');
 
     const selectAllBox = el('input', { type: 'checkbox' });
@@ -57,29 +56,28 @@
     const pickerList = el('div', { className: 'agy-lab-picker-list', role: 'group' });
     const countSpan = el('span', { className: 'agy-lab-grow agy-lab-muted' });
     const saveBtn = el('button', { type: 'submit', className: 'agy-lab-btn primary', disabled: true }, txt('添加所选模型', 'Add selected'));
-    const pickerCard = el('div', { className: 'agy-lab-card', hidden: true },
+    const pickerCard = el('div', {
+      className: subscriptionOnly ? 'agy-lab-card' : 'agy-lab-drawer',
+      hidden: true, dataset: { testid: 'agy-lab-model-picker' },
+    },
       el('div', { className: 'agy-lab-row' },
         el('label', { className: 'agy-lab-check' }, selectAllBox, txt('全选', 'All')),
         filterInput),
       pickerList,
-      el('div', { className: 'agy-lab-row' }, countSpan, saveBtn));
+      el('div', { className: 'agy-lab-row' }, countSpan, closePickerBtn, saveBtn));
 
-    const addForm = el('form', { className: 'agy-lab-stack' },
-      el('label', { className: 'agy-lab-field' },
+    const addForm = el('form', { hidden: subscriptionOnly },
+      !subscriptionOnly && el('label', { className: 'agy-lab-row agy-lab-field' },
         el('span', null, txt('接口根地址', 'Base URL')), baseUrlInput),
-      el('label', { className: 'agy-lab-field' },
+      !subscriptionOnly && el('label', { className: 'agy-lab-row agy-lab-field' },
         el('span', null, 'API Key'), apiKeyInput),
-      el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } },
-        newSourceBtn, siwcFetchBtn, closeDrawerBtn, fetchBtn),
+      !subscriptionOnly && el('div', { className: 'agy-lab-row', style: { justifyContent: 'flex-end', flexWrap: 'wrap' } },
+        newSourceBtn, scope === 'all' && siwcFetchBtn, fetchBtn),
       pickerCard);
-    const addDrawer = el('div', {
-      className: 'agy-lab-drawer', hidden: true, dataset: { testid: 'agy-lab-models-add-drawer' },
-    }, addForm);
-    const savedCard = el('section', { className: 'agy-lab-card' },
-      el('div', { className: 'agy-lab-card-head' }, titleEl, addOpenBtn),
-      listEl, emptyEl, addDrawer);
-
-    root.append(savedCard, statusEl);
+    const savedCard = subscriptionOnly ? el('div', { className: 'agy-lab-card', hidden: true }, listEl) : null;
+    if (subscriptionOnly) root.append(savedCard, addForm);
+    else root.append(el('div', { className: 'agy-lab-section-head' }, titleEl), el('div', { className: 'agy-lab-card' }, addForm, listEl));
+    root.append(statusEl);
     container.replaceChildren(root);
 
     function visibleModels() {
@@ -87,17 +85,30 @@
       return availableModels.filter(m => `${m.id} ${m.displayName || ''}`.toLocaleLowerCase().includes(q));
     }
 
+    function syncVisibility() {
+      const hasPicker = availableModels.length > 0;
+      pickerCard.hidden = !hasPicker;
+      if (!subscriptionOnly) return;
+      savedCard.hidden = savedCount === 0;
+      addForm.hidden = !hasPicker;
+      root.hidden = !savedCount && !hasPicker && !statusEl.textContent;
+    }
+
+    function setStatus(text) {
+      statusEl.textContent = text;
+      syncVisibility();
+    }
+
     function syncControls() {
       baseUrlInput.disabled = busy || sourceMode !== 'custom';
       apiKeyInput.disabled = busy || sourceMode !== 'custom';
       newSourceBtn.hidden = sourceMode === 'custom';
       newSourceBtn.disabled = busy;
-      addOpenBtn.disabled = busy;
-      closeDrawerBtn.disabled = busy;
+      closePickerBtn.disabled = busy;
       siwcFetchBtn.hidden = !hasSiwcSharing || sourceMode === 'siwc';
       siwcFetchBtn.disabled = busy;
       fetchBtn.disabled = busy || (sourceMode === 'siwc' && !hasSiwcSharing);
-      pickerCard.hidden = !availableModels.length;
+      syncVisibility();
       filterInput.disabled = busy;
       selectAllBox.disabled = busy || !visibleModels().length;
       saveBtn.disabled = busy || !selectedModels.size;
@@ -138,25 +149,14 @@
     }
 
     function resetSource(focusInput = false, { clearStatus = true } = {}) {
-      sourceMode = 'custom';
+      sourceMode = subscriptionOnly ? 'siwc' : 'custom';
       sourceId = undefined;
       baseUrlInput.value = '';
       apiKeyInput.value = '';
       apiKeyInput.placeholder = txt('本机模型可留空', 'Optional for local servers');
-      if (clearStatus) statusEl.textContent = '';
+      if (clearStatus) setStatus('');
       clearModels();
       if (focusInput) baseUrlInput.focus();
-    }
-
-    function showAddDrawer(open, { focus = false, scroll = false, clearStatus = true } = {}) {
-      addDrawer.hidden = !open;
-      addOpenBtn.setAttribute('aria-expanded', String(open));
-      if (!open) {
-        resetSource(false, { clearStatus });
-        return;
-      }
-      if (focus) baseUrlInput.focus({ preventScroll: true });
-      if (scroll) addDrawer.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
     function sourceInput() {
@@ -168,9 +168,9 @@
       if (busy || destroyed) return;
       busy = true;
       syncControls();
-      statusEl.textContent = message;
+      setStatus(message);
       try { await fn(); }
-      catch (error) { statusEl.textContent = cleanError(error); }
+      catch (error) { setStatus(cleanError(error)); }
       finally {
         busy = false;
         if (!destroyed) syncControls();
@@ -178,36 +178,36 @@
     }
 
     async function fetchModels() {
+      if (busy || destroyed) return;
       if (sourceMode === 'custom' && !baseUrlInput.reportValidity()) return;
       const input = sourceInput();
       clearModels();
       await runBusy(txt('正在获取模型…', 'Fetching models…'), async () => {
-        availableModels = await api.discover(input).finally(() => refreshSiwcAvailability());
+        availableModels = await api.discover(input).finally(refreshSiwcAvailability);
         renderPicker();
-        statusEl.textContent = availableModels.length ? '' : txt('服务未返回可用模型。', 'No models returned by endpoint.');
+        setStatus(availableModels.length ? '' : txt('服务未返回可用模型。', 'No models returned by endpoint.'));
       });
     }
 
     async function fetchSiwcModels({ scrollIntoView = false } = {}) {
-      if (busy || destroyed) return;
-      showAddDrawer(true, { scroll: scrollIntoView });
+      if (busy || destroyed || scope === 'api') return;
       sourceMode = 'siwc';
       sourceId = undefined;
       baseUrlInput.value = 'https://api.openai.com/v1';
       apiKeyInput.value = '';
       apiKeyInput.placeholder = txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription');
       await fetchModels();
+      if (!destroyed && scrollIntoView) (pickerCard.hidden ? statusEl : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
-    function useSavedSource(row) {
-      showAddDrawer(true, { scroll: true });
+    async function useSavedSource(row) {
       sourceMode = row.authType === 'siwc' ? 'siwc' : 'saved';
       sourceId = row.id;
       baseUrlInput.value = row.baseUrl;
       apiKeyInput.value = '';
       apiKeyInput.placeholder = sourceMode === 'siwc' ? txt('使用 ChatGPT 订阅授权', 'Uses ChatGPT subscription') : txt('使用已保存的密钥', 'Uses saved key');
-      clearModels();
-      return fetchModels();
+      await fetchModels();
+      if (!destroyed) (pickerCard.hidden ? addForm : pickerCard).scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }
 
     function contextControl(row) {
@@ -223,7 +223,7 @@
       input.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
         try {
           const saved = await api.setContext(row.id, Math.round(Number(input.value) * 1000));
-          statusEl.textContent = txt(`${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`, `${row.model} context set to ${saved.contextTokens / 1000}K (restart to apply).`);
+          setStatus(txt(`${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`, `${row.model} context set to ${saved.contextTokens / 1000}K (restart to apply).`));
         } finally { await renderConnections(); }
       }));
       return el('label', { className: 'agy-lab-context', title: txt('上下文大小，重启 Lab 后生效', 'Context window (restart to apply)') },
@@ -238,7 +238,7 @@
       select.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
         try {
           await api.setWireApi(row.id, select.value);
-          statusEl.textContent = txt(`${row.model} 改用 ${select.value === 'responses' ? 'Responses' : 'Chat Completions'} 接口。`, `${row.model} now uses ${select.value === 'responses' ? 'Responses' : 'Chat Completions'}.`);
+          setStatus(txt(`${row.model} 改用 ${select.value === 'responses' ? 'Responses' : 'Chat Completions'} 接口。`, `${row.model} now uses ${select.value === 'responses' ? 'Responses' : 'Chat Completions'}.`));
         } finally { await renderConnections(); }
       }));
       return select;
@@ -250,7 +250,7 @@
       box.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
         try {
           await api.setImageSupport(row.id, box.checked);
-          statusEl.textContent = txt('重启 Lab 后生效。', 'Restart Lab to apply.');
+          setStatus(txt('重启 Lab 后生效。', 'Restart Lab to apply.'));
         } finally { await renderConnections(); }
       }));
       return el('label', { className: 'agy-lab-context' }, box, label);
@@ -264,7 +264,7 @@
         const orchestratorOnly = select.value === 'orchestrator';
         try {
           await api.setOrchestratorOnly(row.id, orchestratorOnly);
-          statusEl.textContent = txt(`重启 Lab 后，${row.model} ${orchestratorOnly ? '只在 Orchestrator 中可选' : '在对话和 Orchestrator 中都可选'}。`, `After restart, ${row.model} is ${orchestratorOnly ? 'Orchestrator-only' : 'available in Chat & Orchestrator'}.`);
+          setStatus(txt(`重启 Lab 后，${row.model} ${orchestratorOnly ? '只在 Orchestrator 中可选' : '在对话和 Orchestrator 中都可选'}。`, `After restart, ${row.model} is ${orchestratorOnly ? 'Orchestrator-only' : 'available in Chat & Orchestrator'}.`));
         } finally { await renderConnections(); }
       }));
       return select;
@@ -285,7 +285,7 @@
         try { await api.setSubscriptionSpeed(row.id, speed.id, enabled); }
         catch (error) { box.checked = !enabled; throw error; }
         probeBtn.hidden = !enabled;
-        statusEl.textContent = txt(`重启 Lab 后将${enabled ? '显示' : '隐藏'} ${row.model} 的 ${speed.label} 版。`, `After restart, ${row.model} ${speed.label} will be ${enabled ? 'shown' : 'hidden'}.`);
+        setStatus(txt(`重启 Lab 后将${enabled ? '显示' : '隐藏'} ${row.model} 的 ${speed.label} 版。`, `After restart, ${row.model} ${speed.label} will be ${enabled ? 'shown' : 'hidden'}.`));
       }));
       return el('div', { className: 'agy-lab-toolbar', style: { gap: '4px' } },
         el('label', { className: 'agy-lab-check', style: { fontSize: '12px' }, title: billingHint }, box, caption),
@@ -303,7 +303,7 @@
       const resetBtn = btn(txt('恢复自动识别', 'Auto-detect'), () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
         await api.setEfforts(row.id, null);
         await renderConnections();
-        statusEl.textContent = txt(`${row.model} 的推理档位已恢复自动识别，重启 Lab 后生效。`, `${row.model} reasoning levels reset to auto (restart to apply).`);
+        setStatus(txt(`${row.model} 的推理档位已恢复自动识别，重启 Lab 后生效。`, `${row.model} reasoning levels reset to auto (restart to apply).`));
       }), 'ghost', { hidden: !row.customEfforts });
       const pop = el('div', { className: 'agy-lab-efforts-pop' }, ...boxes.map(b => b.node), resetBtn);
       pop.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
@@ -312,21 +312,22 @@
         catch (error) { await renderConnections(); throw error; }
         describe(chosen.length);
         resetBtn.hidden = false;
-        statusEl.textContent = txt(`${row.model} 的推理档位已更新，重启 Lab 后生效。`, `${row.model} reasoning levels updated (restart to apply).`);
+        setStatus(txt(`${row.model} 的推理档位已更新，重启 Lab 后生效。`, `${row.model} reasoning levels updated (restart to apply).`));
       }));
       return el('details', { className: 'agy-lab-efforts' }, summary, pop);
     }
 
     async function renderConnections() {
       if (destroyed) return;
-      const rows = await api.list();
+      const rows = (await api.list()).filter(matchesScope);
       if (destroyed) return;
-      titleEl.textContent = rows.length ? txt(`模型 (${rows.length})`, `Models (${rows.length})`) : txt('模型', 'Models');
-      emptyEl.hidden = rows.length > 0;
+      savedCount = rows.length;
+      if (!subscriptionOnly) titleEl.textContent = savedCount ? txt(`API 接入 (${savedCount})`, `API Access (${savedCount})`) : txt('API 接入', 'API Access');
+      listEl.hidden = savedCount === 0;
       listEl.replaceChildren(...rows.map(row => {
         const runTest = mode => void runBusy(txt(`正在测试 ${row.model}…`, `Testing ${row.model}…`), async () => {
           const result = await api.test(row.id, mode).finally(() => { if (row.authType === 'siwc') return refreshSiwcAvailability(); });
-          statusEl.textContent = `${row.model}：${result}`;
+          setStatus(`${row.model}：${result}`);
         });
         const controls = el('div', { className: 'agy-lab-model-controls' });
         for (const speed of row.speedOptions || []) controls.append(speedControl(row, speed, runTest));
@@ -337,7 +338,7 @@
           effortsControl(row),
           contextControl(row),
           el('div', { className: 'agy-lab-model-actions' },
-            btn(txt('获取模型', 'Fetch'), () => void useSavedSource(row), 'ghost'),
+            !subscriptionOnly && btn(txt('获取模型', 'Fetch'), () => void useSavedSource(row), 'ghost'),
             btn(txt('测试对话', 'Test chat'), () => runTest('chat'), 'ghost'),
             btn(txt('测试工具', 'Test tools'), () => runTest('tools'), 'ghost')));
         return el('li', { className: 'agy-lab-row agy-lab-row-col' },
@@ -349,7 +350,7 @@
             btn(txt('移除', 'Remove'), () => void runBusy(txt('正在移除…', 'Removing…'), async () => {
               await api.remove(row.id);
               if (sourceId === row.id) resetSource(false);
-              statusEl.textContent = txt(`已移除 ${row.model}`, `Removed ${row.model}`);
+              setStatus(txt(`已移除 ${row.model}`, `Removed ${row.model}`));
               await renderConnections();
             }), 'ghost danger')),
           controls);
@@ -358,7 +359,7 @@
     }
 
     async function refreshSiwcAvailability() {
-      if (destroyed) return;
+      if (scope !== 'all' || destroyed) return;
       try {
         const list = await api.siwcAccounts();
         hasSiwcSharing = Boolean(list.find(a => a.active)?.sharing);
@@ -384,17 +385,18 @@
     });
     addForm.addEventListener('submit', event => {
       event.preventDefault();
+      if (!selectedModels.size) return;
       const input = { ...sourceInput(), models: availableModels.filter(m => selectedModels.has(m.id)) };
       void runBusy(txt('正在添加模型…', 'Adding models…'), async () => {
         const saved = await api.saveDiscovered(input);
         await renderConnections();
-        showAddDrawer(false, { clearStatus: false });
+        resetSource(false, { clearStatus: false });
         const host = new URL(saved[0].baseUrl);
         const cleartext = host.protocol === 'http:' && !/^(localhost|127\.[\d.]+|\[::1\])$/.test(host.hostname);
-        statusEl.textContent = txt(
+        setStatus(txt(
           `已添加 ${saved.length} 个模型。重启 Antigravity Lab 后生效。`,
           `Added ${saved.length} model(s). Restart Antigravity Lab to apply.`,
-        ) + (cleartext ? txt(' 该地址使用未加密 HTTP，凭据与对话在内网明文传输。', ' Unencrypted HTTP sends keys & messages in cleartext.') : '');
+        ) + (cleartext ? txt(' 该地址使用未加密 HTTP，凭据与对话在内网明文传输。', ' Unencrypted HTTP sends keys & messages in cleartext.') : ''));
       });
     });
 
@@ -405,13 +407,14 @@
     };
     document.addEventListener('click', onDocClick);
 
+    syncVisibility();
     void Promise.all([renderConnections(), refreshSiwcAvailability()]).then(() => {
       if (autoFetchSiwc && hasSiwcSharing && !destroyed) void fetchSiwcModels({ scrollIntoView: true });
-    }).catch(e => { if (!destroyed) statusEl.textContent = cleanError(e); });
+    }).catch(e => { if (!destroyed) setStatus(cleanError(e)); });
 
     return {
       refresh: () => Promise.all([renderConnections(), refreshSiwcAvailability()])
-        .catch(e => { if (!destroyed) statusEl.textContent = cleanError(e); }),
+        .catch(e => { if (!destroyed) setStatus(cleanError(e)); }),
       fetchSiwcModels,
       destroy() {
         destroyed = true;

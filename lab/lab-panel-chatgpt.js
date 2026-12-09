@@ -18,7 +18,7 @@
   const REFRESH_ICON = ['M21 12a9 9 0 1 1-2.64-6.36', 'M21 3v6h-6'];
   const EXTERNAL_ICON = ['M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6', 'M15 3h6v6', 'M10 14L21 3'];
 
-  function mountChatgptAccounts(container, { api = ui.createLabApi(), lang = 'zh-CN', onFetchModels = null, onChanged = null } = {}) {
+  function mountChatgptAccounts(container, { api = ui.createLabApi(), lang = 'zh-CN', includeModels = true, onFetchModels = null, onChanged = null } = {}) {
     if (!api) return { destroy() {}, refresh() {} };
     const txt = makeText(lang);
     let destroyed = false;
@@ -39,7 +39,10 @@
       dataset: { testid: 'agy-lab-chatgpt-open-usage' },
       hidden: true,
     });
-    const modelsBtn = btn(txt('获取订阅模型', 'Fetch models'), () => onFetchModels?.(), '', { hidden: true });
+    const modelsBtn = btn(txt('获取订阅模型', 'Fetch models'), () => {
+      if (onFetchModels) onFetchModels();
+      else void siwcModels?.fetchSiwcModels({ scrollIntoView: true });
+    }, '', { hidden: true });
     const cancelBtn = btn(txt('取消登录', 'Cancel'), () => { void api.siwcCancelSignIn().catch(e => { statusEl.textContent = cleanError(e); }); }, 'ghost', { hidden: true });
     const addBtn = btn('Sign in with ChatGPT', () => void runSignIn(() => api.siwcAdd()), 'primary');
 
@@ -53,8 +56,18 @@
       el('label', { className: 'agy-lab-check' }, bridgeBox, el('span', null, txt('读取本机 Codex 剩余额度', 'Read local Codex remaining quota'))),
       bridgeNote);
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
-    root.append(sectionHead, cardsHost, bridgeBar, statusEl);
+    const modelsSlot = includeModels && !onFetchModels && ui.mountModelsPanel
+      ? el('div', { style: { display: 'contents' } }) : null;
+    root.append(sectionHead, cardsHost, bridgeBar);
+    if (modelsSlot) root.append(modelsSlot);
+    root.append(statusEl);
     container.replaceChildren(root);
+    const siwcModels = modelsSlot ? ui.mountModelsPanel(modelsSlot, { api, lang, scope: 'siwc' }) : null;
+
+    function accountChanged() {
+      void siwcModels?.refresh();
+      onChanged?.();
+    }
 
     const activeAccount = () => accounts.find(a => a.active);
     const accountLabel = a => a.account?.email || a.account?.name || txt('ChatGPT 账号', 'ChatGPT Account');
@@ -70,7 +83,7 @@
       refreshBtn.disabled = busy || refreshingQuota;
       usageBtn.hidden = !hasAccounts;
       usageBtn.disabled = busy;
-      modelsBtn.hidden = !(onFetchModels && activeAccount()?.sharing);
+      modelsBtn.hidden = !((onFetchModels || siwcModels) && activeAccount()?.sharing);
       modelsBtn.disabled = busy;
       cancelBtn.hidden = !signingIn;
       cancelBtn.disabled = false;
@@ -108,7 +121,7 @@
           statusEl.textContent = txt('已完成 ChatGPT 登录。', 'ChatGPT sign-in complete.');
           render();
           await refreshQuota(false);
-          onChanged?.();
+          accountChanged();
         } finally {
           signingIn = false;
           await refreshAccountsOnly();
@@ -181,7 +194,7 @@
           statusEl.textContent = txt(`已切换到 ${accountLabel(acct)}，后续请求使用该账号。`, `Switched to ${accountLabel(acct)}.`);
           render();
           await refreshQuota(false);
-          onChanged?.();
+          accountChanged();
         }), 'ghost'));
       }
       if (acct.status !== 'unreadable') {
@@ -194,7 +207,7 @@
         statusEl.textContent = res.warning || txt(`已移除 ${accountLabel(acct)}。`, `Removed ${accountLabel(acct)}.`);
         render();
         await refreshQuota(false);
-        onChanged?.();
+        accountChanged();
       }), 'ghost danger'));
       return el('div', { className: 'agy-lab-toolbar' }, items);
     }
@@ -283,9 +296,10 @@
     void Promise.all([refreshAccountsOnly(), refreshQuota(false)]);
 
     return {
-      refresh(force = false) { return Promise.all([refreshAccountsOnly(), refreshQuota(force)]); },
+      refresh(force = false) { return Promise.all([refreshAccountsOnly(), refreshQuota(force), siwcModels?.refresh()]); },
       destroy() {
         destroyed = true;
+        siwcModels?.destroy();
         quotaState.clear();
         window.removeEventListener('focus', onFocus);
         if (typeof offQuota === 'function') offQuota();

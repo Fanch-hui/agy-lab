@@ -334,8 +334,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /\['lab','AGY Lab'\]/);
   assert.doesNotMatch(panelsSrc, /\['models',text\('模型','Models'\)\]/);
   assert.equal(panelsSrc.match(/\['quota',globalThis\.__agyLabManaged\?text\('账号与模型','Accounts & Models'\)/g)?.length, 2);
-  assert.match(panelsSrc, /h\(LabModelsHost,\{lang,handleRef:labModelsHandleRef\}\)/);
-  assert.match(panelsSrc, /labModelsHandleRef\.current\.fetchSiwcModels\(\{scrollIntoView:true\}\)/);
+  assert.match(panelsSrc, /h\(LabModelsHost,\{lang,scope:isRemoteSsh\?'all':'api'\}\)/);
   await t.test('legacy Models selection and links open Accounts & Models', () => {
     let savedTab = 'models';
     let requestedTab;

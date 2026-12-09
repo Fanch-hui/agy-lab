@@ -62,9 +62,8 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return fallback?fallback():null;
       return h('div',{ref:hostRef});
     }
-    function LabChatgptAccountsHost({lang,onFetchModels,onChanged,fallback}){
-      const hostRef=R.useRef(null),fetchRef=R.useRef(onFetchModels),changedRef=R.useRef(onChanged);
-      fetchRef.current=onFetchModels;
+    function LabChatgptAccountsHost({lang,onChanged,fallback}){
+      const hostRef=R.useRef(null),changedRef=R.useRef(onChanged);
       changedRef.current=onChanged;
       const hasUi=useLabUiReady('mountChatgptAccounts');
       R.useEffect(()=>{
@@ -72,7 +71,6 @@ function patchPanels(src, replaceOnce) {
         if(!node||!hasUi||!globalThis.__agyLabUi?.mountChatgptAccounts)return;
         const handle=globalThis.__agyLabUi.mountChatgptAccounts(node,{
           lang,
-          onFetchModels:()=>fetchRef.current?.(),
           onChanged:()=>changedRef.current?.()
         });
         return()=>{handle?.destroy?.();};
@@ -80,18 +78,15 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return fallback?fallback():null;
       return h('div',{ref:hostRef});
     }
-    function LabModelsHost({lang,handleRef}){
+    function LabModelsHost({lang,scope='api'}){
       const hostRef=R.useRef(null);
       const hasUi=useLabUiReady('mountModelsPanel');
       R.useEffect(()=>{
         const node=hostRef.current;
         if(!node||!hasUi||!globalThis.__agyLabUi?.mountModelsPanel)return;
-        const autoFetchSiwc=Boolean(globalThis.__agyLabAutoFetchSiwc);
-        globalThis.__agyLabAutoFetchSiwc=false;
-        const handle=globalThis.__agyLabUi.mountModelsPanel(node,{lang,autoFetchSiwc});
-        if(handleRef)handleRef.current=handle;
-        return()=>{if(handleRef&&handleRef.current===handle)handleRef.current=null;handle?.destroy?.();};
-      },[lang,hasUi,handleRef]);
+        const handle=globalThis.__agyLabUi.mountModelsPanel(node,{lang,scope});
+        return()=>{handle?.destroy?.();};
+      },[lang,hasUi,scope]);
       if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载 AGY Lab 模型管理…','Loading AGY Lab models…'));
       return h('div',{ref:hostRef});
     }
@@ -114,8 +109,7 @@ function patchPanels(src, replaceOnce) {
   src = replaceOnce(
     src,
     '      const labSectionTitle=',
-    `      const labModelsHandleRef=R.useRef(null);
-       const labGoogleOverlay=useMemo(()=>({
+    `      const labGoogleOverlay=useMemo(()=>({
         byEmail:new Map(labGoogleAccounts.map(a=>[String(a.email||'').trim().toLowerCase(),a])),
         liveGroups,
         capEmail,
@@ -137,14 +131,10 @@ function patchPanels(src, replaceOnce) {
         }),
         globalThis.__agyLabManaged&&!isRemoteSsh&&h(LabChatgptAccountsHost,{
           lang,
-          onFetchModels:()=>{
-            if(labModelsHandleRef.current?.fetchSiwcModels)void labModelsHandleRef.current.fetchSiwcModels({scrollIntoView:true});
-            else globalThis.__agyLabAutoFetchSiwc=true;
-          },
-          onChanged:()=>{void env.refreshLabQuota?.(true);env.refreshCodexQuota?.(true);void labModelsHandleRef.current?.refresh?.();},
+          onChanged:()=>{void env.refreshLabQuota?.(true);env.refreshCodexQuota?.(true);},
           fallback:renderLabChatgptCards
         }),
-        globalThis.__agyLabManaged&&h(LabModelsHost,{lang,handleRef:labModelsHandleRef}),`,
+        globalThis.__agyLabManaged&&h(LabModelsHost,{lang,scope:isRemoteSsh?'all':'api'}),`,
     'native-panels.js Quotas unified Lab accounts & quota hosts',
   );
 

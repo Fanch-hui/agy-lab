@@ -194,13 +194,8 @@
       const accountsSlot = el('div', null);
       const modelsSlot = el('div', null);
       bodyEl.append(el('div', { className: 'agy-lab-stack' }, accountsSlot, modelsSlot));
-      const modelsMount = ui.mountModelsPanel(modelsSlot, { api, lang });
-      const accountsMount = ui.mountAccountsPanel(accountsSlot, {
-        api,
-        lang,
-        onFetchModels: () => void modelsMount.fetchSiwcModels({ scrollIntoView: true }),
-        onChanged: () => void modelsMount.refresh(),
-      });
+      const accountsMount = ui.mountAccountsPanel(accountsSlot, { api, lang });
+      const modelsMount = ui.mountModelsPanel(modelsSlot, { api, lang, scope: 'api' });
       activeMount = { destroy() { accountsMount.destroy(); modelsMount.destroy(); } };
     } else {
       activeMount = ui.mountEnvPanel(bodyEl, { api, lang, showTools: true });
