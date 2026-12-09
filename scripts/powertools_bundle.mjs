@@ -65,9 +65,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   includeExternalAcp: false,
   extraAcpDirs: [],
   disabledAcpSourceIds: [],
-  betaPromptEnhanceContext: false,
-  betaPromptEnhanceHistory: false,
-  betaPromptEnhanceGlobalRules: false,
   webdavSyncAccountMeta: false,
 });
 
@@ -295,13 +292,13 @@ async function adaptBackendModules(libDir) {
 }
 
 async function adaptFrontendModules(libDir) {
-  // Keep forced quota refresh and side-question fork fallback blocked.
+  // Preserve the native fork restriction and limit forced quota refresh to explicit Lab actions.
   await patchFile(path.join(libDir, 'native-client.js'), src => {
     src = replaceOnce(
       src,
       'const forceRefresh = Boolean(opts?.forceRefresh);',
-      'const forceRefresh = !globalThis.__agyLabManaged && Boolean(opts?.forceRefresh);',
-      'native-client.js disable forced cloud quota refresh',
+      'const forceRefresh = (!globalThis.__agyLabManaged || (opts?.__labManualForce === true && globalThis.__agyLabForceQuotaRefresh === true)) && Boolean(opts?.forceRefresh);',
+      'native-client.js require explicit manual quota refresh',
     );
     return replaceOnce(
       src,
@@ -400,17 +397,24 @@ async function adaptFrontendModules(libDir) {
     );
   });
 
-  // Never force a Google quota refresh or run conflicting upstream startup RPCs.
   await patchFile(path.join(libDir, 'native-ui.js'), src => {
-    for (const [service, args] of [
-      ['svc', 'isForce ? { forceRefresh: true } : {}'],
-      ['adapter', 'isForce ? { forceRefresh: true } : {}'],
-      ['ccs', 'Boolean(isForce)'],
-    ]) {
-      const call = `return ${service}.retrieveUserQuotaSummary(`;
-      src = replaceOnce(src, `${call}${args});`, `${call}!globalThis.__agyLabManaged && ${args});`,
-        `native-ui.js disable forced cloud quota refresh (${service})`);
-    }
+    src = replaceOnce(src, "forceSource = 'manual', preferredAutoSwitchGroup = '' } = {}){",
+      "forceSource = 'manual', preferredAutoSwitchGroup = '', explicitManual = false } = {}){", 'native-ui.js explicit quota action');
+    src = replaceOnce(src, 'refreshAccount(force, { allowAutoSwitch, forceSource, preferredAutoSwitchGroup })',
+      'refreshAccount(force, { allowAutoSwitch, forceSource, preferredAutoSwitchGroup, explicitManual })', 'native-ui.js retain quota action on retry');
+    src = replaceOnce(src, '      const isForce = Boolean(force && !onCooldown);',
+      `      const allowForceRefresh = !globalThis.__agyLabManaged ||
+        (options.labForceQuotaRefresh === true && forceSource === 'manual' && explicitManual === true);
+      const isForce = Boolean(force && allowForceRefresh && !onCooldown);`, 'native-ui.js gate quota force and cooldown');
+    src = replaceOnce(src, 'return adapter.retrieveUserQuotaSummary(isForce ? { forceRefresh: true } : {});',
+      'return adapter.retrieveUserQuotaSummary(isForce ? { forceRefresh: true, ...(globalThis.__agyLabManaged && { __labManualForce: true }) } : {});',
+      'native-ui.js pass explicit quota action to adapter');
+    for (const [before, after] of [
+      ['syncRes = await refreshAccount(true);', 'syncRes = await refreshAccount(true, { explicitManual: true });'],
+      ['void Promise.resolve(refreshAccount(true))', 'void Promise.resolve(refreshAccount(true, { explicitManual: true }))'],
+      ['const shouldForceQuota = Boolean(isForce);', 'const shouldForceQuota = Boolean(isForce && (!globalThis.__agyLabManaged || manualQuota === true));'],
+      ['void refreshAccount(shouldForceQuota).catch', 'void refreshAccount(shouldForceQuota, { explicitManual: manualQuota === true }).catch'],
+    ]) src = replaceOnce(src, before, after, 'native-ui.js label manual quota actions');
     src = replaceOnce(
       src,
       '    function loadProxyStatus() {',

@@ -5,11 +5,16 @@ const LAB_RISKY_RESET = {
   localHtmlPreview: false, includeSafetyMonitor: false, labBackgroundQuotaSync: false,
   betaThinkingTranslate: false, betaActivityTranslate: false, betaSidebarTitleTranslate: false,
   betaComposerPredict: false, betaPromptEnhance: false, webdavEnabled: false,
+  labForceQuotaRefresh: false, betaPromptEnhanceContext: false,
+  betaPromptEnhanceHistory: false, betaPromptEnhanceGlobalRules: false,
 };
 const NON_PORTABLE = [...Object.keys(LAB_RISKY_RESET), 'labRiskyMigrated', 'updateChannel'];
 
 function patchSettings(src, replace) {
-  src = replace(src, '  ...WEBDAV_DEFAULTS,', '  ...WEBDAV_DEFAULTS,\n  labBackgroundQuotaSync: false,\n  labRiskyMigrated: false,', 'risk settings defaults');
+  src = replace(src, '  ...WEBDAV_DEFAULTS,', '  ...WEBDAV_DEFAULTS,\n  labBackgroundQuotaSync: false,\n  labForceQuotaRefresh: false,\n  labRiskyMigrated: false,', 'risk settings defaults');
+  src = replace(src, 'betaPromptEnhanceContext: true,', 'betaPromptEnhanceContext: !globalThis.__agyLabPowertoolsPaths,', 'workspace context defaults off in Lab');
+  src = replace(src, '      return this.set({ ...DEFAULT_SETTINGS });',
+    '      return this.set({ ...DEFAULT_SETTINGS, ...(globalThis.__agyLabPowertoolsPaths && { betaPromptEnhanceContext: false, overviewCodexQuota: true }) });', 'restore Lab defaults');
   src = replace(src, '  return Object.fromEntries(Object.entries(DEFAULT_SETTINGS).map(',
     `  if (globalThis.__agyLabPowertoolsPaths && raw.labRiskyMigrated !== true) {
     effective = { ...effective, ...${JSON.stringify(LAB_RISKY_RESET)}, labRiskyMigrated: false };
@@ -63,7 +68,7 @@ function sanitizeStoredProvider(raw) {`, 'provider encryption helper');
 
 function patchHost(src, replace, disabled) {
   src = replace(src, 'globalThis.__agyDefaultSettings=${JSON.stringify(DEFAULT_SETTINGS)};',
-    'globalThis.__agyDefaultSettings=${JSON.stringify(globalThis.__agyLabPowertoolsPaths ? { ...DEFAULT_SETTINGS, overviewCodexQuota: true, ...' + JSON.stringify(disabled) + ' } : DEFAULT_SETTINGS)};',
+    'globalThis.__agyDefaultSettings=${JSON.stringify(globalThis.__agyLabPowertoolsPaths ? { ...DEFAULT_SETTINGS, overviewCodexQuota: true, betaPromptEnhanceContext: false, ...' + JSON.stringify(disabled) + ' } : DEFAULT_SETTINGS)};',
     'inject effective Lab defaults');
   src = replace(src, 'localHtmlPreview, getSidecarOrigin, getAllowedWorkspaceRoots:',
     'localHtmlPreview, getSidecarOrigin, ensureLocalHtmlPreview, stopLocalHtmlPreview, getAllowedWorkspaceRoots:', 'preview services');
@@ -95,6 +100,77 @@ function patchHost(src, replace, disabled) {
     ['providers: removedRes.providers,','providers: removedRes.providers.map(toPublicAiProvider),'],
   ]) src = replace(src, before, after, 'sanitize provider RPC reply');
   return src;
+}
+
+function patchEnhancementWorkspace(src, replace) {
+  src = replace(src, "import { dirname, join, resolve } from 'node:path';",
+    "import { dirname, isAbsolute, join, resolve } from 'node:path';", 'verify absolute workspace roots');
+  src = replace(src, 'const resolveClientWorkspaceRoots = async (client, target, resolveHostFn) => {',
+    'const resolveClientWorkspaceRoots = async (client, target, resolveHostFn, { nativeOnly = false, contextId } = {}) => {', 'scope enhancement workspace discovery');
+  src = replace(src, 'const extCtx = target?.id ? externalWindowContexts.get(target.id) : null;',
+    'const extCtx = !nativeOnly && target?.id ? externalWindowContexts.get(target.id) : null;', 'exclude renderer-submitted workspace observations');
+  src = replace(src, "        returnByValue: true\n      });\n      const val = evalRes?.result?.value;",
+    "        returnByValue: true, contextId\n      });\n      const val = evalRes?.result?.value;", 'bind workspace query to the calling window context');
+  return replace(src, '  const disposeOfficeOnAllClients = () => {',
+    `  const canonicalWorkspaceDir = async input => {
+    try {
+      const value = input.startsWith('file://') ? fileURLToPath(input) : input;
+      if (!isAbsolute(value)) return '';
+      const canonical = await fsp.realpath(resolve(value));
+      return (await fsp.stat(canonical)).isDirectory() ? canonical : '';
+    } catch { return ''; }
+  };
+  const verifyEnhancementWorkspace = async (client, target, resolveHostFn, contextId, requested) => {
+    const roots = await resolveClientWorkspaceRoots(client, target, resolveHostFn, { nativeOnly: true, contextId });
+    const active = (await Promise.all(roots.filter(value => typeof value === 'string').map(canonicalWorkspaceDir))).filter(Boolean);
+    if (!requested.length) return active[0] || '';
+    const supplied = await Promise.all(requested.map(canonicalWorkspaceDir));
+    const normalize = value => platform === 'win32' ? value.toLowerCase() : value;
+    return active.find(root => supplied.every(value => value && normalize(value) === normalize(root))) || '';
+  };
+  const disposeOfficeOnAllClients = () => {`, 'match only exact canonical native workspace roots');
+}
+
+function patchEnhancementHost(src, replace) {
+  src = patchEnhancementWorkspace(src, replace);
+  src = replace(src, '                  const forwardedTurns = allowHistory && Array.isArray(request.turns) ? request.turns : [];',
+    `                  const forwardedTurns = allowHistory && Array.isArray(request.turns) ? request.turns : [];
+                  const allowGlobalRules = liveCur.betaPromptEnhanceGlobalRules === true;
+                  const requestedPaths = [request.workspacePath, request.workspaceUri]
+                    .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim());
+                  const verifiedWorkspacePath = labMode && canReadLocalWorkspace
+                    ? await verifyEnhancementWorkspace(client, client.targetInfo || target, resolveHost, event.params.executionContextId, requestedPaths)
+                    : '';
+                  const verifyConsent = () => {
+                    const latest = settings.get();
+                    return latest.enabled === true && latest.betaPromptEnhance === true &&
+                      (!allowContext || latest.betaPromptEnhanceContext === true) &&
+                      (!allowHistory || latest.betaPromptEnhanceHistory === true) &&
+                      (!allowGlobalRules || latest.betaPromptEnhanceGlobalRules === true);
+                  };`, 'authorize prompt sources before collecting context');
+  src = replace(src, `                    workspaceUri: canReadLocalWorkspace && typeof request.workspaceUri === 'string' ? request.workspaceUri : '',
+                    workspacePath: canReadLocalWorkspace && typeof request.workspacePath === 'string' ? request.workspacePath : '',`,
+    `                    workspaceUri: !labMode && canReadLocalWorkspace && typeof request.workspaceUri === 'string' ? request.workspaceUri : '',
+                    workspacePath: labMode ? verifiedWorkspacePath : (canReadLocalWorkspace && typeof request.workspacePath === 'string' ? request.workspacePath : ''),`, 'forward only the verified workspace in Lab');
+  return replace(src, '                    includeGlobalRules: liveCur.betaPromptEnhanceGlobalRules === true,',
+    '                    includeGlobalRules: allowGlobalRules,\n                    verifyConsent: labMode ? verifyConsent : undefined,', 'check live consent just before dispatch');
+}
+
+function patchPromptEnhancer(src, replace) {
+  src = replace(src, '    for (const relName of GLOBAL_RULE_RELATIVE_FILES) {',
+    `    const ruleFiles = globalThis.__agyLabPowertoolsPaths ? [join('.gemini', 'GEMINI.md')] : GLOBAL_RULE_RELATIVE_FILES;
+    for (const relName of ruleFiles) {`, 'limit Lab global context to the shared rule file');
+  src = replace(src, '        if (!lstatSync(ruleDir).isDirectory()) continue;',
+    `        if (!lstatSync(ruleDir).isDirectory()) continue;
+        if (globalThis.__agyLabPowertoolsPaths && !lstatSync(join(ruleDir, basename(relName))).isFile()) continue;`,
+    'do not follow redirected Lab global rules');
+  src = replace(src, '    execFileFn = execFile,\n    signal\n  } = {}) {', '    execFileFn = execFile,\n    verifyConsent,\n    signal\n  } = {}) {', 'accept host consent check');
+  return replace(src, '    try {\n      const raw = await completeText({',
+    `    if (verifyConsent && !verifyConsent()) {
+      return { ok: false, aborted: true, enhanced: '', code: 'disabled', error: 'Prompt enhancement settings changed' };
+    }
+    try {
+      const raw = await completeText({`, 'do not send the prompt after consent changes');
 }
 
 function patchWebdavConsent(src, replace) {
@@ -204,19 +280,13 @@ export async function adaptRiskyBackend(libDir, { patchFile, replaceOnce, labDis
   await patch('ai-providers-store.mjs', src => patchProviders(src, replaceOnce));
   await patch('safety-monitor.mjs', src => replaceOnce(src, '    if (includeCliUsage) {',
     '    if (false && includeCliUsage) {', 'only read Lab safety monitor logs'));
-  await patch('prompt-enhancer.mjs', src => replaceOnce(src, '    const contextBundle = await collectWorkspaceContext({',
-    `    if (globalThis.__agyLabPowertoolsPaths) {
-      includeContext = false;
-      includeHistory = false;
-      includeGlobalRules = false;
-    }
-    const contextBundle = await collectWorkspaceContext({`, 'Lab prompt enhancement only sends the draft'));
+  await patch('prompt-enhancer.mjs', src => patchPromptEnhancer(src, replaceOnce));
   await patch('ai-provider.mjs', src => replaceOnce(src, '      const nextUrl = new URL(location, currentUrl);',
     `      const nextUrl = new URL(location, currentUrl);
       if (nextUrl.origin !== currentUrl.origin) throw new Error('AI endpoint cannot redirect to another origin');`, 'do not redirect AI requests across origins'));
   await patch('webdav-client.mjs', src => patchWebdavClient(src, replaceOnce));
   await patch('webdav-sync.mjs', src => patchWebdav(src, replaceOnce));
-  await patch('native-host.mjs', src => patchHost(src, replaceOnce, labDisabledSettings));
+  await patch('native-host.mjs', src => patchEnhancementHost(patchHost(src, replaceOnce, labDisabledSettings), replaceOnce));
 }
 
 function patchProviderEditor(src, replace) {
@@ -229,16 +299,27 @@ function patchProviderEditor(src, replace) {
     "placeholder:provider?.hasApiKey?text('已安全保存；留空保留，修改地址需重填','Saved securely; leave blank to keep. Re-enter for a new endpoint.'):text('粘贴 API 密钥','Paste API key'),\n                  value:apiKey,", 'saved provider key placeholder');
 }
 
+function patchEnhancementCopy(src, replace) {
+  for (const [key, label, copy] of [
+    ['betaPromptEnhance', "text('输入框提示词增强','Prompt enhancement')",
+      "text('默认只发送当前草稿。下方选项会把所选上下文一并发送给配置的 AI 供应商。','Only the draft is sent by default. The options below send extra context to the configured AI provider.')"],
+    ['betaPromptEnhanceContext', "text('注入项目规则与工作区上下文','Include project rules & workspace context')",
+      "text('默认关闭。仅附带当前窗口已验证工作区的项目规则、目录概况、技术栈和 Git 变更路径。','Off by default. Includes project rules, directory overview, tech stack and Git status paths only from the verified workspace in this window.')"],
+    ['betaPromptEnhanceGlobalRules', "text('同时读取用户级全局规则','Also read user global rules')",
+      "text('默认关闭。仅附带 Lab 共享的 ~/.gemini/GEMINI.md 中经脱敏和截断的规则。','Off by default. Only includes redacted, length-capped rules from Lab’s shared ~/.gemini/GEMINI.md.')"],
+  ]) {
+    const control = `${key === 'betaPromptEnhance' ? 'toggle' : 'subToggle'}('${key}',${label},text(`;
+    src = replace(src, control, `${control.slice(0, -5)}globalThis.__agyLabManaged?${copy}:text(`, 'describe Lab prompt enhancer data scope');
+  }
+  return replace(src, "options.betaPromptEnhanceContext!==false&&subToggle('betaPromptEnhanceHistory',",
+    "(globalThis.__agyLabManaged?options.betaPromptEnhanceContext===true:options.betaPromptEnhanceContext!==false)&&subToggle('betaPromptEnhanceHistory',",
+    'only offer history when project context is enabled');
+}
+
 function patchRiskySections(src, replace) {
   src = replace(src, "['webdavSyncI18n','i18n'],['webdavSyncAccountMeta','accounts']];",
     "['webdavSyncI18n','i18n'],...(globalThis.__agyLabManaged?[]:[['webdavSyncAccountMeta','accounts']])];", 'hide account metadata sync');
-  for (const [before, after] of [
-    ["                    subToggle('betaPromptEnhanceContext',", "                    !globalThis.__agyLabManaged&&subToggle('betaPromptEnhanceContext',"],
-    ["                    options.betaPromptEnhanceContext!==false&&subToggle('betaPromptEnhanceHistory',", "                    !globalThis.__agyLabManaged&&options.betaPromptEnhanceContext!==false&&subToggle('betaPromptEnhanceHistory',"],
-    ["                    subToggle('betaPromptEnhanceGlobalRules',", "                    !globalThis.__agyLabManaged&&subToggle('betaPromptEnhanceGlobalRules',"],
-  ]) src = replace(src, before, after, 'hide filesystem and history forwarding');
-  src = replace(src, "toggle('betaPromptEnhance',text('输入框提示词增强','Prompt enhancement'),text(",
-    "toggle('betaPromptEnhance',text('输入框提示词增强','Prompt enhancement'),globalThis.__agyLabManaged?text('将当前草稿发给选定模型进行改写，不读取工作区文件、历史或全局规则。','Send the current draft to the selected model for rewriting, without reading workspace files, history, or global rules.'):text(", 'draft-only help text');
+  src = patchEnhancementCopy(src, replace);
   src = replace(src, "?['general','lab','beams','features','system']:",
     "?['general','lab','beams','features','system','risky']:", 'Lab risk category');
   src = replace(src, "...(globalThis.__agyLabManaged?[]:[['beta',text('高级功能','Advanced')]])",
@@ -262,7 +343,9 @@ function patchRiskySections(src, replace) {
         const local=pick('localHtmlPreview');
         const protocol=[pick('stageUpdates'),pick('efficientIO'),
           option('labBackgroundQuotaSync',text('后台刷新 Google 额度','Refresh Google quota in the background'),
-            text('开启后会定期请求额度；仍不发起强制刷新。','Periodically request quota without forcing a refresh.')),
+            text('定期刷新显示的额度，不发送强制刷新请求。','Periodically update the displayed quota without forcing a refresh.')),
+          option('labForceQuotaRefresh',text('手动强制刷新 Google 额度','Manual forced Google quota refresh'),
+            text('默认关闭。开启后，手动点击刷新可向 Google 请求实时额度；不用于后台刷新，也不会绕过额度限制。','Off by default. Clicking Refresh can request live quota from Google. Background refreshes and quota limits are unchanged.')),
           ...context.items];
         const hidden=new Set(['accounts-switch','accounts-proxy','system-macos','system-sync','system-context','system-webdav','beta-translate','beta-assist','beta-ai-model','beta-companion-mods']);
         const blocked=new Set(['autoAllow','contextRing','composerQuota','externalSubagents','extraUsageSources']);
@@ -277,7 +360,7 @@ function patchRiskySections(src, replace) {
           },icon('warning',16,{'aria-hidden':true}),text(
             '以下功能涉及改写请求或外部请求，默认关闭，请谨慎使用',
             'The following features modify requests or make external requests. They are off by default; use with caution.'))},
-          group('risky-protocol',text('请求与额度','Requests and quota'),protocol,['stageUpdates','efficientIO','labBackgroundQuotaSync',...context.resetKeys]),
+          group('risky-protocol',text('请求与额度','Requests and quota'),protocol,['stageUpdates','efficientIO','labBackgroundQuotaSync','labForceQuotaRefresh',...context.resetKeys]),
           group('risky-local',text('本地预览','Local preview'),[local],['localHtmlPreview']),
           ...move('beta-translate'),{...assist,category:'risky',items:assist.items.filter(it=>!blocked.has(it.id)),
             resetKeys:assist.resetKeys.filter(k=>!k.startsWith('external'))},...move('beta-ai-model'),
@@ -291,6 +374,10 @@ function patchRiskySections(src, replace) {
 
 export async function adaptRiskyFrontend(libDir, { patchFile, replaceOnce }) {
   await patchFile(path.join(libDir, 'native-ui.js'), src => {
+    const syncForce = 'globalThis.__agyLabForceQuotaRefresh = options.labForceQuotaRefresh === true;';
+    const initialOptions = '    let options = { ...defaults,...globalThis.__agyInitialSettings }, settingsLoaded = false;';
+    src = replaceOnce(src, initialOptions, `${initialOptions}\n    ${syncForce}`, 'initialize manual force preference');
+    src = replaceOnce(src, '    const applyOptions=()=>{', `    const applyOptions=()=>{${syncForce}`, 'sync manual force preference');
     src = replaceOnce(src, '    function needsBackgroundQuotaSync() {',
       `    const canSyncBackgroundQuota = () => !globalThis.__agyLabManaged || options.labBackgroundQuotaSync === true;
     function needsBackgroundQuotaSync() {

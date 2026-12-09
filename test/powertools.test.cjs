@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -370,14 +371,23 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.ok(panelsSrc.includes('agy-lab-risky-banner'));
   assert.ok(panelsSrc.includes("['risky',text('实验与风险','Experimental & Risky')]"));
 
-  // The native branch restriction and the force-refresh guard are unchanged.
   const clientSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-client.js'), 'utf8');
   assert.match(clientSrc, /if \(globalThis\.__agyLabManaged\) allowSideQuestionFallback = false;/);
-  assert.match(clientSrc, /const forceRefresh = !globalThis\.__agyLabManaged && Boolean\(opts\?\.forceRefresh\)/);
+  assert.match(clientSrc, /opts\?\.__labManualForce === true && globalThis\.__agyLabForceQuotaRefresh === true/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
-  assert.match(uiSrc, /svc\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
-  assert.match(uiSrc, /adapter\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && isForce \? \{ forceRefresh: true \} : \{\}\)/);
-  assert.match(uiSrc, /ccs\.retrieveUserQuotaSummary\(!globalThis\.__agyLabManaged && Boolean\(isForce\)\)/);
+  const quotaGate = uiSrc.match(/const allowForceRefresh = [\s\S]+?const isForce = [^;]+;/)?.[0];
+  assert.ok(quotaGate);
+  for (const [enabled, source, explicit, cooldown, expected] of [
+    [false, 'manual', true, false, false], [true, 'manual', true, false, true],
+    [true, 'manual', true, true, false], [true, 'manual', false, false, false],
+    [true, 'auto-switch', false, false, false], [true, 'account-change', false, false, false],
+  ]) {
+    assert.equal(vm.runInNewContext(`${quotaGate}\nisForce`, {
+      __agyLabManaged: true, options: { labForceQuotaRefresh: enabled }, force: true,
+      forceSource: source, explicitManual: explicit, onCooldown: cooldown,
+    }), expected);
+  }
+  assert.ok(uiSrc.includes('refreshAccount(shouldForceQuota, { explicitManual: manualQuota === true })'));
   assert.match(uiSrc, /ContextDetails, \{ data, extrasOnly: true \}/);
   assert.match(uiSrc, /const showContext = Boolean\(!globalThis\.__agyLabManaged && hasConversation && options\.contextRing\);/);
   assert.match(uiSrc, /const showQuota = Boolean\(!globalThis\.__agyLabManaged && options\.composerQuota && resolvedQuotaItems\.length\);/);
@@ -405,7 +415,10 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.ok(readBundle('safety-monitor.mjs').includes('if (false && includeCliUsage)'));
   assert.ok(readBundle('ai-provider.mjs').includes('AI endpoint cannot redirect to another origin'));
 
+  const newOptIns = { labForceQuotaRefresh: true, betaPromptEnhanceContext: true,
+    betaPromptEnhanceHistory: true, betaPromptEnhanceGlobalRules: true };
   const riskOn = {
+    ...newOptIns,
     stageUpdates: true, efficientIO: true, contextLimit: 500000, sessionContextLimit: true,
     labBackgroundQuotaSync: true, localHtmlPreview: true, includeSafetyMonitor: true,
     betaThinkingTranslate: true, betaActivityTranslate: true, betaSidebarTitleTranslate: true,
@@ -415,7 +428,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const userData = path.join(dir, 'AGY Lab');
   const labSettingsFile = path.join(userData, 'powertools', 'settings.json');
   fs.mkdirSync(path.dirname(labSettingsFile), { recursive: true });
-  fs.writeFileSync(labSettingsFile, JSON.stringify({ betaThinkingTranslate: true, betaActivityTranslate: true, webdavEnabled: true }));
+  fs.writeFileSync(labSettingsFile, JSON.stringify({ ...newOptIns, betaThinkingTranslate: true, betaActivityTranslate: true, webdavEnabled: true }));
   const prevPaths = globalThis.__agyLabPowertoolsPaths;
   t.after(() => {
     if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
@@ -458,6 +471,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       ],
     },
   };
+  const activeWorkspace = path.join(dir, 'active-project');
   const hub = makeFakeContents({
     id: 7,
     session: defaultSession,
@@ -466,6 +480,9 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     evalImpl: script => {
       if (script.includes('const isHub=')) {
         return { ua: 'AGYLab/0.9.6', isHub: true, sshKind: '', sshHost: '', title: 'AGY Lab' };
+      }
+      if (script.includes('ad.workspaceUris()')) {
+        return { cid: 'synthetic-conversation', uris: [pathToFileURL(activeWorkspace).href] };
       }
       if (script.includes('globalThis.__agyLabManaged=')) {
         injectedSource = script;
@@ -531,12 +548,20 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     return replies.get(id);
   };
 
-  const { sanitizeImportedSettings } = await importBundle('settings.mjs');
+  const { sanitizeImportedSettings, createSettingsStore, normalizeSettings } = await importBundle('settings.mjs');
   const imported = sanitizeImportedSettings({ format: 'agy-powertools-settings', schemaVersion: 1,
     settings: { ...riskOn, language: 'en', labRiskyMigrated: true, updateChannel: 'beta' } });
   assert.deepEqual(imported.patch, { language: 'en' });
 
-  const settings = (await importBundle('settings.mjs')).createSettingsStore(path.dirname(labSettingsFile));
+  const fresh = createSettingsStore(path.join(dir, 'fresh-settings'));
+  for (const candidate of [fresh.get(), normalizeSettings({ labRiskyMigrated: true })]) {
+    for (const key of Object.keys(newOptIns)) assert.equal(candidate[key], false, key);
+  }
+  fresh.set(newOptIns);
+  const reset = fresh.reset();
+  for (const key of Object.keys(newOptIns)) assert.equal(reset[key], false, key);
+
+  const settings = createSettingsStore(path.dirname(labSettingsFile));
   const before = settings.get();
   for (const key of Object.keys(riskOn)) assert.equal(before[key], key === 'contextLimit' ? 0 : false, key);
   assert.equal(before.labRiskyMigrated, false);
@@ -545,10 +570,10 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     'multiAccount', 'accountSwitcher', 'autoSwitchAccount', 'proxyEnabled', 'macAutoRelaunch',
     'autoCheckUpdates', 'autoInstallUpdates', 'externalSubagents', 'autoAllow', 'contextRing',
     'composerQuota', 'syncEnabled', 'includeCliUsage', 'includeT3Acp', 'includeOrcaAcp', 'includeExternalAcp',
-    'betaPromptEnhanceContext', 'betaPromptEnhanceHistory', 'betaPromptEnhanceGlobalRules',
   ];
   const optIns = { ...riskOn };
   delete optIns.webdavEnabled;
+  optIns.betaPromptEnhanceGlobalRules = false; // Never read real profile rules in this fixture.
   const saved = await callRpc('settings.set', { settings: {
     ...optIns, ...Object.fromEntries(blocked.map(key => [key, true])), language: 'en',
     compact: false, proxyUrl: 'http://127.0.0.1:7890', syncDir: '/tmp/sync', syncSshHosts: 'my-server',
@@ -562,6 +587,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(saved.syncSshHosts, '');
   assert.equal(saved.labRiskyMigrated, true);
   for (const [key, value] of Object.entries(optIns)) assert.equal(settings.get()[key], value, key);
+  assert.equal((await callRpc('settings.set', { settings: { betaPromptEnhanceGlobalRules: true } })).betaPromptEnhanceGlobalRules, true);
+  await callRpc('settings.set', { settings: { betaPromptEnhanceGlobalRules: false } });
   assert.equal(fs.existsSync(path.join(userData, 'gemini', 'agy-lab', 'plugin_data', 'agy-powertools')), false);
   // Keep remote features disabled for unrelated assertions; no real services are exercised.
   await callRpc('settings.set', { settings: { betaThinkingTranslate: false, betaActivityTranslate: false,
@@ -737,6 +764,63 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   await callRpc('settings.set', { settings: { localHtmlPreview: false } });
   await assert.rejects(fetch(preview.url));
   assert.equal((await callRpc('htmlPreview.register', { filePath })).errorCode, 'HTML_PREVIEW_DISABLED');
+
+  await t.test('prompt enhancement only sends opted-in and verified context', async check => {
+    const { collectWorkspaceContext, createPromptEnhancer } = await importBundle('prompt-enhancer.mjs');
+    const home = path.join(dir, 'test-home');
+    for (const name of ['.gemini/GEMINI.md', '.gemini/AGENTS.md', '.claude/CLAUDE.md', '.agents/AGENTS.md', '.codex/AGENTS.md']) {
+      const file = path.join(home, name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, name === '.gemini/GEMINI.md' ? 'Shared rule canary' : 'Excluded rule canary');
+    }
+    const { globalRules } = await collectWorkspaceContext({ home, includeContext: false, includeGlobalRules: true });
+    assert.deepEqual(globalRules, [{ name: '~/.gemini/GEMINI.md', content: 'Shared rule canary' }]);
+    let sent = false;
+    const declined = await createPromptEnhancer().enhance({
+      draft: 'Improve this test prompt', includeContext: false,
+      aiConfig: { model: 'fixture', provider: 'openai', baseUrl: 'http://127.0.0.1:1' },
+      verifyConsent: () => false, fetcher: async () => { sent = true; throw new Error('Unexpected dispatch'); },
+    });
+    assert.equal(declined.code, 'disabled');
+    assert.equal(sent, false);
+
+    const outside = path.join(dir, 'outside-project');
+    for (const [workspace, text] of [[activeWorkspace, 'Active workspace canary'], [outside, 'Unapproved workspace canary']]) {
+      fs.mkdirSync(workspace, { recursive: true });
+      fs.writeFileSync(path.join(workspace, 'AGENTS.md'), text);
+    }
+    let body = '';
+    const server = http.createServer(async (req, res) => {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      body = Buffer.concat(chunks).toString('utf8');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'Improved fixture prompt' } }] }));
+    });
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+    check.after(() => new Promise(resolve => server.close(resolve)));
+    const provider = await callRpc('beta.providerSave', { provider: { name: 'Local prompt fixture',
+      protocol: 'openai', baseUrl: `http://127.0.0.1:${server.address().port}/v1` } });
+    assert.equal(provider.ok, true, provider.error);
+    await callRpc('settings.set', { settings: { betaPromptEnhance: true, betaPromptEnhanceContext: true,
+      betaPromptEnhanceHistory: true, betaAiEnhanceModel: `${provider.provider.id}::fixture` } });
+    const enhance = async workspacePath => {
+      body = '';
+      const reply = await callRpc('beta.enhancePrompt', {
+        conversationId: 'synthetic-conversation', workspacePath, draft: 'Improve this test prompt',
+        includeHistory: true, turns: [{ user: 'Recent conversation canary', assistant: 'A prior fixture reply' }],
+      });
+      assert.equal(reply.ok, true, reply.error);
+      return body;
+    };
+    const denied = await enhance(outside);
+    assert.ok(!denied.includes('Unapproved workspace canary'));
+    assert.ok(!denied.includes('Active workspace canary'));
+    const allowed = await enhance(activeWorkspace);
+    assert.ok(allowed.includes('Active workspace canary'));
+    assert.ok(allowed.includes('Recent conversation canary'));
+    await callRpc('settings.set', { settings: { betaPromptEnhance: false } });
+  });
 
   // Custom CSS persists strictly inside Lab's dataDir.
   const cssRes = await callRpc('customCss.set', { css: 'body { color: inherit; }' });
