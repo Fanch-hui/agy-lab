@@ -357,47 +357,67 @@ test('does not execute a tool call from a token-limited incomplete response', as
   assert.equal(chunks[0].candidates[0].finishReason, 'MAX_TOKENS');
 });
 
-test('sends compatible providers plain Responses requests and skips what cannot be replayed', async context => {
+function providerMessage(text, id) {
+  return { id, type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text }] };
+}
+
+function providerReadCall(number, args) {
+  return { id: `fc_${number}`, type: 'function_call', call_id: `call_${number}`, name: 'read_file', arguments: args };
+}
+
+function readResult(text) {
+  return { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: text } }] };
+}
+
+function providerResult(number, output) {
+  return { type: 'function_call_output', call_id: `call_${number}`, output };
+}
+
+test('replays compatible Responses history when the host omits or rewrites commentary', async context => {
   const received = [];
-  const baseUrl = await serverFor(async (request, response) => {
-    const body = [];
-    for await (const chunk of request) body.push(chunk);
-    received.push(JSON.parse(Buffer.concat(body).toString()));
-    sendEvents(response, [
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{ "path": "b.txt" }');
+  const replies = [[
+    { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: '想一想' }] },
+    { id: 'ws_1', type: 'web_search_call', status: 'completed' },
+    providerMessage('先读文件。', 'msg_1'), first,
+  ], [providerMessage('再读一个。', 'msg_2'), second], [providerMessage('完成。', 'msg_3')]];
+  mockUpstream(context, (url, options) => {
+    assert.equal(url, 'https://compatible.example/v1/responses');
+    received.push(JSON.parse(options.body));
+    const response = { status: 'completed', output: replies.shift() };
+    if (received.length !== 1) return Response.json(response);
+    return subscriptionSse([
       { type: 'response.reasoning_text.delta', delta: '想一想' },
-      { type: 'response.completed', response: { status: 'completed', output: [
-        { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: '想一想' }] },
-        { id: 'ws_1', type: 'web_search_call', status: 'completed' },
-        { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"a.txt"}' },
-      ] } },
-    ]);
-  }, context);
-  const connection = { baseUrl, model: 'glm-5.3', apiKey: 'provider-key', wireApi: 'responses' };
-  const request = {
-    contents: [{ role: 'user', parts: [{ text: 'Read a.txt.' }] }],
-    tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
+      { type: 'response.completed', response },
+    ].map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  });
+  const connection = { baseUrl: 'https://compatible.example/v1', model: 'glm-5.3', wireApi: 'responses' };
+  const contents = [{ role: 'user', parts: [{ text: 'Read the files.' }] }];
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const send = async () => {
+    const chunks = [];
+    await generateResponses({ connection, request: { contents, tools }, serviceTier: 'fast', cache: { key: 'agy-lab-test' },
+      onChunk: chunk => chunks.push(chunk) });
+    return replyParts(chunks);
   };
-  const chunks = [];
-  await generateResponses({ connection, request, serviceTier: 'fast', cache: { key: 'agy-lab-test' },
-    onChunk: chunk => chunks.push(chunk) });
+  const [thought, , firstPart] = await send();
   assert.equal(received[0].include, undefined);
   assert.equal(received[0].prompt_cache_key, undefined);
   assert.equal(received[0].service_tier, undefined);
   assert.equal(received[0].store, false);
-  assert.deepEqual(chunks[0].candidates[0].content.parts[0], { text: '想一想', thought: true });
-  const call = chunks[1].candidates[0].content.parts[0];
-  assert.deepEqual(call.functionCall, { id: 'call_1', name: 'read_file', args: { path: 'a.txt' } });
+  assert.deepEqual(thought, { text: '想一想', thought: true });
+  assert.deepEqual(firstPart.functionCall, { id: 'call_1', name: 'read_file', args: { path: 'a.txt' } });
+  delete firstPart.functionCall.id;
+  contents.push({ role: 'model', parts: [firstPart] }, readResult('file A'));
+  const [, secondPart] = await send();
+  delete secondPart.functionCall.id;
+  contents.push({ role: 'model', parts: [{ text: '宿主保留的说明。' }, secondPart] }, readResult('file B'));
+  await send();
 
-  delete call.functionCall.id;
-  await generateResponses({
-    connection, onChunk: () => {},
-    request: { ...request, contents: [...request.contents, { role: 'model', parts: [call] }, { role: 'user', parts: [{
-      functionResponse: { name: 'read_file', response: { content: 'text' } },
-    }] }] },
-  });
-  assert.deepEqual(received[1].input.slice(-2), [
-    { id: 'fc_1', type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{"path":"a.txt"}' },
-    { type: 'function_call_output', call_id: 'call_1', output: '{"content":"text"}' },
+  assert.deepEqual(received[1].input, [{ role: 'user', content: 'Read the files.' }, first, providerResult(1, 'file A')]);
+  assert.deepEqual(received[2].input, [
+    ...received[1].input, { role: 'assistant', content: '宿主保留的说明。' }, second, providerResult(2, 'file B'),
   ]);
 });
 
@@ -409,22 +429,60 @@ test('states host updates to compatible providers as a user message', () => {
   assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
 });
 
-test('replays a reply that continued after a rejected tool call and reached the host as one message', () => {
-  const call = { type: 'function_call', call_id: 'call_1', name: 'read_file', arguments: '{}' };
-  const prefix = [{ type: 'reasoning', encrypted_content: 'state' },
-    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Reading instead.' }] }];
+function signedReadCall(call, prefix) {
   const thoughtSignature = Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64');
-  const history = text => ({ contents: [
-    { role: 'user', parts: [{ text: 'Go.' }] },
-    { role: 'model', parts: [...text.map(part => ({ text: part })), { functionCall: { id: 'call_1', name: 'read_file', args: {} }, thoughtSignature }] },
-    { role: 'user', parts: [{ functionResponse: { id: 'call_1', name: 'read_file', response: {} } }] },
-  ] });
-  const connection = { model: 'gpt-6.2-sol', authType: 'siwc' };
-  assert.deepEqual(requestFor(connection, history(['I will edit. ', 'Reading instead.']), 'low').input, [
-    { role: 'user', content: 'Go.' }, { role: 'assistant', content: 'I will edit. ' },
-    ...prefix, call, { type: 'function_call_output', call_id: 'call_1', output: '{}' },
+  return { functionCall: { name: call.name, args: JSON.parse(call.arguments) }, thoughtSignature };
+}
+
+function subscriptionInput(contents) {
+  return requestFor({ model: 'gpt-6.2-sol', authType: 'siwc' }, { contents }, 'low').input;
+}
+
+test('replays a reply that continued after a rejected tool call and preserves host text on mismatch', () => {
+  const call = providerReadCall(1, '{}');
+  const reasoning = { type: 'reasoning', encrypted_content: 'state' };
+  const commentary = providerMessage('Reading instead.', 'msg_1');
+  const signed = signedReadCall(call, [reasoning, commentary]);
+  const user = { role: 'user', content: 'Go.' };
+  const input = (...text) => subscriptionInput([
+    { role: 'user', parts: [{ text: user.content }] },
+    { role: 'model', parts: [...text.map(part => ({ text: part })), signed] }, readResult('{}'),
   ]);
-  assert.throws(() => requestFor(connection, history(['Something else.']), 'low'), /Cannot replay/);
+  assert.deepEqual(input('I will edit. ', 'Reading instead.'), [
+    user, { role: 'assistant', content: 'I will edit. ' }, reasoning, commentary, call, providerResult(1, '{}'),
+  ]);
+  assert.deepEqual(input('Something else.'), [
+    user, { role: 'assistant', content: 'Something else.' }, reasoning, call, providerResult(1, '{}'),
+  ]);
+});
+
+test('matches normalized commentary across provider fragments and host message boundaries', () => {
+  const call = providerReadCall(1, '{}');
+  const prefix = [{ type: 'reasoning', encrypted_content: 'state' },
+    providerMessage('先读\n', 'msg_1'), providerMessage('再检查。', 'msg_2')];
+  const earlier = '之前的说明。\r\n';
+  for (const texts of [[`${earlier}先读\r\n再检查。 \t\r\n`], [`${earlier}先读\r`, '\n再', '检查。 \t\r\n']]) {
+    const host = texts.map(text => ({ role: 'model', parts: [{ text }] }));
+    host.at(-1).parts.push(signedReadCall(call, prefix));
+    assert.deepEqual(subscriptionInput([...host, readResult('{}')]), [
+      { role: 'assistant', content: earlier }, ...prefix, call, providerResult(1, '{}'),
+    ]);
+  }
+});
+
+test('preserves each signed call and result when the host merges calls and omits commentary', () => {
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{"path":"b.txt"}');
+  const reasoning = { type: 'reasoning', encrypted_content: 'first state' };
+  const nextReasoning = { type: 'reasoning', encrypted_content: 'second state' };
+  const hostText = '宿主保留的说明。';
+  const parts = [{ text: hostText },
+    signedReadCall(first, [reasoning, providerMessage('Read A.', 'msg_1')]),
+    signedReadCall(second, [nextReasoning, providerMessage('Read B.', 'msg_2')])];
+  assert.deepEqual(subscriptionInput([{ role: 'model', parts }, readResult('file A'), readResult('file B')]), [
+    { role: 'assistant', content: hostText }, reasoning, first, nextReasoning, second,
+    providerResult(1, 'file A'), providerResult(2, 'file B'),
+  ]);
 });
 
 test('attaches response modelVersion and responseId across Responses SSE and JSON replies', async context => {

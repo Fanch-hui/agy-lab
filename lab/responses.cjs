@@ -33,28 +33,82 @@ function inputContent(content) {
   });
 }
 
+function prefixMessageParts(messages) {
+  const parts = [];
+  for (const message of messages) {
+    if (!Array.isArray(message.content)) return null;
+    for (const part of message.content) {
+      let text;
+      if (part?.type === 'output_text') text = part.text;
+      else if (part?.type === 'refusal') text = part.refusal;
+      if (typeof text !== 'string') return null;
+      parts.push(text);
+    }
+  }
+  return parts;
+}
+
+function collapseWhitespace(text) {
+  let normalized = '';
+  const starts = [];
+  let space = -1;
+  for (let index = 0; index < text.length; index++) {
+    if (/\s/.test(text[index])) {
+      if (normalized && space < 0) space = index;
+      continue;
+    }
+    if (space >= 0) {
+      normalized += ' ';
+      starts.push(space);
+      space = -1;
+    }
+    normalized += text[index];
+    starts.push(index);
+  }
+  return { normalized, starts };
+}
+
+function matchPrefixSuffix(actual, expected, candidates) {
+  if (actual.endsWith(expected)) return actual.length - expected.length;
+  const { normalized, starts } = collapseWhitespace(actual);
+  for (const candidate of candidates) {
+    if (normalized.endsWith(candidate)) return starts[normalized.length - candidate.length];
+  }
+  return -1;
+}
+
 function replayPrefix(input, content, prefix) {
   const messages = prefix.filter(item => item.type === 'message');
-  if (!messages.length) {
+  function fallback() {
     if (content) input.push({ role: 'assistant', content: inputContent(content) });
+    input.push(...prefix.filter(item => item.type !== 'message'));
+  }
+  if (!messages.length || (content && typeof content !== 'string')) return fallback();
+  const parts = prefixMessageParts(messages);
+  if (!parts) return fallback();
+  const expected = parts.join('');
+  if (!expected.trim()) {
+    if (content?.trim()) return fallback();
     input.push(...prefix);
     return;
   }
-  const expected = messages.flatMap(item => item.content).map(part => {
-    if (part.type === 'output_text') return part.text;
-    if (part.type === 'refusal') return part.refusal;
-    throw new Error(`Unsupported assistant message content: ${part.type}`);
-  }).join('');
-  if (content && typeof content !== 'string') throw new Error('Cannot replay this assistant message');
+
+  const candidates = [...new Set([expected, parts.join(' ')].map(text => collapseWhitespace(text).normalized))];
+  let start = input.length;
   let actual = content || '';
-  while (actual.length < expected.length && input.at(-1)?.role === 'assistant' &&
-         typeof input.at(-1).content === 'string') {
-    actual = input.pop().content + actual;
+  let spaced = actual;
+  let match = matchPrefixSuffix(actual, expected, candidates);
+  // A continued reply can contain earlier commentary, and the host may split its text across turns.
+  while (match < 0 && input[start - 1]?.role === 'assistant' && typeof input[start - 1].content === 'string') {
+    const previous = input[--start].content;
+    actual = previous + actual;
+    spaced = spaced ? `${previous}\n${spaced}` : previous;
+    match = matchPrefixSuffix(actual, expected, candidates);
+    if (match < 0 && matchPrefixSuffix(spaced, expected, candidates) === 0) match = 0;
   }
-  // A reply continued after a rejected tool call reaches the host as one message, so it can
-  // start with text that precedes the provider's own message.
-  if (!actual.endsWith(expected)) throw new Error('Cannot replay the assistant message preceding this tool call');
-  const earlier = actual.slice(0, actual.length - expected.length);
+  if (match < 0) return fallback();
+  input.length = start;
+  const earlier = actual.slice(0, match);
   if (earlier) input.push({ role: 'assistant', content: earlier });
   input.push(...prefix);
 }
