@@ -125,11 +125,14 @@ function createGoogleQuotaCache({ file, legacySnapshotsFile, now = Date.now } = 
     const normalized = normalizeGroups(groups);
     if (!key || !normalized.length) return null;
     const state = readState();
+    const previous = state.accounts[key];
+    const timestamp = Number.isFinite(syncedAtMs) ? Math.floor(syncedAtMs) : now();
+    if (previous && timestamp < previous.syncedAtMs) return previous;
     const record = {
       email: String(email).trim(),
-      planName: typeof planName === 'string' ? planName.trim().slice(0, 80) : '',
+      planName: (typeof planName === 'string' && planName.trim().slice(0, 80)) || previous?.planName || '',
       groups: normalized,
-      syncedAtMs: Number.isFinite(syncedAtMs) ? Math.floor(syncedAtMs) : now(),
+      syncedAtMs: timestamp,
     };
     state.accounts[key] = record;
     writeState(state);

@@ -391,18 +391,26 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
   assert.match(uiSrc, /force && explicitManual && options\.labForceQuotaRefresh !== true\) \{[\s\S]*?tag: 'agy-lab-quota-cached'/);
   await t.test('uses newer native Google quota without misattributing a late response', () => {
-    const sync = uiSrc.match(/    const seenNativeQuotaRefs = [\s\S]+?(?=    async function loadQuotaHistory\(\))/)?.[0];
+    const sync = uiSrc.match(/    let lastNativeQuotaKey;[\s\S]+?(?=    async function loadQuotaHistory\(\))/)?.[0];
     assert.ok(sync);
     let email = 'a@example.test';
     let now = 300;
     let entry;
     const records = [];
     const refreshes = [];
+    let notifyStore;
+    const store = {
+      getState: () => ({ modelQuotaApi: { queries: { all: entry } } }),
+      subscribe: callback => {
+        assert.equal(notifyStore, undefined);
+        notifyStore = callback;
+        return () => { notifyStore = undefined; };
+      },
+    };
     const scope = vm.createContext({
       __agyLabManaged: true, disposed: false, options: { enabled: true }, switchingInProgress: false,
       accountsState: null, accountScope: () => '', quotaEmail: value => value,
-      adapter: { store: () => ({ getState: () => ({ modelQuotaApi: { queries: { all: entry } } }) }),
-        capabilities: () => ({ email }) },
+      adapter: { store: () => store, capabilities: () => ({ email }) },
       Date: { now: () => now }, isRemoteSshWindow: () => false, serializeQuotaGroups: groups => groups,
       request: async (method, { snapshot }) => { assert.equal(method, 'labQuota.recordGoogle'); records.push(snapshot); },
       observeQuota: async () => {}, emit: () => {}, refreshAccount: async force => { refreshes.push(force); },
@@ -412,7 +420,8 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       ${sync}`, scope);
     const adopt = () => vm.runInContext('syncNativeStoreQuota()', scope);
     const sample = (startedTimeStamp, fulfilledTimeStamp, readFailed = false) => ({
-      status: 'fulfilled', startedTimeStamp, fulfilledTimeStamp, data: { groups: [{}], readFailed },
+      status: 'fulfilled', requestId: `request-${startedTimeStamp}`, startedTimeStamp, fulfilledTimeStamp,
+      data: { groups: [{}], readFailed },
     });
     entry = sample(100, 200);
     assert.equal(adopt(), true);
@@ -421,16 +430,26 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
       entry = rejected;
       assert.equal(adopt(), false);
     }
-    entry = sample(210, 260);
+    const reusedData = { groups: [{}], readFailed: false };
+    entry = { ...sample(210, 260), data: reusedData };
     assert.equal(adopt(), true);
-    email = 'b@example.test';
+    entry = { ...sample(270, 290), data: reusedData };
+    assert.equal(adopt(), true);
     assert.equal(adopt(), false);
+    vm.runInContext('watchNativeQuotaStore(); watchNativeQuotaStore()', scope);
+    email = 'b@example.test';
+    assert.equal(notifyStore(), false);
     entry = sample(280, 350);
     assert.equal(adopt(), false);
-    entry = sample(310, 370);
-    assert.equal(adopt(), true);
+    entry = { ...sample(310, 370), data: reusedData };
+    assert.equal(notifyStore(), true);
+    assert.equal(adopt(), false);
+    vm.runInContext('unsubscribeNativeQuota()', scope);
+    assert.equal(notifyStore, undefined);
     assert.equal(vm.runInContext('quotaSnapshot.fetchedAt', scope), 370);
-    assert.deepEqual(records.map(row => [row.email, row.syncedAtMs]), [['a@example.test', 200], ['a@example.test', 260], ['b@example.test', 370]]);
+    assert.deepEqual(records.map(row => [row.email, row.syncedAtMs]), [
+      ['a@example.test', 200], ['a@example.test', 260], ['a@example.test', 290], ['b@example.test', 370],
+    ]);
     vm.runInContext('ensureQuotaOnce()', scope);
     assert.deepEqual(refreshes, []);
     entry = undefined;
@@ -783,6 +802,15 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(recordRes.ok, true);
   assert.equal(recordedGoogleSnapshots.length, 1);
   assert.equal(recordedGoogleSnapshots[0].email, 'alpha@gmail.com');
+
+  const observedAt = Date.now() - 120_000;
+  const observation = await callRpc('quota.observe', {
+    accountKey: 'alpha@gmail.com', observedAt,
+    groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', remainingFraction: 0.5 }] }],
+  });
+  assert.equal(observation.snapshots['alpha@gmail.com'].observedAt, observedAt);
+  const snapshotFile = path.join(userData, 'powertools', 'quota-snapshots.json');
+  assert.equal(JSON.parse(fs.readFileSync(snapshotFile, 'utf8'))['alpha@gmail.com'].observedAt, observedAt);
 
   const dashRes = await callRpc('dashboard', { accountKey: 'alpha@gmail.com' });
   assert.ok(Array.isArray(dashRes.accountEmails));

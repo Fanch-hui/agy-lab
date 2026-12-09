@@ -15,6 +15,20 @@ function makeTempDir(t) {
   return dir;
 }
 
+test('an out-of-order quota observation cannot replace a newer snapshot', t => {
+  const file = path.join(makeTempDir(t), 'google-quota-cache.json');
+  const cache = createGoogleQuotaCache({ file });
+  const sample = (syncedAtMs, remainingFraction, planName) => ({
+    email: 'alpha@example.test', syncedAtMs, planName,
+    groups: [{ displayName: 'Gemini', buckets: [{ bucketId: 'gemini-weekly', remainingFraction }] }],
+  });
+  cache.recordSnapshot(sample(150, 0.2, 'Google AI Pro'));
+  const expected = cache.recordSnapshot(sample(190, 0.8, ''));
+  assert.equal(expected.planName, 'Google AI Pro');
+  assert.deepEqual(cache.recordSnapshot(sample(100, 0.1, 'Older plan')), expected);
+  assert.deepEqual(cache.readState().accounts['alpha@example.test'], expected);
+});
+
 test('createGoogleQuotaCache persists snapshots, projects expired inactive resets, and removes accounts', t => {
   const dir = makeTempDir(t);
   const file = path.join(dir, 'google-quota-cache.json');

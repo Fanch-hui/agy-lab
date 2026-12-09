@@ -109,14 +109,16 @@ function patchPanels(src, replaceOnce) {
   src = replaceOnce(
     src,
     '      const labSectionTitle=',
-    `      const labGoogleOverlay=useMemo(()=>({
+    `      const liveFetchedAt=env.accountFetchedAt?.();
+      const labGoogleOverlay=useMemo(()=>({
         byEmail:new Map(labGoogleAccounts.map(a=>[String(a.email||'').trim().toLowerCase(),a])),
         liveGroups,
+        liveFetchedAt,
         capEmail,
         capPlan:cap.plan||'',
         usageByEmail:labUsageByGoogleEmail,
         formatMoney:money
-      }),[labQuota,groups,capEmail,cap.plan,quotaDashboard]);
+      }),[labQuota,groups,liveFetchedAt,capEmail,cap.plan,quotaDashboard]);
       const labSectionTitle=`,
     'native-panels.js Quotas memoize labGoogleOverlay unconditionally',
   );

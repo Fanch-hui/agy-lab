@@ -349,6 +349,46 @@ test('uses the terminal text after whitespace-only deltas instead of older done 
   assert.equal(chunks.at(-1).candidates[0].finishReason, 'STOP');
 });
 
+test('does not replay a blank delta as a separate terminal part', async context => {
+  const chunks = [];
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '\n' },
+    { type: 'response.output_text.delta', output_index: 0, content_index: 1, delta: 'Answer' },
+    { type: 'response.completed', response: { status: 'completed', output: [{ type: 'message', content: [
+      { type: 'output_text', text: '\n' }, { type: 'output_text', text: 'Answer' },
+    ] }] } },
+  ]);
+  await mockSubscription(context, [reply], chunk => chunks.push(chunk))();
+  assert.deepEqual(replyParts(chunks), [{ text: '\n' }, { text: 'Answer' }]);
+});
+
+for (const fromDone of [false, true]) {
+  test(`does not repeat a leading blank delta when restoring text from ${fromDone ? 'done' : 'the terminal snapshot'}`, async context => {
+    const chunks = [];
+    const message = { type: 'message', content: [{ type: 'output_text', text: '\nHello' }] };
+    const reply = subscriptionEvents([
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '\n' },
+      ...(fromDone ? [{ type: 'response.output_item.done', output_index: 0, item: message }] : []),
+      { type: 'response.completed', response: { status: 'completed', output: fromDone ? [] : [message] } },
+    ]);
+    await mockSubscription(context, [reply], chunk => chunks.push(chunk))();
+    assert.deepEqual(replyParts(chunks), [{ text: '\n' }, { text: 'Hello' }]);
+  });
+}
+
+test('recovers distinct unindexed messages alongside indexed parts without repeating the same item', async context => {
+  const chunks = [];
+  const reply = subscriptionEvents([
+    { type: 'response.output_text.done', output_index: 0, content_index: 0, text: 'Indexed' },
+    { type: 'response.output_text.done', item_id: 'm1', text: 'First' },
+    { type: 'response.output_item.done', item: { id: 'm1', type: 'message', content: [{ type: 'output_text', text: 'First' }] } },
+    { type: 'response.output_text.done', item_id: 'm2', content_index: 0, text: 'Second' },
+    { type: 'response.completed', response: { status: 'completed', output: [] } },
+  ]);
+  await mockSubscription(context, [reply], chunk => chunks.push(chunk))();
+  assert.deepEqual(replyParts(chunks), [{ text: 'Indexed' }, { text: 'First' }, { text: 'Second' }]);
+});
+
 test('recovers missing or blank terminal text and refusals from completed parts once', async context => {
   const chunks = [];
   const outputText = { type: 'output_text', text: 'Text from done' };

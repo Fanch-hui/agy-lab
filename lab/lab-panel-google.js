@@ -15,12 +15,14 @@
     return { wk, h5 };
   }
 
-  function renderQuotaPill(bucket, label, lang, txt, fromCache = false) {
+  function renderQuotaPill(bucket, label, lang, txt, fromCache, liveFetchedAt) {
     if (!bucket) return null;
     const frac = bucket.effectiveFraction ?? bucket.remainingFraction;
     if (frac == null) return null;
     const pct = Math.round(frac * 100);
-    if (fromCache && !bucket.isReset && bucket.resetPassed) {
+    const resetPassed = fromCache ? bucket.resetPassed : liveFetchedAt > 0 && frac < 1 &&
+      liveFetchedAt < bucket.resetTimeMs && Date.now() >= bucket.resetTimeMs;
+    if (!bucket.isReset && resetPassed) {
       return el('span', { className: 'agy-lab-qpill', dataset: { tone: 'muted' }, title: txt(
         `上次缓存（${pct}%）的重置时间已过，点刷新同步`, `Cached value (${pct}%) is past its reset time; click Refresh to sync`) },
       el('span', { className: 'agy-lab-muted', style: { fontSize: '10.5px' } }, label), el('span', null, txt('待同步', 'Stale')));
@@ -37,12 +39,12 @@
       el('span', { className: 'agy-lab-qpill-bar', style: { width: `${pct}%` } }));
   }
 
-  function renderPoolCell(groups, re, lang, txt, fromCache = false) {
+  function renderPoolCell(groups, re, lang, txt, fromCache, liveFetchedAt) {
     const pair = poolBuckets(groups, re);
     if (!pair) return el('span', { className: 'agy-lab-muted' }, '-');
     const pills = [
-      renderQuotaPill(pair.wk, txt('周', '7d'), lang, txt, fromCache),
-      renderQuotaPill(pair.h5, '5h', lang, txt, fromCache),
+      renderQuotaPill(pair.wk, txt('周', '7d'), lang, txt, fromCache, liveFetchedAt),
+      renderQuotaPill(pair.h5, '5h', lang, txt, fromCache, liveFetchedAt),
     ].filter(Boolean);
     return pills.length ? el('span', { className: 'agy-lab-qpills' }, pills) : el('span', { className: 'agy-lab-muted' }, '-');
   }
@@ -354,9 +356,9 @@
               const fmtMoney = overlay.formatMoney || (v => `$${Number(v).toFixed(2)}`);
               return el('tr', { dataset: { testid: `agy-lab-google-row-${key}` } },
                 el('td', null, el('div', { className: 'agy-lab-name' }, el('span', null, acct.email), accountBadges(acct, isLive, plan)), subText),
-                el('td', null, renderPoolCell(groups, /gemini/i, lang, txt, !hasLive)),
-                el('td', null, renderPoolCell(groups, /claude|gpt|\b3p\b/i, lang, txt, !hasLive)),
-                hasArgon && el('td', null, renderPoolCell(groups, /argon/i, lang, txt, !hasLive)),
+                el('td', null, renderPoolCell(groups, /gemini/i, lang, txt, !hasLive, overlay.liveFetchedAt)),
+                el('td', null, renderPoolCell(groups, /claude|gpt|\b3p\b/i, lang, txt, !hasLive, overlay.liveFetchedAt)),
+                hasArgon && el('td', null, renderPoolCell(groups, /argon/i, lang, txt, !hasLive, overlay.liveFetchedAt)),
                 el('td', { className: 'numeric' }, usage
                   ? el('div', null,
                       el('div', null, `${formatCompact(usage.tokens)} · ${usage.requests} ${txt('次', 'req')}`),

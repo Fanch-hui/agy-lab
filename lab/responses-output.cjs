@@ -99,12 +99,17 @@ function partKey(kind, outputIndex, partIndex) {
 
 // A complete JSON response has no deltas. Some streams also send text only in the final
 // snapshot. Keep these chunks separate from tool calls so tool screening can forward the text.
-function snapshotText(output, streamed, openai) {
+function snapshotText(output, streamed, streamedBlank, openai) {
   const parts = [];
   for (const [outputIndex, item] of output.entries()) {
     const add = (kind, index, text) => {
       const key = partKey(kind, outputIndex, index);
-      if (!streamed.has(kind) && !streamed.has(key)) parts.push(textPart(kind, text));
+      if (streamed.has(kind) || streamed.has(key)) return;
+      const part = textPart(kind, text);
+      const prefix = streamedBlank.get(key) ?? streamedBlank.get(kind);
+      if (prefix && !part.text.trim()) return;
+      part.text = stripBlankPrefix(part.text, prefix);
+      parts.push(part);
     };
     if (item.type === 'message') {
       for (const [index, part] of (item.content || []).entries()) {
@@ -124,12 +129,20 @@ function snapshotText(output, streamed, openai) {
   return parts;
 }
 
+function stripBlankPrefix(text, prefix) {
+  return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
+}
+
 function recordDoneText(type, event, done) {
-  const add = (kind, index, text) => {
+  const rawItemId = event.item_id ?? event.item?.id;
+  const itemId = typeof rawItemId === 'string' ? rawItemId : undefined;
+  const add = (kind, rawIndex, text) => {
     if (typeof text !== 'string' || !text.trim()) return;
-    const key = partKey(kind, event.output_index, index);
-    const outputIndex = key === kind ? undefined : event.output_index;
-    done.set(key, { kind, outputIndex, index, text });
+    const index = Number.isInteger(rawIndex) ? rawIndex : undefined;
+    const outputIndex = Number.isInteger(event.output_index) ? event.output_index : undefined;
+    const key = outputIndex !== undefined && index !== undefined ? partKey(kind, outputIndex, index)
+      : itemId ? JSON.stringify([itemId, index, kind]) : kind;
+    done.set(key, { kind, outputIndex, index, itemId: itemId ?? done.get(key)?.itemId, text });
   };
   const addPart = (part, index) => {
     const field = MESSAGE_TEXT_FIELDS.get(part?.type);
@@ -151,24 +164,29 @@ function recordDoneText(type, event, done) {
   }
 }
 
-function recoverDoneText(done) {
-  const indexed = [];
-  const indexedKinds = new Set();
-  for (const part of done.values()) {
-    if (part.outputIndex === undefined) continue;
-    indexed.push(part);
-    indexedKinds.add(part.kind);
-  }
+function recoverDoneText(done, streamedBlank) {
+  const parts = [...done.values()];
+  const indexed = parts.filter(part => part.outputIndex !== undefined && part.index !== undefined);
   indexed.sort((a, b) => a.outputIndex - b.outputIndex || a.index - b.index);
-  const recovered = indexed.map(({ text }) => ({ text }));
-  // Without indices, a full-text event may be a copy of any indexed event of the same kind.
-  for (const { kind, outputIndex, text } of done.values()) {
-    if (outputIndex === undefined && !indexedKinds.has(kind)) recovered.push({ text });
+  const recovered = [...indexed];
+  for (const part of parts) {
+    if (part.outputIndex !== undefined && part.index !== undefined) continue;
+    const { kind, itemId, index, text } = part;
+    // Only collapse identifiable representations when they refer to the same part.
+    const duplicates = other => other.kind === kind && other.itemId === itemId &&
+      (index === undefined ? other.text === text : other.index === index);
+    if (!itemId && parts.some(other => other.kind === kind &&
+      (other.itemId || (other.outputIndex !== undefined && other.index !== undefined)))) continue;
+    if (itemId && (indexed.some(duplicates) || (index === undefined &&
+      parts.some(other => other.index !== undefined && duplicates(other))))) continue;
+    recovered.push(part);
   }
-  return recovered;
+  return recovered.map(({ kind, outputIndex, index, text }) => ({
+    text: stripBlankPrefix(text, streamedBlank.get(partKey(kind, outputIndex, index)) ?? streamedBlank.get(kind)),
+  }));
 }
 
-async function emitCompleted(response, onChunk, { openai }, { streamed, done, hasText, usage }) {
+async function emitCompleted(response, onChunk, { openai }, { streamed, streamedBlank, done, hasText, usage }) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
@@ -182,10 +200,10 @@ async function emitCompleted(response, onChunk, { openai }, { streamed, done, ha
     const status = ['queued', 'in_progress', 'incomplete', 'cancelled'].includes(response.status) ? response.status : 'unknown';
     throw new Error(`The model response did not complete: ${status}`);
   }
-  let text = snapshotText(response.output || [], streamed, openai);
+  let text = snapshotText(response.output || [], streamed, streamedBlank, openai);
   // A done frame is recovery data for an otherwise empty successful result, not an additional reply.
   if (reason === 'STOP' && !parts.length && !hasText && !text.some(isVisibleText)) {
-    const recovered = recoverDoneText(done);
+    const recovered = recoverDoneText(done, streamedBlank);
     if (!recovered.length) throw emptyModelOutputError();
     text = [...text.filter(part => part.thought), ...recovered];
   }
@@ -226,13 +244,19 @@ function emitPhase(type, event, onPhase) {
   }
 }
 
-async function emitDelta(type, event, onChunk, openai, streamed) {
+async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank) {
   const kind = DELTA_TYPES.get(type);
   if (!kind || (openai && kind === 'reasoning_text')) return;
   const part = textPart(kind, event.delta);
   const index = kind === 'summary_text' ? event.summary_index : event.content_index;
   const visible = isVisibleText(part);
-  if (part.thought ? part.text : visible) streamed.add(partKey(kind, event.output_index, index));
+  const key = partKey(kind, event.output_index, index);
+  if (part.thought ? part.text : visible) {
+    streamed.add(key);
+    streamedBlank.delete(key);
+  } else if (!part.thought && part.text && !streamed.has(key)) {
+    streamedBlank.set(key, (streamedBlank.get(key) || '') + part.text);
+  }
   await onChunk(responseChunk([part]));
   return visible;
 }
@@ -240,6 +264,7 @@ async function emitDelta(type, event, onChunk, openai, streamed) {
 async function readResponses(response, onChunk, options) {
   const { openai, formatError, apiKey, signal, fallbackModel } = options;
   const streamed = new Set();
+  const streamedBlank = new Map();
   const done = new Map();
   const outputDiagnostics = responseOutputDiagnostics();
   const observeUsage = usageTracker(options.onUsage);
@@ -281,12 +306,12 @@ async function readResponses(response, onChunk, options) {
         }
         // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
         completedOutput = snapshot.output;
-        return await emitCompleted(snapshot, emit, options, { streamed, done, hasText, usage });
+        return await emitCompleted(snapshot, emit, options, { streamed, streamedBlank, done, hasText, usage });
       }
       outputDiagnostics.observe(type, event);
       emitPhase(type, event, options.onPhase);
       if (!hasText && MESSAGE_DONE_EVENTS.has(type)) recordDoneText(type, event, done);
-      if (await emitDelta(type, event, emit, openai, streamed) && !hasText) {
+      if (await emitDelta(type, event, emit, openai, streamed, streamedBlank) && !hasText) {
         hasText = true;
         done.clear();
       }

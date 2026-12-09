@@ -126,6 +126,13 @@ function patchHost(src, replaceOnce) {
   const broadcastCustomCss = `,
     'native-host.mjs labQuota subscribe',
   );
+  src = replaceOnce(src, '              const observeNow = Date.now();\n              const observed = quota.observe(',
+    `              const hostNow = Date.now();
+              const ts = request.observedAt;
+              const observeNow = labMode && Number.isFinite(ts) && ts > 0 && ts <= hostNow ? ts : hostNow;
+              const observed = quota.observe(`, 'preserve local Lab quota observation time');
+  src = replaceOnce(src, 'history: quota.allBurnHistory(observeNow),\n                snapshots: quota.snapshots(observeNow)',
+    'history: quota.allBurnHistory(hostNow),\n                snapshots: quota.snapshots(hostNow)', 'report local quota freshness at current host time');
   return replaceOnce(
     src,
     '    await wslBridge?.close?.();',
@@ -136,36 +143,43 @@ function patchHost(src, replaceOnce) {
 
 function patchNativeQuotaSync(src, replaceOnce) {
   src = replaceOnce(src, '    }\n    async function loadQuotaHistory() {', `    }
-    const seenNativeQuotaRefs = new WeakSet();
+    let lastNativeQuotaKey;
+    let unsubscribeNativeQuota;
+    let nativeQuotaStore;
+    function watchNativeQuotaStore() {
+      const store = adapter.store?.();
+      if (store === nativeQuotaStore) return;
+      unsubscribeNativeQuota?.();
+      nativeQuotaStore = store;
+      unsubscribeNativeQuota = store?.subscribe?.(syncNativeStoreQuota);
+    }
     const initialQuotaFetchEmails = new Set();
     let lastObservedCapEmail = '';
     let accountChangedAtMs = 0;
     function syncNativeStoreQuota() {
-      if (disposed || !globalThis.__agyLabManaged || !options.enabled || switchingInProgress) return false;
+      if (disposed || !globalThis.__agyLabManaged) return false;
       const entry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
-      const rawData = entry?.data && typeof entry.data === 'object' ? entry.data : null;
       const cap = adapter.capabilities?.() || {};
       const email = quotaEmail(cap.email);
-      if (email !== lastObservedCapEmail && lastObservedCapEmail) {
-        accountChangedAtMs = Date.now();
-        if (rawData) seenNativeQuotaRefs.add(rawData);
-      }
+      const changed = Boolean(lastObservedCapEmail && email !== lastObservedCapEmail);
+      if (changed) accountChangedAtMs = Date.now();
       if (email) lastObservedCapEmail = email;
-      if (!email || entry?.status !== 'fulfilled' || !rawData || seenNativeQuotaRefs.has(rawData)) return false;
-      if (rawData.readFailed === true || !Array.isArray(rawData.groups) || !rawData.groups.length) return false;
+      if (!email || entry?.status !== 'fulfilled') return false;
       const started = entry.startedTimeStamp;
       const ts = entry.fulfilledTimeStamp;
-      if (!Number.isFinite(started) || started <= 0 || !Number.isFinite(ts) || ts < started) return false;
-      // The native query key is shared across accounts, including requests already in flight.
-      if (started < accountChangedAtMs || ts < accountChangedAtMs) {
-        seenNativeQuotaRefs.add(rawData);
-        return false;
-      }
+      const key = JSON.stringify([entry.requestId, started, ts]);
+      if (key === lastNativeQuotaKey) return false;
+      if (!changed && (!options.enabled || switchingInProgress)) return false;
+      lastNativeQuotaKey = key;
+      if (changed) return false;
+      // The query key has no account scope; at the transition boundary ownership is uncertain.
+      if (!Number.isFinite(started) || started <= accountChangedAtMs || !Number.isFinite(ts) || ts < started) return false;
+      const rawData = entry.data;
+      if (rawData?.readFailed === true || !Array.isArray(rawData?.groups) || !rawData.groups.length) return false;
       const active = currentQuota();
       if (active && ts <= active.fetchedAt) return false;
       const groups = serializeQuotaGroups(rawData.groups);
       if (!groups.length) return false;
-      seenNativeQuotaRefs.add(rawData);
       lastAccountAt = Math.max(lastAccountAt, ts);
       const snapshot = {
         response: rawData, fetchedAt: ts, email, multiAccount: Boolean(options.multiAccount),
@@ -195,12 +209,16 @@ function patchNativeQuotaSync(src, replaceOnce) {
       if (typeof syncNativeStoreQuota === 'function') syncNativeStoreQuota();
       const nowMs = Date.now();`, 'read native quota while loading dashboard');
   src = replaceOnce(src, '      if (isUserInteracting()) return;\n      void refresh(true);\n    };\n    const timer = setInterval(periodicRefresh, 2000);',
-    `      if (isUserInteracting()) return;
+    `      if (globalThis.__agyLabManaged) watchNativeQuotaStore();
+      if (isUserInteracting()) return;
       syncNativeStoreQuota();
       void refresh(true);
     };
     const timer = setInterval(periodicRefresh, 2000);
+    if (globalThis.__agyLabManaged) watchNativeQuotaStore();
     syncNativeStoreQuota();`, 'observe native quota on existing renderer refresh cycle');
+  src = replaceOnce(src, '        disposed = true;\n',
+    '        disposed = true;\n        unsubscribeNativeQuota?.();\n', 'unsubscribe native quota on renderer disposal');
   return replaceOnce(src, '          emit();\n          if (allowAutoSwitch && !pendingSwitchIgnored && options.enabled && options.multiAccount',
     `          emit();
           if (globalThis.__agyLabManaged && response?.groups?.length && force && explicitManual && options.labForceQuotaRefresh !== true) {
@@ -215,6 +233,9 @@ function patchNativeQuotaSync(src, replaceOnce) {
 
 function patchUi(src, replaceOnce) {
   src = patchNativeQuotaSync(src, replaceOnce);
+  src = replaceOnce(src, "request('quota.observe', { groups, accountKey: snapshot.accountKey });",
+    "request('quota.observe', { groups, accountKey: snapshot.accountKey, ...(globalThis.__agyLabManaged && { observedAt: snapshot.fetchedAt }) });",
+    'send native quota sample time to the Lab host');
   src = replaceOnce(
     src,
     'overviewQuota: false, overviewCodexQuota: false,',
@@ -447,12 +468,14 @@ function patchPanels(src, replaceOnce) {
           const h5=(grp.buckets||[]).find(b=>b!==wk);
           return {wk,h5};
         };
+        const liveFetchedAt=env.accountFetchedAt?.();
         const renderBucketText=(b,lbl,fromCache)=>{
           if(!b)return null;
           const frac=b.effectiveFraction??b.remainingFraction;
           if(frac==null)return null;
           const pct=\`\${b.isReset?'≈':''}\${Math.round(frac*100)}%\`;
-          if(fromCache&&!b.isReset&&b.resetPassed)return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':'muted',
+          const resetPassed=fromCache?b.resetPassed:liveFetchedAt>0&&frac<1&&liveFetchedAt<b.resetTimeMs&&Date.now()>=b.resetTimeMs;
+          if(!b.isReset&&resetPassed)return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':'muted',
             'data-pt-tip':text(\`上次缓存（\${pct}）的重置时间已过，点刷新同步\`,\`Cached value (\${pct}) is past its reset time; click Refresh to sync\`)},
             h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),h('span',null,text('待同步','Stale')));
           const tone=frac<0.1?'critical':frac<0.25?'warning':'ok';
