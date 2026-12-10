@@ -10,6 +10,9 @@ const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const readReset = () => new TypeError('fetch failed', {
   cause: { code: 'ECONNRESET', syscall: 'read', message: 'read ECONNRESET' },
 });
+const connectRefused = () => new TypeError('fetch failed', {
+  cause: { code: 'ECONNREFUSED', syscall: 'connect', message: 'connect ECONNREFUSED' },
+});
 const subscription = {
   connection: { authType: 'siwc', model: 'gpt-6.2-sol' },
   request: { contents: [{ role: 'user', parts: [{ text: 'Fixture' }] }] },
@@ -61,6 +64,60 @@ test('subscription stops after two retries for persistent pre-header read resets
     { stage: 'awaiting_headers', code: 'ECONNRESET', syscall: 'read', retry: 'read_reset' },
     { stage: 'awaiting_headers', code: 'ECONNRESET', syscall: 'read' },
   ]);
+});
+
+for (const [label, options, readRetry] of [
+  ['subscription', () => ({ avoidReplay: true }), 'read_reset'],
+  ['API', () => ({ retryBudget: { postSend: 0 } }), 'before_response'],
+]) {
+  test(`${label} retains five connection retries after two read resets`, async () => {
+    const failures = [];
+    const errors = [readReset(), readReset(), ...Array.from({ length: 5 }, connectRefused)];
+    const ok = { ok: true };
+    let attempts = 0;
+    const response = await postStream('https://example.test', {}, {
+      ...options(), delay: 0,
+      fetch: async () => { attempts++; if (errors.length) throw errors.shift(); return ok; },
+      onTransportFailure: error => failures.push(error),
+    });
+    assert.equal(response, ok);
+    assert.equal(attempts, 8);
+    assert.deepEqual(stableFields(failures), [
+      ...Array.from({ length: 2 }, () => ({ stage: 'awaiting_headers', code: 'ECONNRESET', syscall: 'read', retry: readRetry })),
+      ...Array.from({ length: 5 }, () => ({ stage: 'connect', code: 'ECONNREFUSED', syscall: 'connect', retry: 'connect' })),
+    ]);
+  });
+
+  test(`${label} still stops on a third read reset after a connection failure`, async () => {
+    const failures = [];
+    const errors = [readReset(), readReset(), connectRefused(), readReset()];
+    let attempts = 0;
+    await assert.rejects(postStream('https://example.test', {}, {
+      ...options(), delay: 0,
+      fetch: async () => { attempts++; throw errors.shift(); },
+      onTransportFailure: error => failures.push(error),
+    }), /已自动补试 2 次/);
+    assert.equal(attempts, 4);
+    assert.deepEqual(stableFields(failures), [
+      { stage: 'awaiting_headers', code: 'ECONNRESET', syscall: 'read', retry: readRetry },
+      { stage: 'awaiting_headers', code: 'ECONNRESET', syscall: 'read', retry: readRetry },
+      { stage: 'connect', code: 'ECONNREFUSED', syscall: 'connect', retry: 'connect' },
+      { stage: 'awaiting_headers', code: 'ECONNRESET', syscall: 'read' },
+    ]);
+  });
+}
+
+test('exhausted connection retries do not report a post-send failure', async () => {
+  let attempts = 0;
+  await assert.rejects(postStream('https://example.test', {}, {
+    avoidReplay: true, delay: 0,
+    fetch: async () => { if (++attempts <= 2) throw readReset(); throw connectRefused(); },
+  }), error => {
+    assert.match(error.message, /ECONNREFUSED/);
+    assert.doesNotMatch(error.message, /断连后已自动补试/);
+    return true;
+  });
+  assert.equal(attempts, 8);
 });
 
 test('subscription retries an ambiguous closed socket, but does not retry a certificate error', async () => {

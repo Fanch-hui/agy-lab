@@ -6,6 +6,9 @@ export const MIN_STREAM_OUTPUT = 20;
 export const BUFFERED_TAIL_MAX_MS = 1500;
 export const BUFFERED_TAIL_MAX_RATIO = 0.06;
 export const BUFFERED_TAIL_MIN_OUTPUT = 500;
+const SUSTAINED_MIN_MS = 3000;
+const SUSTAINED_MIN_OUTPUT = 100;
+const MIN_OUTLIER_SAMPLES = 5;
 
 const positive = value => Number.isFinite(value) && value > 0 ? value : null;
 const round = value => Number(value.toFixed(1));
@@ -52,29 +55,43 @@ function median(values) {
   return values.length ? quantile(values.sort((a, b) => a - b), 0.5) : null;
 }
 
-function robustPeak(values) {
-  values.sort((a, b) => a - b);
-  if (values.length < 5) return round(values.at(-1));
-  const q1 = quantile(values, 0.25);
-  const q3 = quantile(values, 0.75);
-  const upperFence = Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
-  return round(values.findLast(value => value <= upperFence));
+function tukeyUpperFence(values) {
+  if (values.length < MIN_OUTLIER_SAMPLES) return Infinity;
+  const sorted = [...values].sort((a, b) => a - b);
+  const q1 = quantile(sorted, 0.25);
+  const q3 = quantile(sorted, 0.75);
+  return Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
 }
 
-function groupRobustPeaks(pool, peakGroup) {
+export function filterSpeedOutliers(items, {
+  groupBy, tpsOf = item => item.out * 1000 / item.streamMs,
+  streamMsOf = item => item.streamMs, outOf = item => item.out,
+  effectiveMsOf = item => item.effectiveMs,
+} = {}) {
   const groups = new Map();
-  for (const item of pool) {
-    const key = peakGroup?.(item.request);
+  for (const item of items) {
+    const key = groupBy?.(item);
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(item);
+    groups.get(key).push({ item, tps: tpsOf(item), streamMs: streamMsOf(item),
+      out: outOf(item), effectiveMs: effectiveMsOf(item) });
   }
-  const peaks = new Map();
-  for (const [key, group] of groups) {
-    const sustained = group.filter(item => item.streamMs >= 3000 && item.out >= 100);
-    const basis = sustained.length ? sustained : group;
-    peaks.set(key, robustPeak(basis.map(item => item.out * 1000 / item.streamMs)));
+  const kept = new Set();
+  for (const measured of groups.values()) {
+    const sustained = measured.filter(m => m.streamMs >= SUSTAINED_MIN_MS && m.out >= SUSTAINED_MIN_OUTPUT);
+    const sustainedTps = sustained.map(m => m.tps);
+    const sustainedRef = sustained.length >= MIN_OUTLIER_SAMPLES
+      ? tukeyUpperFence(sustainedTps) : Math.max(...sustainedTps);
+    const withoutBursts = measured.filter(m => {
+      const short = m.streamMs < SUSTAINED_MIN_MS || m.out < SUSTAINED_MIN_OUTPUT;
+      return !(sustained.length && short && m.effectiveMs > 0 && m.streamMs > 0 &&
+        m.streamMs < m.effectiveMs * 0.5 && m.tps > sustainedRef * 2);
+    });
+    const fence = tukeyUpperFence(withoutBursts.map(m => m.tps));
+    for (const measurement of withoutBursts) {
+      if (measurement.tps <= fence) kept.add(measurement.item);
+    }
   }
-  return peaks;
+  return items.filter(item => kept.has(item));
 }
 
 function historyPoint({ request, idx, tps, out, ttftMs, usedDurationMs }, mode) {
@@ -93,9 +110,8 @@ export function analyzePureStreamSpeed(items = [], { peakGroup } = {}) {
   let pool = streaming ? streamed : calls.filter(item => item.effectiveMs != null);
   let peak = null;
   if (streaming) {
-    const peaks = groupRobustPeaks(pool, peakGroup);
-    pool = pool.filter(item => round(item.out * 1000 / item.streamMs) <= peaks.get(peakGroup?.(item.request)));
-    for (const value of peaks.values()) peak = Math.max(peak ?? 0, value);
+    pool = filterSpeedOutliers(pool, { groupBy: item => peakGroup?.(item.request) });
+    for (const item of pool) peak = Math.max(peak ?? 0, round(item.out * 1000 / item.streamMs));
   }
   let mode = 'unavailable';
   if (pool.length) mode = streaming ? 'streaming' : 'effective';

@@ -26,6 +26,7 @@
     let signingIn = false;
     let refreshingQuota = false;
     let accounts = [];
+    let activeIdentity;
     const quotaState = ui.createQuotaSnapshotState(render);
     const acceptQuota = snapshot => !destroyed && quotaState.accept(snapshot);
 
@@ -62,14 +63,24 @@
     if (modelsSlot) root.append(modelsSlot);
     root.append(statusEl);
     container.replaceChildren(root);
-    const siwcModels = modelsSlot ? ui.mountModelsPanel(modelsSlot, { api, lang, scope: 'siwc' }) : null;
+    const activeAccount = () => accounts.find(a => a.active);
+    const siwcModels = modelsSlot ? ui.mountModelsPanel(modelsSlot, {
+      api, lang, scope: 'siwc', getSiwcAccountId: () => activeAccount()?.id ?? null,
+    }) : null;
+
+    function setAccounts(next) {
+      accounts = next;
+      const active = activeAccount();
+      const identity = JSON.stringify([active?.id ?? null, active?.sharing === true, active?.status ?? '']);
+      if (activeIdentity !== undefined && identity !== activeIdentity) siwcModels?.invalidateSiwc?.();
+      activeIdentity = identity;
+    }
 
     function accountChanged() {
       void siwcModels?.refresh();
       onChanged?.();
     }
 
-    const activeAccount = () => accounts.find(a => a.active);
     const accountLabel = a => a.account?.email || a.account?.name || txt('ChatGPT 账号', 'ChatGPT Account');
 
     function syncControls() {
@@ -102,12 +113,14 @@
     async function runBusy(message, fn) {
       if (busy || destroyed) return;
       busy = true;
+      siwcModels?.setAccountLocked?.(true);
       syncControls();
       statusEl.textContent = message;
       try { await fn(); }
       catch (error) { statusEl.textContent = cleanError(error); }
       finally {
         busy = false;
+        siwcModels?.setAccountLocked?.(false);
         if (!destroyed) syncControls();
       }
     }
@@ -117,7 +130,7 @@
         signingIn = true;
         syncControls();
         try {
-          accounts = await operation();
+          setAccounts(await operation());
           statusEl.textContent = txt('已完成 ChatGPT 登录。', 'ChatGPT sign-in complete.');
           render();
           await refreshQuota(false);
@@ -190,7 +203,7 @@
       }
       if (!acct.active) {
         items.push(btn(txt('切换', 'Switch'), () => void runBusy(txt('正在切换账号…', 'Switching account…'), async () => {
-          accounts = await api.siwcActivate(acct.id);
+          setAccounts(await api.siwcActivate(acct.id));
           statusEl.textContent = txt(`已切换到 ${accountLabel(acct)}，后续请求使用该账号。`, `Switched to ${accountLabel(acct)}.`);
           render();
           await refreshQuota(false);
@@ -203,7 +216,7 @@
       }
       items.push(btn(txt('移除', 'Remove'), () => void runBusy(txt('正在移除 ChatGPT 账号…', 'Removing account…'), async () => {
         const res = await api.siwcRemove(acct.id);
-        accounts = res.accounts || [];
+        setAccounts(res.accounts || []);
         statusEl.textContent = res.warning || txt(`已移除 ${accountLabel(acct)}。`, `Removed ${accountLabel(acct)}.`);
         render();
         await refreshQuota(false);
@@ -256,7 +269,7 @@
     async function refreshAccountsOnly() {
       if (destroyed) return;
       try {
-        accounts = await api.siwcAccounts();
+        setAccounts(await api.siwcAccounts());
         render();
       } catch { /* keep previous state */ }
     }

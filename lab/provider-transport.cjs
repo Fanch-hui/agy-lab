@@ -50,12 +50,12 @@ function isTransientStreamError(error) {
   return error.transientStream === true || [error.code, error.cause?.code].some(code => TRANSIENT_STREAM_CODES.has(code));
 }
 
-function retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt }) {
+function retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt, connectRetries }) {
   if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string') return undefined;
-  if (!isRetryableTunnelFailure(error.cause) || (bounded && budget.postSend >= limit)) return undefined;
-  if (beforeSending) return attempt <= CONNECT_RETRIES ? 'connect' : undefined;
+  if (!isRetryableTunnelFailure(error.cause)) return undefined;
+  if (beforeSending) return connectRetries < CONNECT_RETRIES ? 'connect' : undefined;
   if (!bounded) return attempt <= CONNECT_RETRIES ? 'before_response' : undefined;
-  if (!TRANSIENT_STREAM_CODES.has(error.cause.code)) return undefined;
+  if (budget.postSend >= limit || !TRANSIENT_STREAM_CODES.has(error.cause.code)) return undefined;
   return avoidReplay && isReadReset(error.cause) ? 'read_reset' : 'before_response';
 }
 
@@ -76,7 +76,7 @@ function transportError(error, { avoidReplay, beforeSending, postSend, attempt }
   if (!(error instanceof TypeError) || typeof error.cause?.code !== 'string') return error;
   const cause = networkCause(error);
   const message = cause ? `${error.message} (${cause})` : error.message;
-  if (postSend) return new Error(`${message}。断连后已自动补试 ${postSend} 次，仍未收到响应。`, { cause: error });
+  if (!beforeSending && postSend) return new Error(`${message}。断连后已自动补试 ${postSend} 次，仍未收到响应。`, { cause: error });
   if (avoidReplay && !beforeSending) return new Error(`${message}。服务端可能已收到请求，本次未自动重发。`, { cause: error });
   if (attempt === 1) return new Error(message, { cause: error });
   return new Error(`${message}，已自动重试 ${attempt - 1} 次`, { cause: error });
@@ -89,6 +89,7 @@ async function postStream(url, init, {
   const bounded = avoidReplay || Boolean(retryBudget);
   const budget = retryBudget ?? { postSend: 0 };
   const limit = postSendRetriesLimit ?? (bounded ? STREAM_RETRIES : CONNECT_RETRIES);
+  let connectRetries = 0;
   for (let attempt = 1; ; attempt += 1) {
     init.signal?.throwIfAborted();
     const started = performance.now();
@@ -103,12 +104,14 @@ async function postStream(url, init, {
         throw error;
       }
       const beforeSending = Boolean(error?.cause && failedBeforeSending(error.cause));
-      const retry = retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt });
+      const retry = retryFor({ error, beforeSending, avoidReplay, bounded, budget, limit, attempt, connectRetries });
       reportTransportFailure(onTransportFailure, {
         stage: beforeSending ? 'connect' : 'awaiting_headers', started, error, retry,
       });
       if (!retry) throw transportError(error, { avoidReplay, beforeSending, postSend: budget.postSend, attempt });
-      const retryCount = bounded && !beforeSending ? ++budget.postSend : attempt;
+      let retryCount;
+      if (beforeSending) retryCount = ++connectRetries;
+      else retryCount = bounded ? ++budget.postSend : attempt;
       console.error(`[agy-lab] Model request failed before an HTTP response; retry=${retry} attempt=${attempt}.`);
       await sleep(delay * 2 ** (retryCount - 1), undefined, { signal: init.signal });
     }

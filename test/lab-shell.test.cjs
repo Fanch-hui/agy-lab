@@ -232,7 +232,7 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   keyInput.value = 'example-only';
   const fetch = findButton(body, 'Fetch models');
   assert.equal(fetch.type, 'submit');
-  const fetchFromForm = () => picker.parentElement.listeners.get('submit')({ submitter: fetch, preventDefault() {} });
+  const fetchFromForm = () => fetch.parentElement.parentElement.listeners.get('submit')({ submitter: fetch, preventDefault() {} });
   fetchFromForm();
   await new Promise(setImmediate);
   assert.deepEqual({ ...calls.shift() }, { baseUrl, apiKey: 'example-only' });
@@ -247,6 +247,16 @@ test('API model panel keeps its endpoint form mounted and excludes subscription 
   const filter = findNode(picker, node => node.type === 'search');
   filter.value = model.id;
   filter.listeners.get('input')();
+  const choice = findNode(picker, node => node.type === 'checkbox' && node.value === model.id);
+  choice.checked = true;
+  findNode(picker, node => node.attrs.role === 'group').listeners.get('change')({ target: choice });
+  const nearestForm = node => { while (node && node.tagName !== 'form') node = node.parentElement; return node; };
+  assert.notEqual(nearestForm(filter), nearestForm(fetch));
+  let prevented = false;
+  filter.listeners.get('keydown')({ key: 'Enter', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(calls.length, 1, 'search Enter does not fetch');
+  assert.equal(findButton(picker, 'Add selected').disabled, false);
   await submitModel(picker, model);
   assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { baseUrl, apiKey: 'example-only', models: [model] });
   assert.equal(picker.hidden, true);
@@ -306,7 +316,7 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   assert.equal(picker.scrolled, true);
   assert.equal(picker.hidden, false);
   await submitModel(picker, model);
-  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { authType: 'siwc', models: [model] });
+  assert.deepEqual({ ...calls[1], models: Array.from(calls[1].models) }, { authType: 'siwc', siwcAccountId: 'signed-in', models: [model] });
   assert.equal(picker.hidden, true);
   assert.match(subscription.textContent, /new-subscription-model/);
   assert.doesNotMatch(modelsRoot.textContent, /ChatGPT 订阅|api\.openai\.com/);
@@ -314,6 +324,58 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   assert.equal(modelsRoot.hidden, false);
   assert.equal(findButton(subscription, 'Fetch'), undefined, 'only the section header fetches subscription models');
   accounts.destroy();
+});
+
+test('ChatGPT account changes lock and invalidate the subscription model picker', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const accountsFor = active => ['account-a', 'account-b'].map(id => ({
+    id, active: id === active, sharing: true, status: 'connected', account: { email: `${id}@example.test` },
+  }));
+  let current = accountsFor('account-a');
+  const switched = Promise.withResolvers(), removed = Promise.withResolvers(), lateDiscovery = Promise.withResolvers();
+  const saveCalls = [];
+  let queries = 0;
+  const api = {
+    list: async () => [], siwcAccounts: async () => current,
+    discover: async () => ++queries === 1 ? [{ id: 'model-from-a' }] : lateDiscovery.promise,
+    saveDiscovered: async input => { saveCalls.push(input); return []; },
+    siwcActivate: async () => switched.promise,
+    siwcRemove: async () => removed.promise,
+  };
+  run('lab-panel-models.js');
+  run('lab-panel-chatgpt.js');
+  const panel = sandbox.__agyLabUi.mountChatgptAccounts(document.body, { api, lang: 'en-US' });
+  await new Promise(setImmediate);
+  const picker = findNode(document.body, node => node.dataset.testid === 'agy-lab-model-picker');
+  findButton(document.body, 'Fetch models').listeners.get('click')();
+  await new Promise(setImmediate);
+  const choice = findNode(picker, node => node.type === 'checkbox' && node.value === 'model-from-a');
+  choice.checked = true;
+  findNode(picker, node => node.attrs.role === 'group').listeners.get('change')({ target: choice });
+  const save = findButton(picker, 'Add selected');
+  assert.equal(save.disabled, false);
+  findButton(document.body, 'Switch').listeners.get('click')();
+  assert.equal(save.disabled, true);
+  picker.parentElement.listeners.get('submit')({ preventDefault() {} });
+  assert.equal(saveCalls.length, 0);
+  current = accountsFor('account-b');
+  switched.resolve(current);
+  await new Promise(setImmediate);
+  assert.equal(picker.hidden, true);
+
+  findButton(document.body, 'Fetch models').listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.equal(queries, 2);
+  findButton(document.body, 'Remove').listeners.get('click')();
+  current = [accountsFor('account-a')[0]];
+  removed.resolve({ accounts: current });
+  await new Promise(setImmediate);
+  lateDiscovery.resolve([{ id: 'stale-model-from-b' }]);
+  await new Promise(setImmediate);
+  assert.equal(picker.hidden, true);
+  assert.equal(findNode(picker, node => node.value === 'stale-model-from-b'), undefined);
+  assert.equal(saveCalls.length, 0);
+  panel.destroy();
 });
 
 test('standalone sidebar moves the trigger only when its position after Customizations changes', () => {

@@ -58,12 +58,21 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
     options.signal.throwIfAborted();
     let reply = screenReply(offered);
     let usage, cacheWriteTokens;
+    const flushAttemptUsage = () => {
+      addReportedUsage(result, usage);
+      if (Number.isFinite(cacheWriteTokens)) {
+        result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
+      }
+      usage = undefined;
+      cacheWriteTokens = undefined;
+    };
     result.generations++;
     try {
       const outcome = await generate({
         ...options, request,
         canRetryStream: () => !forwarded,
         onPost: () => {
+          flushAttemptUsage();
           result.postAttempts++;
           // A failed attempt may have held an unoffered tool call without forwarding it.
           if (reply.rejected.length) reply = screenReply(offered);
@@ -86,11 +95,8 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
     } finally {
-      // Stream usage is cumulative within a generation; count its last report once.
-      addReportedUsage(result, usage);
-      if (Number.isFinite(cacheWriteTokens)) {
-        result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
-      }
+      // Stream usage is cumulative within a POST; count its last report once.
+      flushAttemptUsage();
     }
     if (!reply.rejected.length) return;
     result.unofferedCalls = (result.unofferedCalls || 0) + reply.rejected.length;

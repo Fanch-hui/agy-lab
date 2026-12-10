@@ -107,7 +107,47 @@ function patchContext(src, replaceOnce) {
 
 function patchDashboard(src, replaceOnce) {
   const average = between(src, 'function summarizeAverageSpeed(', '\n\nexport function requestRetryErrors');
-  src = replaceOnce(src, average, `function summarizeSpeedBuckets(rows = [], peakTps) {
+  src = replaceOnce(src, average, `function dashboardSpeedGroupKey(r) {
+  const { id, effort } = modelIdentity(r?.model || '');
+  return JSON.stringify([id || String(r?.model || '').toLowerCase(), effort || '', r?.serviceTier || '']);
+}
+
+function dashboardTukeyFence(values) {
+  if (values.length < 5) return Infinity;
+  const sorted = [...values].sort((a, b) => a - b);
+  const quantile = fraction => {
+    const index = (sorted.length - 1) * fraction;
+    const lower = Math.floor(index), upper = Math.ceil(index);
+    return sorted[lower] + (sorted[upper] - sorted[lower]) * (index - lower);
+  };
+  const q1 = quantile(0.25), q3 = quantile(0.75);
+  return Math.max(q3 + 1.5 * (q3 - q1), q3 * 1.25);
+}
+
+function filterDashboardSpeedOutliers(list, { checkBurst = false } = {}) {
+  const groups = new Map();
+  for (const item of list) {
+    const key = dashboardSpeedGroupKey(item.row);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const kept = new Set();
+  for (const group of groups.values()) {
+    const sustained = group.filter(item => item.streamMs >= 3000 && item.output >= 100);
+    const sustainedTps = sustained.map(item => item.tps);
+    const sustainedRef = sustained.length >= 5 ? dashboardTukeyFence(sustainedTps) : Math.max(...sustainedTps);
+    const withoutBursts = group.filter(item => {
+      const short = item.streamMs < 3000 || item.output < 100;
+      return !(checkBurst && sustained.length && short && item.fullDuration > 0 && item.streamMs > 0 &&
+        item.streamMs < item.fullDuration * 0.5 && item.tps > sustainedRef * 2);
+    });
+    const fence = dashboardTukeyFence(withoutBursts.map(item => item.tps));
+    for (const item of withoutBursts) if (item.tps <= fence) kept.add(item);
+  }
+  return list.filter(item => kept.has(item));
+}
+
+function summarizeSpeedBuckets(rows = []) {
   const streamRows = [], wholeRows = [];
   for (const r of rows) {
     if (!r || isAuxiliaryRequest(r) || !(r.outputTokens > 0)) continue;
@@ -121,9 +161,8 @@ function patchDashboard(src, replaceOnce) {
       : (fullDuration > 0 ? Number((r.outputTokens * MS_PER_SECOND / fullDuration).toFixed(1)) : null);
     const tps = bufferedTail ? wholeTps : (Number.isFinite(r.tps) ? r.tps : r.outputTokens * MS_PER_SECOND / duration);
     const bucket = isStream ? streamRows : wholeRows;
-    bucket.push({ output: r.outputTokens, duration, tps });
+    bucket.push({ row: r, output: r.outputTokens, duration, tps, streamMs: isStream ? r.streamingMs : 0, fullDuration });
   }
-  const withinPeak = list => peakTps == null ? list : list.filter(item => Number(item.tps.toFixed(1)) <= peakTps);
   const sum = list => {
     let output = 0, duration = 0;
     for (const row of list) {
@@ -132,11 +171,14 @@ function patchDashboard(src, replaceOnce) {
     }
     return { output, duration, tps: duration > 0 ? output * MS_PER_SECOND / duration : null, count: list.length };
   };
-  const stream = sum(withinPeak(streamRows));
-  const whole = sum(withinPeak(wholeRows));
-  const active = stream.duration ? stream : (whole.duration ? whole : sum(wholeRows.length ? wholeRows : streamRows));
+  const cleanStream = filterDashboardSpeedOutliers(streamRows, { checkBurst: true });
+  const cleanWhole = filterDashboardSpeedOutliers(wholeRows);
+  const stream = sum(cleanStream), whole = sum(cleanWhole);
+  const active = stream.duration ? stream : whole;
+  const peakSource = cleanStream.length ? cleanStream : cleanWhole;
+  const peakTps = peakSource.length ? Number(Math.max(...peakSource.map(item => item.tps)).toFixed(1)) : null;
   return {
-    output: active.output, duration: active.duration, avgTps: active.tps,
+    output: active.output, duration: active.duration, avgTps: active.tps, peakTps,
     avgTpsMode: stream.duration ? 'stream' : (whole.duration ? 'whole' : null),
     streamAvgTps: stream.tps != null ? Number(stream.tps.toFixed(1)) : null,
     wholeAvgTps: whole.tps != null ? Number(whole.tps.toFixed(1)) : null,
@@ -144,32 +186,28 @@ function patchDashboard(src, replaceOnce) {
   };
 }
 
-function summarizeAverageSpeed(rows, peakTps) {
-  const { output, duration, avgTps } = summarizeSpeedBuckets(rows, peakTps);
-  return { output, duration, avgTps };
+function summarizeAverageSpeed(rows) {
+  const { output, duration, avgTps, peakTps } = summarizeSpeedBuckets(rows);
+  return { output, duration, avgTps, peakTps };
 }`, 'dashboard filtered mean speed');
   src = replaceOnce(src, `      const rows=modelRows.get(m.id);
       return{...m,...summarizeAverageSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),peakTps:rows?robustPeakTps(rows):null,`,
     `      const rows=modelRows.get(m.id);
-      const peakTps=rows?robustPeakTps(rows):null;
-      return{...m,...summarizeAverageSpeed(rows,peakTps),...summarizeTtftBucket(modelTtfts.get(m.id)),peakTps,`, 'dashboard model speed');
+      return{...m,...summarizeAverageSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),`, 'dashboard model speed');
   src = replaceOnce(src, `    const rows = deviceRows.get(d.id);
     return {
       ...d,
       ...summarizeAverageSpeed(rows),
       peakTps: rows ? robustPeakTps(rows) : null,`, `    const rows = deviceRows.get(d.id);
-    const peakTps = rows ? robustPeakTps(rows) : null;
     return {
       ...d,
-      ...summarizeAverageSpeed(rows, peakTps),
-      peakTps,`, 'dashboard device speed');
+      ...summarizeAverageSpeed(rows),`, 'dashboard device speed');
   const variantCounters = between(src, '        streamOut: 0,', '        ttfts: newTtftBucket(),');
   src = replaceOnce(src, variantCounters, '', 'remove unfiltered variant speed counters');
   const variantAccumulation = between(src, '    if (outTok > 0) {\n      const fullDuration = requestDuration(r);', '    b.rows.push(r);');
   src = replaceOnce(src, variantAccumulation, '', 'remove unfiltered variant speed accumulation');
   const variantAverage = between(src, '      const streamAvgTps = b.streamDur', '      const routing = b.unrecorded');
-  src = replaceOnce(src, variantAverage, `      const peakTps = robustPeakTps(b.rows);
-      const { streamAvgTps, wholeAvgTps, streamCount, wholeCount, avgTpsMode } = summarizeSpeedBuckets(b.rows, peakTps);
+  src = replaceOnce(src, variantAverage, `      const { streamAvgTps, wholeAvgTps, streamCount, wholeCount, avgTpsMode, peakTps } = summarizeSpeedBuckets(b.rows);
       const avgTps = streamAvgTps ?? wholeAvgTps;
 `, 'dashboard variant speed');
   return replaceOnce(src, `        streamCount: b.streamCount,

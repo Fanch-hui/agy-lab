@@ -352,6 +352,29 @@ function events(text) {
   return text.split('\r\n\r\n').filter(Boolean).map(event => JSON.parse(event.slice(6)));
 }
 
+test('counts the last cumulative usage report for each upstream POST', async () => {
+  const connection = { id: CONNECTION_ID, model: 'local-coder', baseUrl: 'https://provider.example.test/v1' };
+  const route = createNativeRoute({
+    listConnections: () => [connection],
+    getConnection: () => connection,
+    signatures: { track: async () => ({ conceal: async () => {} }) },
+    async generate({ onPost, onUsage }) {
+      onPost();
+      onUsage({ promptTokenCount: 100, outputTokenCount: 4, cachedContentTokenCount: 30 }, 5);
+      onUsage({ promptTokenCount: 120, outputTokenCount: 10, cachedContentTokenCount: 40 }, 7);
+      onPost();
+      onUsage({ promptTokenCount: 80, outputTokenCount: 6, cachedContentTokenCount: 20 }, 3);
+      onUsage({ promptTokenCount: 90, outputTokenCount: 8, cachedContentTokenCount: 25 }, 4);
+    },
+  });
+  const response = { on() {}, end() {}, writeHead() {} };
+  const result = await route.handle({ model: GROUP, request: { contents: [] } }, response);
+  assert.deepEqual([result.postAttempts, result.usageReports], [2, 2]);
+  assert.deepEqual(result.usage, { promptTokenCount: 210, outputTokenCount: 18, cachedContentTokenCount: 65 });
+  assert.deepEqual(result.cacheUsage, { promptTokens: 210, cachedTokens: 65 });
+  assert.equal(result.cacheWriteTokens, 11);
+});
+
 test('reports upstream HTTP and partial-stream errors in the same Cloud Code generation', async context => {
   const { proxy } = await nativeFixture(context, [
     {
@@ -551,7 +574,7 @@ for (const [wireApi, emptyEvents] of Object.entries(emptySuccessEvents)) {
     const [row] = proxy.inventory.snapshot();
     const [call] = row.recentCalls;
     assert.equal(call.failed, true);
-    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [2, 1, 125, 18]);
+    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [2, 2, 250, 36]);
     const [firstFailure] = call.transportFailures;
     assert.equal(firstFailure.stage, 'response_stream');
     assert.equal(firstFailure.retry, 'empty_output');

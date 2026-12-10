@@ -41,6 +41,15 @@ test('weights recent qualified streaming calls without whole-request time or buf
   assert.equal(recent.history[0].idx, 2);
 });
 
+test('a display peak does not discard otherwise qualified faster samples', async () => {
+  const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
+  const result = analyzePureStreamSpeed([
+    generation(120, 3000, 500),
+    ...Array.from({ length: 5 }, () => generation(120, 2000, 500)),
+  ]);
+  assert.deepEqual([result.tps, result.lastTps, result.peakTps, result.sampleCount], [55.4, 60, 60, 6]);
+});
+
 test('session speed rejects outliers within a model without dropping a genuinely faster model', async () => {
   const { analyzePureStreamSpeed } = await import('../scripts/lab_speed_core.mjs');
   const slow = Array.from({ length: 4 }, () => generation(120, 3000, 500, { model: planner }));
@@ -330,6 +339,23 @@ test('active Powertools build uses the Lab payload for the dial and retains the 
     const { variants } = summarizeModelVariants(requests).get(modelIdentity(planner).id);
     const variant = variants.find(row => row.responseModel === 'gemini-4-neon');
     assert.deepEqual([variant.requests, variant.streamCount, variant.avgTps, variant.peakTps], [3, 2, 50, 65.6]); // 550 tokens / 11s.
+  });
+  await t.test('dashboard includes qualified short samples and groups device outliers by model', async () => {
+    const { summarizeRequests, summarizeDevices } = await importLib('dashboard.mjs');
+    const row = (model, outputTokens, streamingMs, timestampMs, ttftMs = 500) => generation(outputTokens, streamingMs, ttftMs, {
+      model, timestampMs, status: 'success', deviceId: 'desktop-fixture',
+      tpsMode: 'stream', tpsDurationMs: streamingMs, durationMs: ttftMs + streamingMs,
+    });
+    const varied = [row(planner, 120, 3000, 1),
+      ...Array.from({ length: 5 }, (_, index) => row(planner, 120, 2000, index + 2))];
+    const { models: [model] } = summarizeRequests(varied, { start: 0, end: 10 });
+    assert.equal(Number(model.avgTps.toFixed(1)), 55.4);
+    assert.equal(model.peakTps, 60);
+
+    const mixed = [...Array.from({ length: 4 }, (_, index) => row(planner, 120, 3000, index)),
+      row(executor, 450, 3000, 4), row(planner, 800, 1600, 5, 10000)];
+    const [device] = summarizeDevices(mixed);
+    assert.deepEqual([device.avgTps, device.peakTps], [62, 150]);
   });
   const DatabaseSync = process.getBuiltinModule?.('node:sqlite')?.DatabaseSync;
   await t.test('parses SQLite enum, effort and role into separate context, speeds and caches', { skip: !DatabaseSync }, async () => {
