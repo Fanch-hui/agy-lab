@@ -867,3 +867,170 @@ test('lab-panel-popover renders synchronously from pushed and retained snapshots
     assert.equal(panel.querySelector('[data-agy-lab-quota-popover]'), null);
   }
 });
+
+test('lab-panel-popover mounts inside the native scrollable quota list instead of overlaying below it', async () => {
+  const coreSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-core.js'), 'utf8');
+  const popoverSrc = fs.readFileSync(path.join(LAB_DIR, 'lab-panel-popover.js'), 'utf8');
+
+  class FakeDomNode {
+    constructor(tag) {
+      this.tagName = tag;
+      this.nodeType = 1;
+      this.children = [];
+      this.attrs = {};
+      this.dataset = {};
+      this.style = {};
+      this.parentElement = null;
+      this.className = '';
+      this._text = '';
+    }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k]; }
+    append(...items) {
+      for (const item of items) {
+        if (item == null) continue;
+        if (typeof item === 'string') { this._text += item; continue; }
+        if (item.parentElement) item.remove();
+        item.parentElement = this;
+        this.children.push(item);
+      }
+    }
+    appendChild(item) { this.append(item); return item; }
+    insertBefore(item, ref) {
+      if (item.parentElement) item.remove();
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      item.parentElement = this;
+      if (idx >= 0) this.children.splice(idx, 0, item);
+      else this.children.push(item);
+      return item;
+    }
+    replaceChildren(...items) {
+      for (const child of this.children) child.parentElement = null;
+      this.children = [];
+      this._text = '';
+      this.append(...items);
+    }
+    remove() {
+      if (!this.parentElement) return;
+      this.parentElement.children = this.parentElement.children.filter(c => c !== this);
+      this.parentElement = null;
+    }
+    get lastElementChild() { return this.children[this.children.length - 1] || null; }
+    get previousElementSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i > 0 ? this.parentElement.children[i - 1] : null;
+    }
+    get nextSibling() {
+      if (!this.parentElement) return null;
+      const i = this.parentElement.children.indexOf(this);
+      return i >= 0 ? (this.parentElement.children[i + 1] || null) : null;
+    }
+    get textContent() { return this._text + this.children.map(c => c.textContent).join(' '); }
+    querySelector(sel) {
+      for (const child of this.children) {
+        if (sel === '[data-agy-lab-quota-popover]' && child.attrs['data-agy-lab-quota-popover']) return child;
+        if (sel === '[data-testid="model-quota-plan-footer"]' && child.attrs['data-testid'] === 'model-quota-plan-footer') return child;
+        const found = child.querySelector(sel);
+        if (found) return found;
+      }
+      return null;
+    }
+  }
+
+  const panel = new FakeDomNode('div');
+  const header = new FakeDomNode('div');
+  header._text = '用量';
+  const refreshing = new FakeDomNode('div');
+  refreshing.setAttribute('data-testid', 'model-quota-refreshing');
+  const separator = new FakeDomNode('div');
+  const footer = new FakeDomNode('div');
+  footer.setAttribute('data-testid', 'model-quota-plan-footer');
+  panel.append(header, refreshing, separator, footer);
+
+  let open = true;
+  let svgNodes = 0;
+  let mutationCb = null;
+  let quotaChangeCb = null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const snapshot = {
+    revision: 1,
+    accounts: [{
+      accountId: 'default', active: true, status: 'connected', sharing: true,
+      email: 'alice@example.com', planLabel: 'Pro', source: 'wham-oauth',
+      weekly: { remainingFraction: 0.18, resetsAt: nowSec + 2 * 86400 },
+      fiveHour: { remainingFraction: 0.58, resetsAt: nowSec + 4 * 3600 },
+    }],
+  };
+
+  const sandbox = {
+    window: null, top: null, globalThis: null,
+    location: { protocol: 'https:', hostname: '127.0.0.1' },
+    navigator: { language: 'en-US' },
+    setTimeout: () => 1, clearTimeout() {},
+    Date, Math, Number, String, JSON, Array, Object,
+    MutationObserver: class { constructor(cb) { mutationCb = cb; } observe() {} },
+    document: {
+      documentElement: { lang: 'en' },
+      createElement: tag => new FakeDomNode(tag),
+      createElementNS: (_ns, tag) => { svgNodes++; return new FakeDomNode(tag); },
+      createTextNode: text => String(text),
+      querySelectorAll: sel => (open && sel === '[data-testid="model-quota-panel"]' ? [panel] : []),
+    },
+    __agyLabBridge: {
+      invoke: async () => snapshot,
+      on: (ev, fn) => { if (ev === 'siwc-quota-changed') quotaChangeCb = fn; return () => {}; },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.top = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(coreSrc, sandbox);
+  vm.runInNewContext(popoverSrc, sandbox);
+  quotaChangeCb(snapshot);
+
+  // While refreshing (no scroll container yet), fallback mounts into panel before the footer separator.
+  const injected = panel.querySelector('[data-agy-lab-quota-popover]');
+  assert.ok(injected);
+  assert.equal(injected.parentElement, panel);
+  assert.equal(injected.nextSibling, separator);
+  assert.equal(injected.className, 'flex flex-col gap-px mt-1');
+
+  // Once native quota finishes loading and replaces refreshing with the scrollable list, host migrates inside it.
+  const scrollList = new FakeDomNode('div');
+  scrollList.className = 'flex flex-col gap-1 min-h-0 overflow-y-auto custom-scrollbar';
+  const geminiGroup = new FakeDomNode('div');
+  geminiGroup._text = 'Gemini 模型 周限额';
+  const claudeGroup = new FakeDomNode('div');
+  claudeGroup._text = 'Claude 和 GPT 模型 周限额';
+  scrollList.append(geminiGroup, claudeGroup);
+  refreshing.remove();
+  panel.insertBefore(scrollList, separator);
+
+  const svgBeforeMigrate = svgNodes;
+  mutationCb();
+  assert.equal(injected.parentElement, scrollList, 'ChatGPT quota must live inside the native scroll list');
+  assert.equal(scrollList.lastElementChild, injected);
+  assert.equal(injected.className, 'flex flex-col gap-px');
+  assert.equal(injected.getAttribute('role'), 'group');
+  assert.deepEqual(panel.children, [header, scrollList, separator, footer]);
+  assert.equal(svgNodes, svgBeforeMigrate, 'migrating into the scroll list reuses existing rings');
+
+  // If React appends another native group after host, MutationObserver moves host back to the end without rebuilding rings.
+  const extraGroup = new FakeDomNode('div');
+  extraGroup._text = '其他模型';
+  scrollList.append(extraGroup);
+  mutationCb();
+  assert.equal(scrollList.lastElementChild, injected);
+  assert.equal(svgNodes, svgBeforeMigrate);
+
+  // Switching native text to English while injected node resides inside scrollList must not read injected Chinese text.
+  header._text = 'Usage';
+  geminiGroup._text = 'Gemini Models Weekly limit';
+  claudeGroup._text = 'Claude and GPT Models Weekly limit';
+  extraGroup._text = '';
+  mutationCb();
+  assert.match(injected.textContent, /ChatGPT Subscription/);
+  assert.match(injected.textContent, /Weekly limit/);
+});
