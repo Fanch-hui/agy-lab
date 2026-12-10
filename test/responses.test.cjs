@@ -162,6 +162,7 @@ function mockSubscription(context, replies, onChunk = () => {}) {
       tools: [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }],
     },
     onChunk,
+    streamRetries: 0,
   });
 }
 
@@ -169,13 +170,112 @@ function subscriptionSse(body, contentType = 'text/event-stream') {
   return new Response(body, { headers: { 'content-type': contentType } });
 }
 
+function sseFrame(event) {
+  return `data: ${JSON.stringify(event)}\n\n`;
+}
+
 function subscriptionEvents(events) {
-  return subscriptionSse(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+  return subscriptionSse(events.map(sseFrame).join(''));
 }
 
 function replyParts(chunks) {
   return chunks.flatMap(chunk => chunk.candidates?.[0].content.parts ?? []);
 }
+
+const subscriptionConnection = { model: 'fixture', authType: 'siwc' };
+const resetError = () => Object.assign(new Error('fixture socket reset'), { code: 'ECONNRESET' });
+
+function interruptibleSubscription(event) {
+  let readerSource;
+  const response = subscriptionSse(new ReadableStream({
+    start(stream) {
+      readerSource = stream;
+      stream.enqueue(Buffer.from(sseFrame(event)));
+    },
+  }));
+  return { response, reset: () => readerSource.error(resetError()) };
+}
+
+test('retries a body read reset after a tool argument delta and sends only the terminal tool', { timeout: 2000 }, async t => {
+  const interrupted = interruptibleSubscription({
+    type: 'response.function_call_arguments.delta', item_id: 'fc_interrupted', delta: '{"abandoned":',
+  });
+  const completed = subscriptionEvents([{ type: 'response.completed', response: { status: 'completed', output: [
+    { type: 'function_call', call_id: 'call_final', name: 'read_file', arguments: '{"path":"result.txt"}' },
+  ] } }]);
+  const chunks = [];
+  const failures = [];
+  let posts = 0;
+  mockUpstream(t, () => ++posts === 1 ? interrupted.response : completed);
+  await generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk), onTransportFailure: failure => failures.push(failure),
+    onPhase({ phase }) {
+      assert.equal(phase, 'tool-args');
+      assert.equal(chunks.length, 0);
+      interrupted.reset();
+    },
+  });
+  assert.equal(posts, 2);
+  assert.deepEqual(replyParts(chunks).map(part => part.functionCall), [
+    { id: 'call_final', name: 'read_file', args: { path: 'result.txt' } },
+  ]);
+  assert.deepEqual(failures.map(({ stage, code, retry }) => [stage, code, retry]), [
+    ['response_stream', 'ECONNRESET', 'stream_reset'],
+  ]);
+});
+
+test('does not replay a read reset after emitting text', { timeout: 2000 }, async t => {
+  const interrupted = interruptibleSubscription({ type: 'response.output_text.delta', delta: 'partial' });
+  const fetch = mockUpstream(t, () => interrupted.response);
+  const chunks = [];
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk(chunk) { chunks.push(chunk); interrupted.reset(); },
+  }), { code: 'ECONNRESET', transientStreamFailure: true });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(replyParts(chunks), [{ text: 'partial' }]);
+});
+
+test('does not treat the downstream chunk callback throwing ECONNRESET as an upstream interruption', async t => {
+  const fetch = mockUpstream(t, () => subscriptionEvents([{ type: 'response.output_text.delta', delta: 'partial' }]));
+  const downstreamError = resetError();
+  let deliveries = 0;
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk() { deliveries++; throw downstreamError; },
+  }), error => {
+    assert.equal(error.code, 'ECONNRESET');
+    assert.notEqual(error.transientStreamFailure, true);
+    return true;
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(deliveries, 1);
+});
+
+test('does not retry complete Responses protocol failures', async t => {
+  const cases = [
+    ['provider error', () => subscriptionEvents([
+      { type: 'response.failed', response: { error: { code: 'model_not_found' } } },
+    ]), /code=model_not_found/],
+    ['DONE without a terminal event', () => subscriptionSse('data: [DONE]\n\n'), /end=\[DONE\]/],
+    ['completed without output', () => Response.json({ status: 'completed', output: [] }), /end=empty_output/],
+  ];
+  for (const [name, reply, message] of cases) {
+    await t.test(name, async context => {
+      const fetch = mockUpstream(context, reply);
+      await assert.rejects(generateResponses({
+        connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+        onChunk() { assert.fail('an invalid response must not emit a success chunk'); },
+      }), error => {
+        assert.match(error.message, message);
+        assert.notEqual(error.transientStreamFailure, true);
+        return true;
+      });
+      assert.equal(fetch.mock.callCount(), 1);
+    });
+  }
+});
 
 test('finishes at the Responses terminal event and preserves split usage without double counting reasoning', { timeout: 2000 }, async t => {
   const frames = [

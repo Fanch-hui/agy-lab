@@ -15,8 +15,12 @@ const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 
-function errorBody(status, message) {
-  return JSON.stringify({ error: { code: status, message, status: 'FAILED_PRECONDITION' } });
+const MAX_HOST_STREAM_RETRIES = 2;
+const HOST_RETRY_WINDOW_MS = 120_000;
+const MAX_TRACKED_RETRY_KEYS = 256;
+
+function errorBody(status, message, grpcStatus = 'FAILED_PRECONDITION') {
+  return JSON.stringify({ error: { code: status, message, status: grpcStatus } });
 }
 
 function writeError(response, status, message) {
@@ -49,15 +53,21 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = options.request;
+  let forwarded = false;
   for (;;) {
     options.signal.throwIfAborted();
-    const reply = screenReply(offered);
+    let reply = screenReply(offered);
     let usage, cacheWriteTokens;
     result.generations++;
     try {
       const outcome = await generate({
         ...options, request,
-        onPost: () => { result.postAttempts++; },
+        canRetryStream: () => !forwarded,
+        onPost: () => {
+          result.postAttempts++;
+          // A failed attempt may have held an unoffered tool call without forwarding it.
+          if (reply.rejected.length) reply = screenReply(offered);
+        },
         onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
           (result.transportFailures ??= []).push({
             attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
@@ -69,7 +79,9 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
         },
         onChunk: async chunk => {
           const screened = reply.screen(chunk);
-          if (screened) await forward(screened);
+          if (!screened) return;
+          forwarded = true;
+          await forward(screened);
         },
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
@@ -117,6 +129,23 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
 function createNativeRoute({
   listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity, onSiwcGeneration,
 }) {
+  const hostStreamRetries = new Map();
+  function allowHostStreamRetry(fingerprint) {
+    const now = performance.now();
+    for (const [key, record] of hostStreamRetries) {
+      if (record.expiresAt <= now) hostStreamRetries.delete(key);
+    }
+    const record = hostStreamRetries.get(fingerprint);
+    if (record) {
+      if (record.count >= MAX_HOST_STREAM_RETRIES) return false;
+      record.count++;
+      return true;
+    }
+    if (hostStreamRetries.size >= MAX_TRACKED_RETRY_KEYS) return false;
+    hostStreamRetries.set(fingerprint, { count: 1, expiresAt: now + HOST_RETRY_WINDOW_MS });
+    return true;
+  }
+
   function matches(model) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
     return typeof model === 'string' && model.startsWith(MODEL_PREFIX);
@@ -143,6 +172,8 @@ function createNativeRoute({
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
+    const retryFingerprint = () => digest(stabilityId, connection.model, variant.effort || '',
+      variant.serviceTier || '', sessionId || '', original.contents || []);
     let signatureContext, prepared;
     try {
       signatureContext = await signatures.track({
@@ -170,6 +201,7 @@ function createNativeRoute({
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
+    let terminalForwarded = false;
     async function forward(chunk) {
       for (const candidate of chunk.candidates || []) {
         const parts = candidate.content?.parts || [];
@@ -183,6 +215,7 @@ function createNativeRoute({
       if (!response.headersSent) {
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       }
+      terminalForwarded ||= Boolean(chunk.candidates?.some(candidate => candidate.finishReason));
       const payload = geminiRest ? chunk : { response: chunk };
       if (!response.write(`data: ${JSON.stringify(payload)}\r\n\r\n`)) {
         await once(response, 'drain', { signal: controller.signal });
@@ -200,6 +233,7 @@ function createNativeRoute({
         onResponseHeaders: headers => { responseHeaders = headers; },
       }, offered, forward, result);
       response.end();
+      if (hostStreamRetries.size) hostStreamRetries.delete(retryFingerprint());
     } catch (error) {
       if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
       if (controller.signal.aborted) {
@@ -208,13 +242,15 @@ function createNativeRoute({
       }
       result.failed = true;
       const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
-      // A non-retryable status keeps the language server from repeating a billed request.
       if (!response.headersSent) writeError(response, 400, message);
       else {
-        // Gemini REST reads an SSE data error; resetting the socket makes the CLI resend the POST.
+        // HTTP 200 is already committed. Send a bounded retry hint, never reset the socket.
+        const retryable = !terminalForwarded && error?.transientStreamFailure === true && allowHostStreamRetry(retryFingerprint());
+        const status = retryable ? 503 : 400;
+        const grpcStatus = retryable ? 'UNAVAILABLE' : 'FAILED_PRECONDITION';
         // Cloud Code reads its JSON error block outside the SSE data field.
         const prefix = geminiRest ? 'data: ' : '';
-        response.end(prefix + errorBody(400, message) + '\r\n\r\n');
+        response.end(prefix + errorBody(status, message, grpcStatus) + '\r\n\r\n');
       }
     } finally {
       liveActivity?.end();

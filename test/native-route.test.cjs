@@ -391,6 +391,105 @@ test('reports upstream HTTP and partial-stream errors in the same Cloud Code gen
     [[1, 0, undefined], [1, 0, undefined]]);
 });
 
+const streamedReply = { candidates: [{ content: { role: 'model', parts: [{ text: 'Partial reply' }] } }] };
+const terminalCall = { id: 'call_terminal', name: 'read_file', args: { path: 'example.txt' } };
+
+async function hostStreamFixture(context, geminiRest) {
+  const connection = { id: CONNECTION_ID, model: 'local-coder', baseUrl: 'https://provider.example.test/v1' };
+  let mode;
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection, signatures: new SignatureStore(),
+    async generate({ onChunk }) {
+      if (mode !== 'exhausted') await onChunk(structuredClone(streamedReply));
+      if (mode === 'success') return;
+      if (mode === 'terminal') {
+        await onChunk({ candidates: [{ finishReason: 'STOP', content: {
+          role: 'model', parts: [{ functionCall: terminalCall }],
+        } }] });
+      }
+      if (mode === 'business') throw new Error('Provider rejected the reply');
+      if (mode === 'downstream') {
+        // A local failure while forwarding a later chunk must not look like a provider read error.
+        const part = { get functionCall() {
+          throw Object.assign(new Error('Local write failed'), { code: 'ECONNRESET' });
+        } };
+        return onChunk({ candidates: [{ content: { parts: [part] } }] });
+      }
+      throw Object.assign(new Error('Provider stream interrupted'), { code: 'ECONNRESET', transientStreamFailure: true });
+    },
+  });
+  const server = http.createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const envelope = JSON.parse(Buffer.concat(chunks));
+    await route.handle(envelope, response, { geminiRest, cacheSessionId: 'same-session' });
+  });
+  const url = await listen(server);
+  context.after(() => new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+  return (prompt, nextMode) => {
+    mode = nextMode;
+    return fetch(url, { method: 'POST', body: JSON.stringify({ model: GROUP, request: {
+      sessionId: 'same-session', contents: [{ role: 'user', parts: [{ text: prompt }] }],
+    } }) });
+  };
+}
+
+for (const geminiRest of [false, true]) {
+  test(`bounds host stream recovery by prompt and success (${geminiRest ? 'Gemini REST' : 'Cloud Code'})`, async context => {
+    const send = await hostStreamFixture(context, geminiRest);
+    const expectedStatus = { 400: 'FAILED_PRECONDITION', 503: 'UNAVAILABLE' };
+    const expectedMessage = {
+      interrupted: /Provider stream interrupted/, exhausted: /Provider stream interrupted/,
+      terminal: /Provider stream interrupted/,
+      business: /Provider rejected the reply/, downstream: /Local write failed/,
+    };
+    for (const [prompt, mode, code] of [
+      ['A', 'interrupted', 503], ['A', 'interrupted', 503],
+      ['B', 'interrupted', 503], ['A', 'interrupted', 400], ['B', 'interrupted', 503],
+      ['A', 'success'], ['A', 'interrupted', 503], ['B', 'interrupted', 400],
+      ['C', 'business', 400], ['C', 'downstream', 400], ['A', 'exhausted', 400], ['D', 'terminal', 400],
+    ]) {
+      const response = await send(prompt, mode);
+      const label = `${prompt}: ${mode}`;
+      if (mode === 'exhausted') {
+        assert.equal(response.status, 400, label);
+        const { error } = await response.json();
+        assert.equal(error.code, 400, label);
+        assert.equal(error.status, expectedStatus[400], label);
+        assert.match(error.message, expectedMessage[mode], label);
+        continue;
+      }
+      assert.equal(response.status, 200, label);
+      const [chunk, ...tail] = (await response.text()).split('\r\n\r\n');
+      assert.match(chunk, /^data: /, label);
+      assert.deepEqual(JSON.parse(chunk.slice(6)), geminiRest ? streamedReply : { response: streamedReply }, label);
+      if (mode === 'terminal') {
+        const terminal = tail.shift();
+        assert.match(terminal, /^data: /, label);
+        const frame = JSON.parse(terminal.slice(6));
+        const [candidate] = (geminiRest ? frame : frame.response).candidates;
+        assert.equal(candidate.finishReason, 'STOP', label);
+        assert.deepEqual(candidate.content.parts[0].functionCall, terminalCall, label);
+      }
+      const [errorBlock, end] = tail;
+      if (mode === 'success') {
+        assert.equal(errorBlock, '', label);
+        assert.equal(end, undefined, label);
+        continue;
+      }
+      assert.match(errorBlock, geminiRest ? /^data: \{/ : /^\{/, label);
+      const { error } = JSON.parse(geminiRest ? errorBlock.slice(6) : errorBlock);
+      assert.equal(error.code, code, label);
+      assert.equal(error.status, expectedStatus[code], label);
+      assert.match(error.message, expectedMessage[mode], label);
+      assert.equal(end, '', label);
+    }
+  });
+}
+
 test('preserves the ChatGPT subscription error and its upstream request ID', async context => {
   const { proxy } = await nativeFixture(context, [], true);
   mockUpstream(context, url => {
