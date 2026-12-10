@@ -53,9 +53,9 @@ class PromptStability {
   }
 
   // Rewrites a Gemini-format request for OpenAI's cache and returns what the provider
-  // request needs: the tool names AGY offered and the optional system update.
+  // request needs: the tool names AGY offered and the optional instruction updates.
   apply(connectionId, request, options = {}) {
-    if (!this.withLock || options.planOnly) return this.applyRequest(connectionId, request, options);
+    if (!this.withLock || options.sessionOnly) return this.applyRequest(connectionId, request, options);
     return this.withLock(this.file, () => {
       // Separate terminal processes share tool order, but each keeps its own live conversations.
       this.catalogs = this.readCatalogs();
@@ -63,11 +63,11 @@ class PromptStability {
     });
   }
 
-  applyRequest(connectionId, request, { describeUnavailable = false, planOnly = false, sessionId = request.sessionId }) {
+  applyRequest(connectionId, request, { describeUnavailable = false, sessionOnly = false, sessionId = request.sessionId }) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
     const planTools = offered.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
-    if (planOnly && !(sessionId && planTools)) return { request };
+    if (sessionOnly && !sessionId) return { request };
     const calling = request.toolConfig?.functionCallingConfig;
     let allowedTools = offered.map(tool => tool.name);
     let toolConfig = request.toolConfig;
@@ -83,7 +83,7 @@ class PromptStability {
     // Auxiliary generations can share an executor's session ID and omit both mode tools.
     const session = this.sessionFor(connectionId, sessionId, planTools);
     let tools;
-    if (planOnly) {
+    if (sessionOnly) {
       // A subscription must not replay tool definitions from another conversation.
       // Keep them in the same bounded session state as the matching instructions.
       const { entries } = updateTools(session.tools || [], offered, Date.now());
@@ -94,13 +94,13 @@ class PromptStability {
     }
     const allowed = new Set(allowedTools);
     const unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
-    const stable = prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson: planOnly });
+    const stable = prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson: sessionOnly });
     return {
       request: {
         ...request, systemInstruction: stable.systemInstruction, toolConfig,
         tools: tools.length ? [{ functionDeclarations: tools }] : undefined,
       },
-      allowedTools, systemUpdate: stable.update, historyUpdates: stable.historyUpdates,
+      allowedTools, historyUpdates: stable.historyUpdates,
       offered: describeUnavailable && (planTools || unavailable.length) ? allowed : undefined,
     };
   }

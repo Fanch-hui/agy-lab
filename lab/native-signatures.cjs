@@ -66,9 +66,9 @@ class SignatureStore {
               if (entry?.history === keyForCall(call) && entry.id === call.id) part.thoughtSignature = entry.signature;
               else delete part.thoughtSignature;
             }
-            if (isPlaceholder(part.thoughtSignature)) {
-              // A native placeholder only identifies private reasoning through its scoped
-              // call ID or position in the original conversation history.
+            if (isPlaceholder(part.thoughtSignature) || (sessionId && !part.thoughtSignature)) {
+              // A native placeholder (or an omitted signature on a secondary parallel call) only
+              // identifies private reasoning through its scoped call ID or conversation position.
               const signature = sessionId && (get(keyForId(call.id)) || get(keyForCall(call)));
               if (signature) part.thoughtSignature = signature;
               else delete part.thoughtSignature;
@@ -89,7 +89,7 @@ class SignatureStore {
 
   track(scope, contents) {
     if (this.cloud && scope.sessionId && contents?.some(content => content.parts?.some(part =>
-      part.functionCall && isPlaceholder(part.thoughtSignature)))) {
+      part.functionCall && (!part.thoughtSignature || isPlaceholder(part.thoughtSignature))))) {
       const pending = this.cloud.prepare();
       if (pending) return pending.then(() => this.trackReady(scope, contents));
     }

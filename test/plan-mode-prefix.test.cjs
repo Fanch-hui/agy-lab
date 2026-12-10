@@ -267,3 +267,46 @@ test('subscription keeps plan history when the host reorders keys in structured 
   const { payload: continued } = await send(requestForMode('plan', contents, 'tool-history'));
   assert.deepEqual(continued.input.slice(0, planned.input.length), planned.input);
 });
+
+test('non-plan subscription sessions stabilize prompt updates without plan instructions or cross-session tool leaks', async t => {
+  const send = outboundRequests(t, { id: 'subscription', model: 'gpt-6.2-sol', authType: 'siwc' });
+  const regularTools = [
+    { name: 'read_file', parameters: { type: 'OBJECT', properties: {} } },
+    { name: 'plugin_tool', parameters: { type: 'OBJECT', properties: {} } },
+  ];
+  const build = (rule, tools, contents, sessionId) => ({
+    sessionId,
+    contents,
+    systemInstruction: { parts: [{ text: [
+      'You are the coding agent.',
+      'Follow the project instructions.',
+      rule,
+      'Use tools to verify your work.',
+      'Describe the outcome clearly.',
+    ].join('\n\n') }] },
+    tools: [{ functionDeclarations: tools }],
+  });
+
+  const contents = [message('user', 'Inspect the repository.')];
+  const { payload: turn1 } = await send(build('Rule: original.', regularTools, contents, 'regular-session'));
+  assert.doesNotMatch(turn1.input[0].content, /plan mode/i);
+  assert.deepEqual(turn1.tools.map(tool => tool.name), ['read_file', 'plugin_tool']);
+
+  contents.push(...toolTurn('read_file', 1));
+  const { payload: turn2 } = await send(build('Rule: updated.', [regularTools[0]], contents, 'regular-session'));
+  assert.deepEqual(turn2.tools, turn1.tools);
+  assert.deepEqual(turn2.input.slice(0, turn1.input.length), turn1.input);
+  assert.match(turn2.input.at(-1).content, /Rule: updated\.[\s\S]*do not call them: plugin_tool/);
+
+  contents.push(...toolTurn('read_file', 2));
+  const { payload: turn3 } = await send(build('Rule: updated.', [regularTools[0]], contents, 'regular-session'));
+  assert.deepEqual(turn3.tools, turn2.tools);
+  assert.deepEqual(turn3.input.slice(0, turn2.input.length), turn2.input);
+
+  const { payload: other } = await send(build('Rule: updated.', [regularTools[0]], [message('user', 'Other task.')], 'other-session'));
+  assert.deepEqual(other.tools.map(tool => tool.name), ['read_file']);
+  assert.equal(other.input.length, 2);
+
+  const { payload: unscoped } = await send(build('Rule: updated.', [regularTools[0]], [message('user', 'One-off.')]));
+  assert.deepEqual(unscoped.tools.map(tool => tool.name), ['read_file']);
+});

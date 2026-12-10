@@ -108,7 +108,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
 // Sends a stable tool list and system prompt, stating changes after the history. The official
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-// The subscription uses the local tool check during plan-mode workflows.
+// The subscription isolates tool definitions per session and uses local tool checks.
 async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
   const key = cacheKeyFor(connection);
   // Some providers route a conversation's calls to one cache only by a session header
@@ -121,13 +121,13 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
   // A request without tools would be handed the whole list with nothing to restrict it.
   if (!serverLimitsTools && !request.tools?.length) return plain;
   const stable = await stability.apply(stabilityId, request, {
-    sessionId, describeUnavailable: !serverLimitsTools, planOnly: subscription,
+    sessionId, describeUnavailable: !serverLimitsTools, sessionOnly: subscription,
   });
   if (!stable.allowedTools) return plain;
   return {
     request: stable.request,
     cache: { key, session, allowedTools: serverLimitsTools ? stable.allowedTools : undefined,
-      systemUpdate: stable.systemUpdate, historyUpdates: stable.historyUpdates },
+      historyUpdates: stable.historyUpdates },
     offered: stable.offered,
   };
 }

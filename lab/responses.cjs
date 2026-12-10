@@ -185,6 +185,16 @@ function toolFields(request, allowedTools) {
   };
 }
 
+function hasStrippedToolIds(request) {
+  for (const content of request.contents || []) {
+    for (const part of content.parts || []) {
+      if (part.functionCall && !part.functionCall.id) return true;
+      if (part.functionResponse && !part.functionResponse.id) return true;
+    }
+  }
+  return false;
+}
+
 // `cache` carries the prompt-cache key, the callable tools when `request.tools` is a stable
 // superset, and a system-instruction update to append after the history.
 function requestFor(connection, request, effort, cache = {}, serviceTier) {
@@ -199,15 +209,16 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   const input = inputFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
   if (cache.systemUpdate) input.push({ role: updateRole, content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
-  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier);
+  // Fall back to single tool calls only if the host omits call IDs from conversation history.
+  const singleToolCall = Boolean(tools.tools) && hasStrippedToolIds(request);
+  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
   const payload = {
     model: connection.model,
     input,
     store: false,
     stream: true,
-    // The AGY language server discards call IDs from tool results.
-    parallel_tool_calls: false,
   };
+  if (singleToolCall) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
   // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
@@ -224,10 +235,10 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
 }
 
 // The ChatGPT subscription endpoint rejects system-role items, an output-token limit and
-// `prompt_cache_options` (tested 2026-11-26); reasoning replay and the single-call rule apply only
-// when tools are sent. The system prompt goes in a leading developer message: from GPT-6.2 on,
-// top-level `instructions` follow the input and are never cached.
-function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier) {
+// `prompt_cache_options` (tested 2026-11-26); reasoning replay applies only when tools are
+// sent. The system prompt goes in a leading developer message: from GPT-6.2 on, top-level
+// `instructions` follow the input and are never cached.
+function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier, singleToolCall) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
   const tier = requestServiceTier(connection, serviceTier);
@@ -235,7 +246,7 @@ function subscriptionRequest(connection, input, effort, tools, cacheKey, service
   if (effort) payload.reasoning = { effort };
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
-    payload.parallel_tool_calls = false;
+    if (singleToolCall) payload.parallel_tool_calls = false;
     payload.include = ['reasoning.encrypted_content'];
   }
   return { ...payload, ...tools };

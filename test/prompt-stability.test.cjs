@@ -81,20 +81,44 @@ test('keeps executor updates across auxiliary requests and discards them when th
   assert.doesNotMatch(JSON.stringify(replacement), /original task|Mode: execute/i);
 });
 
-test('adopts repeated rule changes per connection and cancels a transient change on return', () => {
+test('keeps the opening system prompt pinned across repeated rule changes and cancels transient boundary edits', () => {
   const stability = new PromptStability();
   const changed = [...BASE.slice(0, -1), 'Always ask before editing.'];
-  const send = (connection, paragraphs) => stability.apply(connection, agyRequest(paragraphs, ['read_file']));
-  send('first', BASE);
-  assert.ok(send('first', changed).systemUpdate);
-  assert.equal(send('first', BASE).systemUpdate, undefined);
-  assert.equal(send('second', changed).systemUpdate, undefined);
-  assert.ok(send('first', changed).systemUpdate);
-  const adopted = send('first', changed);
-  assert.equal(adopted.systemUpdate, undefined);
-  assert.equal(adopted.request.systemInstruction.parts[0].text, changed.join('\n\n'));
-  assert.ok(send('first', BASE).systemUpdate);
-  assert.equal(send('first', BASE).request.systemInstruction.parts[0].text, BASE.join('\n\n'));
+  const wire = (connection, paragraphs, extra = {}) => {
+    const result = stability.apply(connection, agyRequest(paragraphs, ['read_file'], extra));
+    return { result, input: requestFor({ model: 'gpt-test' }, result.request, 'low', result).input };
+  };
+
+  // At the same history boundary, a transient change is cancelled if the prompt reverts.
+  const first = wire('first', BASE);
+  assert.equal(first.result.historyUpdates.length, 0);
+  const edited = wire('first', changed);
+  assert.equal(edited.result.historyUpdates.length, 1);
+  assert.equal(wire('first', BASE).result.historyUpdates.length, 0);
+  assert.equal(wire('second', changed).result.historyUpdates.length, 0);
+
+  // Across a growing conversation, repeated changed rules stay checkpointed without wiping the opening prefix.
+  const turn1 = [agyRequest(BASE, ['read_file']).contents[0]];
+  const turn2 = [...turn1, { role: 'model', parts: [{ text: 'ok 1' }] }, { role: 'user', parts: [{ text: 'next 2' }] }];
+  const turn3 = [...turn2, { role: 'model', parts: [{ text: 'ok 2' }] }, { role: 'user', parts: [{ text: 'next 3' }] }];
+  const turn4 = [...turn3, { role: 'model', parts: [{ text: 'ok 3' }] }, { role: 'user', parts: [{ text: 'next 4' }] }];
+
+  const step1 = wire('growing', BASE, { contents: turn1 });
+  const step2 = wire('growing', changed, { contents: turn2 });
+  const step3 = wire('growing', changed, { contents: turn3 });
+  const step4 = wire('growing', BASE, { contents: turn4 });
+
+  assert.equal(step2.result.request.systemInstruction.parts[0].text, BASE.join('\n\n'));
+  assert.equal(step3.result.request.systemInstruction.parts[0].text, BASE.join('\n\n'));
+  assert.deepEqual(step3.input.slice(0, step2.input.length), step2.input);
+  assert.equal(step4.result.request.systemInstruction.parts[0].text, BASE.join('\n\n'));
+  assert.deepEqual(step4.input.slice(0, step3.input.length), step3.input);
+  assert.match(step4.input.at(-1).content, /Keep edits small\./);
+
+  // A new session or compacted history starts cleanly with the latest instructions.
+  const compacted = wire('growing', changed, { contents: [{ role: 'user', parts: [{ text: 'Compacted summary.' }] }] });
+  assert.equal(compacted.result.historyUpdates.length, 0);
+  assert.equal(compacted.result.request.systemInstruction.parts[0].text, changed.join('\n\n'));
 });
 
 test('limits callable tools with allowed_tools and appends the update last', () => {

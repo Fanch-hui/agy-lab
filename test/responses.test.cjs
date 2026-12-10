@@ -119,9 +119,10 @@ test('streams tool calls and replays encrypted reasoning with tool results', asy
   assert.equal(received[0].googleKey, undefined);
   assert.deepEqual(received[0].payload.reasoning, { effort: 'high' });
   assert.equal(received[0].payload.store, false);
-  assert.equal(received[0].payload.parallel_tool_calls, false);
+  assert.equal(received[0].payload.parallel_tool_calls, undefined);
   assert.equal(received[0].payload.tools[0].parameters.properties.path.type, 'string');
   assert.equal(received[0].payload.tool_choice, 'required');
+  assert.equal(received[1].payload.parallel_tool_calls, false);
   assert.deepEqual(received[1].payload.input.slice(-4), [
     reasoning,
     priorMessage,
@@ -783,6 +784,57 @@ test('preserves each signed call and result when the host merges calls and omits
     { role: 'assistant', content: hostText }, reasoning, first, nextReasoning, second,
     providerResult(1, 'file A'), providerResult(2, 'file B'),
   ]);
+});
+
+test('allows parallel tool calls when IDs are intact and falls back only when history strips IDs', () => {
+  const { requestFor } = require('../lab/responses.cjs');
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{"path":"b.txt"}');
+  const reasoning = { type: 'reasoning', encrypted_content: 'shared-state' };
+  const commentary = providerMessage('Reading both.', 'msg_1');
+  const callPart = (call, id, prefix) => ({
+    functionCall: { id, name: call.name, args: JSON.parse(call.arguments) },
+    thoughtSignature: Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({ call, prefix })).toString('base64'),
+  });
+  const intact = {
+    tools,
+    contents: [
+      { role: 'user', parts: [{ text: 'Read a and b.' }] },
+      { role: 'model', parts: [
+        { text: 'Reading both.' },
+        callPart(first, 'host_1', [reasoning, commentary]),
+        callPart(second, 'host_2', []),
+      ] },
+      { role: 'model', parts: [
+        { functionResponse: { id: 'host_2', name: 'read_file', response: { content: 'file B' } } },
+        { functionResponse: { id: 'host_1', name: 'read_file', response: { content: 'file A' } } },
+      ] },
+    ],
+  };
+  for (const connection of [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.2-sol', authType: 'siwc' }]) {
+    const payload = requestFor(connection, intact, 'high');
+    assert.equal(payload.parallel_tool_calls, undefined);
+    assert.deepEqual(payload.input.slice(1), [
+      reasoning, commentary, first, second,
+      providerResult(2, '{"content":"file B"}'), providerResult(1, '{"content":"file A"}'),
+    ]);
+    const strippedBoth = structuredClone(intact);
+    delete strippedBoth.contents[1].parts[1].functionCall.id;
+    delete strippedBoth.contents[1].parts[2].functionCall.id;
+    delete strippedBoth.contents[2].parts[0].functionResponse.id;
+    delete strippedBoth.contents[2].parts[1].functionResponse.id;
+    assert.equal(requestFor(connection, strippedBoth, 'high').parallel_tool_calls, false);
+    const strippedResult = {
+      tools,
+      contents: [
+        { role: 'user', parts: [{ text: 'Read a.' }] },
+        { role: 'model', parts: [callPart(first, 'host_1', [reasoning])] },
+        { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { content: 'file A' } } }] },
+      ],
+    };
+    assert.equal(requestFor(connection, strippedResult, 'high').parallel_tool_calls, false);
+  }
 });
 
 test('attaches response modelVersion and responseId across Responses SSE and JSON replies', async context => {

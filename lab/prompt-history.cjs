@@ -71,20 +71,15 @@ function instructionUpdate({ removed, added }) {
   return sections.join('\n\n');
 }
 
-// Outside plan-mode workflows, adopt a persistent Skills or rules edit on its second request.
-function stableSystem(session, systemInstruction) {
-  const current = paragraphs(systemInstruction);
-  if (session.base && !isDeepStrictEqual(current, session.pending)) {
-    const change = difference(session.base.paragraphs, current);
-    if (change.removed.length + change.added.length <= 0.5 * session.base.paragraphs.length) {
-      const update = instructionUpdate(change);
-      session.pending = update ? current : undefined;
-      return { systemInstruction: session.base.systemInstruction, update };
-    }
-  }
-  session.base = { systemInstruction, paragraphs: current };
-  session.pending = undefined;
-  return { systemInstruction };
+function exceedsStableChange(history, length, currentParagraphs) {
+  const last = history.updates.at(-1);
+  const before = last?.after === length
+    ? (history.updates.at(-2) ?? history.initial)
+    : (last ?? history.initial);
+  const baseLength = before.current.paragraphs.length;
+  if (!baseLength) return false;
+  const change = difference(before.current.paragraphs, currentParagraphs);
+  return change.removed.length + change.added.length > 0.5 * baseLength;
 }
 
 function availabilityUpdate(unavailable) {
@@ -174,21 +169,21 @@ function prepareInstructions(session, request, { planTools, unavailable, normali
   let history = session.history;
   if (history && !continues(history.updates.at(-1)?.mark ?? history.initial.mark, length, keyAt)) {
     if (!rewind(history, length, keyAt)) history = session.history = undefined;
-    session.base = undefined;
-    session.pending = undefined;
   }
-  const stable = planTools ? { systemInstruction } : stableSystem(session, systemInstruction);
-  if (!planTools && !unavailable.length && !history) return stable;
-  const current = { paragraphs: planTools ? paragraphs(systemInstruction) : [], unavailable };
+  const current = { paragraphs: paragraphs(systemInstruction), unavailable };
+  if (history && !planTools && exceedsStableChange(history, length, current.paragraphs)) {
+    history = session.history = undefined;
+  }
   if (!history) {
     history = session.history = {
-      opening: planTools ? planOpening(systemInstruction) : undefined, updates: [],
+      opening: planTools ? planOpening(systemInstruction) : systemInstruction,
+      updates: [],
       initial: { mark: { length, key: keyAt(length) }, current: { paragraphs: current.paragraphs, unavailable: [] } },
     };
   }
   recordUpdate(history, length, keyAt, current);
   const historyUpdates = history.updates.map(({ after, text }) => ({ after, text }));
-  return { ...stable, systemInstruction: planTools ? history.opening : stable.systemInstruction, historyUpdates };
+  return { systemInstruction: history.opening, historyUpdates };
 }
 
 module.exports = { prepareInstructions };
