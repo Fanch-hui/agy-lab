@@ -972,7 +972,7 @@ new file mode 100644
 index 0000000..98e3f30
 --- /dev/null
 +++ agy-context-speed/sidecars/monitor/lab-speed-core.mjs
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,131 @@
 +// Shared with the standalone Context & Speed patch; keep that embedded copy in sync.
 +export const SPEED_SAMPLE = 20;
 +export const MIN_STREAM_MS = 500;
@@ -1036,18 +1036,20 @@ index 0000000..98e3f30
 +  return round(values.findLast(value => value <= upperFence));
 +}
 +
-+function peakTps(pool, sample, streaming, peakGroup) {
-+  const sustained = streaming ? pool.filter(item => item.streamMs >= 3000 && item.out >= 100) : [];
-+  if (!sustained.length) return sample.length ? Math.max(...sample.map(item => item.tps)) : null;
++function groupRobustPeaks(pool, peakGroup) {
 +  const groups = new Map();
-+  for (const item of sustained) {
++  for (const item of pool) {
 +    const key = peakGroup?.(item.request);
 +    if (!groups.has(key)) groups.set(key, []);
-+    groups.get(key).push(item.out * 1000 / item.streamMs);
++    groups.get(key).push(item);
 +  }
-+  let peak = null;
-+  for (const values of groups.values()) peak = Math.max(peak ?? 0, robustPeak(values));
-+  return peak;
++  const peaks = new Map();
++  for (const [key, group] of groups) {
++    const sustained = group.filter(item => item.streamMs >= 3000 && item.out >= 100);
++    const basis = sustained.length ? sustained : group;
++    peaks.set(key, robustPeak(basis.map(item => item.out * 1000 / item.streamMs)));
++  }
++  return peaks;
 +}
 +
 +function historyPoint({ request, idx, tps, out, ttftMs, usedDurationMs }, mode) {
@@ -1063,7 +1065,13 @@ index 0000000..98e3f30
 +  const sustained = calls.filter(item => item.sustainedStream);
 +  const streamed = sustained.length ? sustained : calls.filter(item => item.shortStream);
 +  const streaming = streamed.length > 0;
-+  const pool = streaming ? streamed : calls.filter(item => item.effectiveMs != null);
++  let pool = streaming ? streamed : calls.filter(item => item.effectiveMs != null);
++  let peak = null;
++  if (streaming) {
++    const peaks = groupRobustPeaks(pool, peakGroup);
++    pool = pool.filter(item => round(item.out * 1000 / item.streamMs) <= peaks.get(peakGroup?.(item.request)));
++    for (const value of peaks.values()) peak = Math.max(peak ?? 0, value);
++  }
 +  let mode = 'unavailable';
 +  if (pool.length) mode = streaming ? 'streaming' : 'effective';
 +  const sample = pool.slice(-SPEED_SAMPLE).map(item => {
@@ -1077,14 +1085,15 @@ index 0000000..98e3f30
 +    tps = round(output * 1000 / duration);
 +  } else if (sample.length) {
 +    tps = round(median(sample.map(item => item.out * 1000 / item.usedDurationMs)));
++    peak = Math.max(...sample.map(item => item.tps));
 +  }
 +  const last = calls.at(-1);
-+  const lastInStream = sustained.length ? last?.sustainedStream : last?.shortStream;
-+  const lastTimedMs = streaming ? (lastInStream ? last.streamMs : null) : last?.effectiveMs;
++  const lastInPool = streaming ? pool.includes(last) : last?.effectiveMs != null;
++  const lastTimedMs = lastInPool ? (streaming ? last.streamMs : last.effectiveMs) : null;
 +  const ttfts = calls.filter(item => item.ttftMs != null);
 +  const genuine = ttfts.filter(item => !item.bufferedTail);
 +  return {
-+    mode, tps, sample, sampleCount: sample.length, peakTps: peakTps(pool, sample, streaming, peakGroup),
++    mode, tps, sample, sampleCount: sample.length, peakTps: peak,
 +    lastTps: lastTimedMs ? round(last.out * 1000 / lastTimedMs) : null,
 +    lastDurationMs: lastTimedMs ?? (streaming ? last?.effectiveMs ?? last?.streamMs : null) ?? null,
 +    ttftMs: ttfts.at(-1)?.ttftMs ?? null,

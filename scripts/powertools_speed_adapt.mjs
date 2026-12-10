@@ -105,13 +105,93 @@ function patchContext(src, replaceOnce) {
     '    const key = labSpeedModelKey({ model: g.modelName, modelEnum: g.modelEnum, role: inferredRole }, modelIdentity);', 'context model identity');
 }
 
+function patchDashboard(src, replaceOnce) {
+  const average = between(src, 'function summarizeAverageSpeed(', '\n\nexport function requestRetryErrors');
+  src = replaceOnce(src, average, `function summarizeSpeedBuckets(rows = [], peakTps) {
+  const streamRows = [], wholeRows = [];
+  for (const r of rows) {
+    if (!r || isAuxiliaryRequest(r) || !(r.outputTokens > 0)) continue;
+    const fullDuration = requestDuration(r);
+    const streamMode = r.tpsMode === 'stream' || (r.tpsMode == null && r.streamingMs > 0 && r.tpsDurationMs === r.streamingMs);
+    const bufferedTail = streamMode && isBufferedTailFlush(r.outputTokens, r.streamingMs, fullDuration);
+    const isStream = streamMode && !bufferedTail;
+    const duration = bufferedTail ? fullDuration : (r.tpsDurationMs > 0 ? r.tpsDurationMs : (isStream && r.streamingMs > 0 ? r.streamingMs : fullDuration));
+    if (!(duration > 0)) continue;
+    const wholeTps = Number.isFinite(r.wholeTps) && r.wholeTps > 0 ? r.wholeTps
+      : (fullDuration > 0 ? Number((r.outputTokens * MS_PER_SECOND / fullDuration).toFixed(1)) : null);
+    const tps = bufferedTail ? wholeTps : (Number.isFinite(r.tps) ? r.tps : r.outputTokens * MS_PER_SECOND / duration);
+    const bucket = isStream ? streamRows : wholeRows;
+    bucket.push({ output: r.outputTokens, duration, tps });
+  }
+  const withinPeak = list => peakTps == null ? list : list.filter(item => Number(item.tps.toFixed(1)) <= peakTps);
+  const sum = list => {
+    let output = 0, duration = 0;
+    for (const row of list) {
+      output += row.output;
+      duration += row.duration;
+    }
+    return { output, duration, tps: duration > 0 ? output * MS_PER_SECOND / duration : null, count: list.length };
+  };
+  const stream = sum(withinPeak(streamRows));
+  const whole = sum(withinPeak(wholeRows));
+  const active = stream.duration ? stream : (whole.duration ? whole : sum(wholeRows.length ? wholeRows : streamRows));
+  return {
+    output: active.output, duration: active.duration, avgTps: active.tps,
+    avgTpsMode: stream.duration ? 'stream' : (whole.duration ? 'whole' : null),
+    streamAvgTps: stream.tps != null ? Number(stream.tps.toFixed(1)) : null,
+    wholeAvgTps: whole.tps != null ? Number(whole.tps.toFixed(1)) : null,
+    streamCount: stream.count, wholeCount: whole.count,
+  };
+}
+
+function summarizeAverageSpeed(rows, peakTps) {
+  const { output, duration, avgTps } = summarizeSpeedBuckets(rows, peakTps);
+  return { output, duration, avgTps };
+}`, 'dashboard filtered mean speed');
+  src = replaceOnce(src, `      const rows=modelRows.get(m.id);
+      return{...m,...summarizeAverageSpeed(rows),...summarizeTtftBucket(modelTtfts.get(m.id)),peakTps:rows?robustPeakTps(rows):null,`,
+    `      const rows=modelRows.get(m.id);
+      const peakTps=rows?robustPeakTps(rows):null;
+      return{...m,...summarizeAverageSpeed(rows,peakTps),...summarizeTtftBucket(modelTtfts.get(m.id)),peakTps,`, 'dashboard model speed');
+  src = replaceOnce(src, `    const rows = deviceRows.get(d.id);
+    return {
+      ...d,
+      ...summarizeAverageSpeed(rows),
+      peakTps: rows ? robustPeakTps(rows) : null,`, `    const rows = deviceRows.get(d.id);
+    const peakTps = rows ? robustPeakTps(rows) : null;
+    return {
+      ...d,
+      ...summarizeAverageSpeed(rows, peakTps),
+      peakTps,`, 'dashboard device speed');
+  const variantCounters = between(src, '        streamOut: 0,', '        ttfts: newTtftBucket(),');
+  src = replaceOnce(src, variantCounters, '', 'remove unfiltered variant speed counters');
+  const variantAccumulation = between(src, '    if (outTok > 0) {\n      const fullDuration = requestDuration(r);', '    b.rows.push(r);');
+  src = replaceOnce(src, variantAccumulation, '', 'remove unfiltered variant speed accumulation');
+  const variantAverage = between(src, '      const streamAvgTps = b.streamDur', '      const routing = b.unrecorded');
+  src = replaceOnce(src, variantAverage, `      const peakTps = robustPeakTps(b.rows);
+      const { streamAvgTps, wholeAvgTps, streamCount, wholeCount, avgTpsMode } = summarizeSpeedBuckets(b.rows, peakTps);
+      const avgTps = streamAvgTps ?? wholeAvgTps;
+`, 'dashboard variant speed');
+  return replaceOnce(src, `        streamCount: b.streamCount,
+        wholeCount: b.wholeCount,
+        avgTps,
+        avgTpsMode,
+        peakTps: robustPeakTps(b.rows)`, `        streamCount,
+        wholeCount,
+        avgTps,
+        avgTpsMode,
+        peakTps`, 'dashboard variant speed results');
+}
+
 function patchParser(src, replaceOnce) {
   const dashboardImport = "import { classifyModelRouting, isBufferedTailFlush, modelIdentity, robustPeakTps, summarizeResponseModels, summarizeTtftValues } from './dashboard.mjs';";
   src = replaceOnce(src, dashboardImport, `import { classifyModelRouting, modelIdentity, summarizeResponseModels, summarizeTtftValues } from './dashboard.mjs';
 import { analyzePureStreamSpeed, isAuxRequest, isBufferedTailFlush } from './lab-speed-core.mjs';
 import { labSpeedModelKey } from './lab-speed-session.mjs';`, 'parser speed imports');
   const turnTps = between(src, '    let sumOut = 0, sumDur = 0;', '\n    if (compact) {');
-  src = replaceOnce(src, turnTps, '    t.tps = analyzePureStreamSpeed(turnGens).tps;', 'turn speed');
+  src = replaceOnce(src, turnTps, `    t.tps = analyzePureStreamSpeed(turnGens, {
+      peakGroup: g => labSpeedModelKey({ model: g.modelName, modelEnum: g.modelEnum, role: g.role }, modelIdentity)
+    }).tps;`, 'turn speed');
   const sessionTps = between(src, '  const isAuxRequest = ', '  const sessionRouting = summarizeResponseModels(decodeRequests);');
   src = replaceOnce(src, sessionTps, `  const decodeRequests = requests.filter(r => !isAuxRequest(r));
   const labSpeedSummary = analyzePureStreamSpeed(decodeRequests, {
@@ -205,6 +285,7 @@ export async function adaptSpeedCore(libDir, { patchFile, replaceOnce }) {
   const sessionFile = path.join(libDir, 'lab-speed-session.mjs');
   await cp(new URL('./powertools_speed_session.mjs', import.meta.url), sessionFile);
   await patchFile(sessionFile, src => replaceOnce(src, "'./lab_speed_core.mjs'", "'./lab-speed-core.mjs'", 'session adapter core import'));
+  await patchFile(path.join(libDir, 'dashboard.mjs'), src => patchDashboard(src, replaceOnce));
   await patchFile(path.join(libDir, 'analytics.mjs'), src => patchAnalytics(src, replaceOnce));
   await patchFile(path.join(libDir, 'context.mjs'), src => patchContext(src, replaceOnce));
   await patchFile(path.join(libDir, 'session-parser.mjs'), src => patchParser(src, replaceOnce));
