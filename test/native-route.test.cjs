@@ -947,6 +947,82 @@ test('replays distinct Responses states for repeated calls after AGY strips thei
   assert.deepEqual(sent[2].input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content), ['state_1', 'state_2']);
 });
 
+test('routes parallel subscription tool calls end to end with omitted secondary signatures and leading unoffered screening', async context => {
+  const { proxy } = await nativeFixture(context, [], true, new PromptStability());
+  const sent = [];
+  mockUpstream(context, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    sent.push(JSON.parse(options.body));
+    const step = sent.length;
+    const output = step === 1 ? [
+      { type: 'reasoning', id: 'reason_1', encrypted_content: 'parallel_state_1', summary: [] },
+      { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'Reading both.' }] },
+      { type: 'function_call', id: 'fc_1', call_id: 'call_a', name: 'read_file', arguments: '{"path":"a.txt"}' },
+      { type: 'function_call', id: 'fc_2', call_id: 'call_b', name: 'read_file', arguments: '{"path":"b.txt"}' },
+    ] : step === 2 ? [
+      { type: 'reasoning', id: 'reason_2', encrypted_content: 'screened_state_2', summary: [] },
+      { type: 'function_call', id: 'fc_3', call_id: 'call_blocked', name: 'write_file', arguments: '{"path":"x.txt"}' },
+      { type: 'function_call', id: 'fc_4', call_id: 'call_c', name: 'read_file', arguments: '{"path":"c.txt"}' },
+    ] : [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'All done.' }] }];
+    const stream = step === 1 ? [`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Reading both.' })}\n\n`] : [];
+    stream.push(`data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', output } })}\n\n`);
+    return new Response(stream.join(''));
+  });
+
+  const model = `${GROUP}-medium`;
+  const readTool = { name: 'read_file', parameters: { type: 'OBJECT', properties: {} } };
+  const writeTool = { name: 'write_file', parameters: { type: 'OBJECT', properties: {} } };
+  const contents = [{ role: 'user', parts: [{ text: 'Read files in parallel.' }] }];
+
+  // Step 1: parallel read_file + read_file; host keeps IDs and drops thoughtSignature on the 2nd call.
+  const first = await generation(proxy, { model, request: {
+    sessionId: 'parallel-e2e', tools: [{ functionDeclarations: [readTool, writeTool] }], contents,
+  } });
+  assert.equal(first.status, 200);
+  const firstParts = events(await first.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || []);
+  const firstCalls = firstParts.filter(part => part.functionCall);
+  assert.deepEqual(firstCalls.map(part => part.functionCall.id), ['call_a', 'call_b']);
+  delete firstCalls[1].thoughtSignature;
+  contents.push(
+    { role: 'model', parts: firstParts },
+    { role: 'model', parts: [
+      { functionResponse: { id: 'call_b', name: 'read_file', response: { content: 'B' } } },
+      { functionResponse: { id: 'call_a', name: 'read_file', response: { content: 'A' } } },
+    ] },
+  );
+
+  // Step 2: write_file is removed; leading unoffered write_file is dropped and its reasoning carries onto read_file.
+  const second = await generation(proxy, { model, request: {
+    sessionId: 'parallel-e2e', tools: [{ functionDeclarations: [readTool] }], contents,
+  } });
+  assert.equal(second.status, 200);
+  const secondCalls = events(await second.text()).flatMap(event => event.response.candidates?.[0]?.content?.parts || [])
+    .filter(part => part.functionCall);
+  assert.deepEqual(secondCalls.map(part => part.functionCall.id), ['call_c']);
+  contents.push(
+    { role: 'model', parts: secondCalls },
+    { role: 'model', parts: [{ functionResponse: { id: 'call_c', name: 'read_file', response: { content: 'C' } } }] },
+  );
+
+  const third = await generation(proxy, { model, request: {
+    sessionId: 'parallel-e2e', tools: [{ functionDeclarations: [readTool] }], contents,
+  } });
+  assert.equal(third.status, 200);
+  await third.text();
+
+  assert.equal(sent[0].parallel_tool_calls, undefined);
+  assert.equal(sent[1].parallel_tool_calls, undefined);
+  assert.equal(sent[2].parallel_tool_calls, undefined);
+  assert.deepEqual(sent[2].tools, sent[1].tools);
+  assert.deepEqual(sent[2].input.slice(0, sent[1].input.length), sent[1].input);
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'reasoning').map(item => item.encrypted_content),
+    ['parallel_state_1', 'screened_state_2']);
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'function_call').map(item => item.call_id),
+    ['call_a', 'call_b', 'call_c']);
+  assert.deepEqual(sent[2].input.filter(item => item.type === 'function_call_output').map(item => item.call_id),
+    ['call_b', 'call_a', 'call_c']);
+});
+
 test('keeps third-party prefixes stable and answers calls to tools AGY did not offer', async context => {
   const { proxy, provider } = await nativeFixture(context, [
     { events: [{ choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: 'stop' }] }] },

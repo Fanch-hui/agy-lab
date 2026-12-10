@@ -80,8 +80,10 @@ class PromptStability {
       toolConfig = { ...toolConfig, functionCallingConfig: rest };
     }
     if (describeUnavailable && calling?.mode === 'NONE') allowedTools = [];
-    // Auxiliary generations can share an executor's session ID and omit both mode tools.
-    const session = this.sessionFor(connectionId, sessionId, planTools);
+    // Isolate plan workflows, regular tool conversations, and tool-less auxiliary calls
+    // even when they share a host session ID.
+    const lane = planTools ? 'plan' : offered.length ? 'tools' : 'plain';
+    const session = this.sessionFor(connectionId, sessionId, lane);
     let tools;
     if (sessionOnly) {
       // A subscription must not replay tool definitions from another conversation.
@@ -105,9 +107,9 @@ class PromptStability {
     };
   }
 
-  sessionFor(connectionId, sessionId, planTools) {
+  sessionFor(connectionId, sessionId, lane) {
     if (!sessionId) return;
-    const key = JSON.stringify([connectionId, sessionId, planTools]);
+    const key = JSON.stringify([connectionId, sessionId, lane]);
     const session = this.sessions.get(key) || {};
     this.sessions.delete(key);
     this.sessions.set(key, session);

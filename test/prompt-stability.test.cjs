@@ -121,6 +121,28 @@ test('keeps the opening system prompt pinned across repeated rule changes and ca
   assert.equal(compacted.result.request.systemInstruction.parts[0].text, changed.join('\n\n'));
 });
 
+test('keeps non-plan tool session updates intact across tool-less auxiliary calls on the same session ID', () => {
+  const stability = new PromptStability();
+  const changed = [...BASE.slice(0, -1), 'Always ask before editing.'];
+  const send = (paragraphs, tools, contents) => {
+    const result = stability.apply('c1', agyRequest(paragraphs, tools, { contents }));
+    return requestFor({ model: 'gpt-6.2-sol' }, result.request, 'high', result).input;
+  };
+  const turn1 = [{ role: 'user', parts: [{ text: 'Inspect files.' }] }];
+  const turn2 = [...turn1, { role: 'model', parts: [{ text: 'Read them.' }] }, { role: 'user', parts: [{ text: 'Continue.' }] }];
+  const turn3 = [...turn2, { role: 'model', parts: [{ text: 'Done.' }] }, { role: 'user', parts: [{ text: 'Verify.' }] }];
+
+  send(BASE, ['read_file'], turn1);
+  const beforeAux = send(changed, ['read_file'], turn2);
+  // Tool-less auxiliary call shares sessionId 's1' (e.g. title/summary on official OpenAI Responses).
+  const aux = send(['Summarize the conversation.'], [], [{ role: 'user', parts: [{ text: 'Background request.' }] }]);
+  assert.match(aux[0].content, /Summarize the conversation\./);
+  const afterAux = send(changed, ['read_file'], turn3);
+
+  assert.equal(afterAux[0].content, BASE.join('\n\n'));
+  assert.deepEqual(afterAux.slice(0, beforeAux.length), beforeAux);
+});
+
 test('limits callable tools with allowed_tools and appends the update last', () => {
   const stability = new PromptStability();
   stability.apply('c1', agyRequest(BASE, ['read_file', 'enter_plan_mode']));
