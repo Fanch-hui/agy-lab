@@ -7,6 +7,7 @@ const { setTimeout: sleep } = require('node:timers/promises');
 
 const CONNECT_RETRIES = 5;
 const STREAM_RETRIES = 2;
+const EMPTY_OUTPUT_RETRIES = 1;
 const RETRY_DELAY_MS = 1000;
 const TRANSIENT_STREAM_CODES = new Set([
   'ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE',
@@ -114,4 +115,6 @@ async function postStream(url, init, {
   }
 }
 
-module.exports = { postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, RETRY_DELAY_MS };
+module.exports = {
+  postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
+};

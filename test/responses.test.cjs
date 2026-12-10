@@ -259,7 +259,6 @@ test('does not retry complete Responses protocol failures', async t => {
       { type: 'response.failed', response: { error: { code: 'model_not_found' } } },
     ]), /code=model_not_found/],
     ['DONE without a terminal event', () => subscriptionSse('data: [DONE]\n\n'), /end=\[DONE\]/],
-    ['completed without output', () => Response.json({ status: 'completed', output: [] }), /end=empty_output/],
   ];
   for (const [name, reply, message] of cases) {
     await t.test(name, async context => {
@@ -316,7 +315,73 @@ test('finishes at the Responses terminal event and preserves split usage without
   assert.equal(outcome.cacheWriteTokens, 1000);
 });
 
-test('rejects empty Responses JSON and reasoning-only SSE completions', async context => {
+function emptyResponsesReply() {
+  return subscriptionEvents([{ type: 'response.completed', response: {
+    status: 'completed', output: [
+      { type: 'reasoning', summary: [], encrypted_content: 'fixture-reasoning' },
+      { type: 'message', content: [{ type: 'output_text', text: '' }] },
+    ], usage: { output_tokens: 316, output_tokens_details: { reasoning_tokens: 310 } },
+  } }]);
+}
+
+function assertEmptyOutput(error) {
+  assert.equal(error.code, 'MODEL_OUTPUT_EMPTY');
+  assert.notEqual(error.transientStreamFailure, true);
+  assert.match(error.message, /end=empty_output · output_shape=list;message=1;text=0/);
+  return true;
+}
+
+test('retries an empty official Responses reply before any output', async context => {
+  const posts = [], chunks = [], failures = [];
+  mockUpstream(context, (_url, init) => {
+    posts.push(init.body);
+    if (posts.length === 1) return emptyResponsesReply();
+    return subscriptionEvents([{ type: 'response.completed', response: { status: 'completed', output: [
+      { type: 'message', content: [{ type: 'output_text', text: 'Recovered' }] },
+    ] } }]);
+  });
+  await generateResponses({
+    connection: { baseUrl: 'https://api.openai.com/v1', model: 'fixture' }, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk), onTransportFailure: failure => failures.push(failure),
+  });
+  assert.equal(posts.length, 2);
+  assert.equal(posts[0], posts[1]);
+  assert.deepEqual(replyParts(chunks), [{ text: 'Recovered' }]);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates?.[0].finishReason || []), ['STOP']);
+  assert.deepEqual(failures.map(({ stage, retry, httpStatus }) => [stage, retry, httpStatus]), [
+    ['response_stream', 'empty_output', 200],
+  ]);
+});
+
+test('returns the empty output error after one retry without marking it transient', async context => {
+  const failures = [];
+  const fetch = mockUpstream(context, emptyResponsesReply);
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk() { assert.fail('an empty response must not emit a success chunk'); },
+    onTransportFailure: failure => failures.push(failure),
+  }), assertEmptyOutput);
+  assert.equal(fetch.mock.callCount(), 2);
+  assert.deepEqual(failures.map(({ retry }) => retry), ['empty_output', undefined]);
+});
+
+test('does not retry empty output once transient retries spent the shared budget', async context => {
+  let posts = 0;
+  const failures = [];
+  mockUpstream(context, () => {
+    if (++posts <= 2) throw new TypeError('fetch failed', { cause: { code: 'ECONNRESET', syscall: 'read' } });
+    return emptyResponsesReply();
+  });
+  await assert.rejects(generateResponses({
+    connection: subscriptionConnection, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk() { assert.fail('an empty response must not emit a success chunk'); },
+    onTransportFailure: failure => failures.push(failure),
+  }), assertEmptyOutput);
+  assert.equal(posts, 3);
+  assert.deepEqual(failures.map(({ retry }) => retry), ['read_reset', 'read_reset', undefined]);
+});
+
+test('rejects empty Responses JSON with retries disabled and does not retry after visible reasoning', async context => {
   const terminal = { status: 'completed', output: [], usage: { input_tokens: 12, output_tokens: 5 } };
   const replies = [
     Response.json(terminal),
@@ -327,13 +392,16 @@ test('rejects empty Responses JSON and reasoning-only SSE completions', async co
       { type: 'response.completed', response: terminal },
     ]),
   ];
-  mockUpstream(context, () => replies.shift());
-  for (const parts of [[], [{ text: 'internal reasoning', thought: true }, { text: ' \n' }]]) {
+  const fetch = mockUpstream(context, () => replies.shift());
+  for (const [streamRetries, parts] of [[0, []], [undefined, [{ text: 'internal reasoning', thought: true }, { text: ' \n' }]]]) {
+    const before = fetch.mock.callCount();
     const chunks = [];
     let usage;
     await assert.rejects(generateResponses({ connection: { model: 'fixture', authType: 'siwc' },
-      request: { contents: [] }, onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
+      request: { contents: [] }, streamRetries, streamRetryDelay: 0,
+      onChunk: chunk => chunks.push(chunk), onUsage: report => { usage = report; },
     }), { code: 'MODEL_OUTPUT_EMPTY', message: /no text or tool calls.*end=empty_output/ });
+    assert.equal(fetch.mock.callCount(), before + 1);
     assert.deepEqual(replyParts(chunks), parts);
     assert.equal(chunks.some(chunk => chunk.candidates?.[0].finishReason), false);
     assert.equal(usage.outputTokenCount, 5);

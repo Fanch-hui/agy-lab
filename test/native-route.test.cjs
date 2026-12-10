@@ -300,7 +300,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     provider.push({ method: request.method, headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });
-    const reply = providerReplies[provider.length - 1];
+    const reply = providerReplies[provider.length - 1] ?? { status: 500, body: 'Unexpected fixture request' };
     if (reply.status) {
       response.writeHead(reply.status, reply.headers);
       response.end(reply.body);
@@ -322,7 +322,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
       await new Promise(resolve => setImmediate(resolve));
       return { ...connection, apiKey: 'test-oauth-token' };
     } : () => ({ ...connection, apiKey: 'provider-key' }),
-    generate,
+    generate: options => generate({ ...options, streamRetryDelay: 0 }),
     slotTable: new SlotTable(path.join(directory, 'slots.json')),
     signatures: new SignatureStore(path.join(directory, 'signatures.json')),
     stability,
@@ -521,11 +521,10 @@ const emptySuccessEvents = {
   ],
 };
 
-for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
-  test(`rejects an empty ${wireApi} success without retrying or falling back to Google`, async context => {
-    const { proxy, google, provider, connections } = await nativeFixture(context, [{
-      events, headers: { 'x-request-id': 'req-empty-output' },
-    }]);
+for (const [wireApi, emptyEvents] of Object.entries(emptySuccessEvents)) {
+  test(`rejects a second empty ${wireApi} success without falling back to Google`, async context => {
+    const emptyReply = { events: emptyEvents, headers: { 'x-request-id': 'req-empty-output' } };
+    const { proxy, google, provider, connections } = await nativeFixture(context, [emptyReply, emptyReply]);
     if (wireApi === 'responses') connections[0].wireApi = wireApi;
     const response = await generation(proxy, {
       model: GROUP,
@@ -547,12 +546,41 @@ for (const [wireApi, events] of Object.entries(emptySuccessEvents)) {
     } else {
       assert.doesNotMatch(error.message, /output_shape=/);
     }
-    assert.deepEqual(provider.map(call => call.method), ['POST']);
+    assert.deepEqual(provider.map(call => call.method), ['POST', 'POST']);
     assert.deepEqual(google, []);
     const [row] = proxy.inventory.snapshot();
     const [call] = row.recentCalls;
     assert.equal(call.failed, true);
-    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [1, 1, 125, 18]);
+    assert.deepEqual([call.postAttempts, call.usageReports, call.promptTokens, call.outputTokens], [2, 1, 125, 18]);
+    const [firstFailure] = call.transportFailures;
+    assert.equal(firstFailure.stage, 'response_stream');
+    assert.equal(firstFailure.retry, 'empty_output');
+  });
+
+  test(`silently recovers an empty ${wireApi} success using the second reply`, async context => {
+    const text = 'Recovered on the second attempt.';
+    const successEvents = wireApi === 'chat'
+      ? [{ choices: [{ index: 0, delta: { content: text }, finish_reason: 'stop' }] }]
+      : [{ type: 'response.completed', response: {
+        status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text }] }],
+      } }];
+    const { proxy, google, provider, connections } = await nativeFixture(context, [
+      { events: emptyEvents }, { events: successEvents },
+    ]);
+    if (wireApi === 'responses') connections[0].wireApi = wireApi;
+    const response = await generation(proxy, {
+      model: GROUP,
+      request: { contents: [{ role: 'user', parts: [{ text: 'Try this model' }] }] },
+    });
+
+    assert.equal(response.status, 200);
+    const chunks = events(await response.text()).map(event => event.response);
+    assert.ok(chunks.every(chunk => !chunk.usageMetadata));
+    const candidates = chunks.flatMap(chunk => chunk.candidates ?? []);
+    assert.deepEqual(candidates.flatMap(candidate => candidate.content?.parts ?? []).map(part => part.text), [text]);
+    assert.deepEqual(candidates.map(candidate => candidate.finishReason).filter(Boolean), ['STOP']);
+    assert.deepEqual(provider.map(call => call.method), ['POST', 'POST']);
+    assert.deepEqual(google, []);
   });
 }
 
