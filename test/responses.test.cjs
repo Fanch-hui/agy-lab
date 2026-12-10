@@ -725,7 +725,7 @@ test('replays compatible Responses history when the host omits or rewrites comme
 test('states host updates to compatible providers as a user message', () => {
   const { requestFor } = require('../lab/responses.cjs');
   const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
-  const update = { systemUpdate: 'Note from the host application.' };
+  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }] };
   assert.equal(requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update).input.at(-1).role, 'user');
   assert.equal(requestFor({ model: 'gpt-5.4' }, request, undefined, update).input.at(-1).role, 'developer');
 });

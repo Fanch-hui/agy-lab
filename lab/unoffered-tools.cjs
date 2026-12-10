@@ -39,8 +39,10 @@ function filterOfferedParts(parts, offered) {
 function screenReply(offered) {
   const said = [];
   const rejected = [];
+  let dropped = 0;
   return {
     rejected,
+    get dropped() { return dropped; },
     screen(chunk) {
       const candidate = chunk.candidates?.[0];
       if (!offered || !candidate) return chunk;
@@ -50,6 +52,7 @@ function screenReply(offered) {
       if (!unoffered.length || kept.some(part => part.functionCall)) {
         said.push(...structuredClone(kept.filter(part => !part.functionCall)));
         if (!unoffered.length) return chunk;
+        dropped += unoffered.length;
         return { ...chunk, candidates: [{ ...candidate, content: { ...candidate.content, parts: filterOfferedParts(parts, offered) } }] };
       }
       // Only unoffered calls: the reply goes on after Lab's answer, so its finish is held.

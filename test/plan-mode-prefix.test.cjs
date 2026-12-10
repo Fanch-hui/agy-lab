@@ -303,6 +303,23 @@ test('non-plan subscription sessions stabilize prompt updates without plan instr
   assert.deepEqual(turn3.tools, turn2.tools);
   assert.deepEqual(turn3.input.slice(0, turn2.input.length), turn2.input);
 
+  contents.push(...toolTurn('read_file', 3));
+  const rewritten = build('unused', [regularTools[0]], contents, 'regular-session');
+  const replacement = ['A different agent.', 'Use new instructions.', 'Rule: new.',
+    'Verify changes.', 'Report the result.'];
+  rewritten.systemInstruction.parts[0].text = replacement.join('\n\n');
+  const { payload: reset } = await send(rewritten);
+  assert.equal(reset.input[0].content, replacement.join('\n\n'));
+  assert.deepEqual(reset.tools, turn3.tools);
+  assert.match(reset.input.at(-1).content, /do not call them: plugin_tool/);
+
+  contents.push(...toolTurn('read_file', 4));
+  rewritten.systemInstruction.parts[0].text = [...replacement.slice(0, 2), 'Rule: revised.', ...replacement.slice(3)].join('\n\n');
+  const { payload: afterReset } = await send(rewritten);
+  assert.deepEqual(afterReset.tools, reset.tools);
+  assert.deepEqual(afterReset.input.slice(0, reset.input.length), reset.input);
+  assert.match(afterReset.input.at(-1).content, /Rule: revised\./);
+
   const { payload: other } = await send(build('Rule: updated.', [regularTools[0]], [message('user', 'Other task.')], 'other-session'));
   assert.deepEqual(other.tools.map(tool => tool.name), ['read_file']);
   assert.equal(other.input.length, 2);

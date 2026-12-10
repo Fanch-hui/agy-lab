@@ -9,6 +9,7 @@ const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-mode
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, isOfficialOpenAI } = require('./reasoning.cjs');
 const { screenReply } = require('./unoffered-tools.cjs');
+const { hasStrippedToolIds } = require('./responses.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -75,7 +76,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
           flushAttemptUsage();
           result.postAttempts++;
           // A failed attempt may have held an unoffered tool call without forwarding it.
-          if (reply.rejected.length) reply = screenReply(offered);
+          if (reply.rejected.length || reply.dropped) reply = screenReply(offered);
         },
         onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
           (result.transportFailures ??= []).push({
@@ -98,8 +99,9 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
       // Stream usage is cumulative within a POST; count its last report once.
       flushAttemptUsage();
     }
+    const unoffered = reply.rejected.length + reply.dropped;
+    if (unoffered) result.unofferedCalls = (result.unofferedCalls || 0) + unoffered;
     if (!reply.rejected.length) return;
-    result.unofferedCalls = (result.unofferedCalls || 0) + reply.rejected.length;
     if (result.generations >= maxGenerations) throw new Error('模型多次调用本轮未提供的工具，已停止自动续写。');
     request = reply.continued(request);
   }
@@ -136,6 +138,17 @@ function createNativeRoute({
   listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity, onSiwcGeneration,
 }) {
   const hostStreamRetries = new Map();
+  const strippedToolIdSessions = new Set();
+  function tracksStrippedToolIds(sessionId, request) {
+    if (!sessionId || (!hasStrippedToolIds(request) && !strippedToolIdSessions.has(sessionId))) return false;
+    strippedToolIdSessions.delete(sessionId);
+    strippedToolIdSessions.add(sessionId);
+    if (strippedToolIdSessions.size > MAX_TRACKED_RETRY_KEYS) {
+      strippedToolIdSessions.delete(strippedToolIdSessions.values().next().value);
+    }
+    return true;
+  }
+
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
     for (const [key, record] of hostStreamRetries) {
@@ -191,7 +204,9 @@ function createNativeRoute({
       writeError(response, 500, `无法读取本机模型状态：${reason}`);
       return;
     }
-    const { request, cache, offered } = prepared;
+    const { request, offered } = prepared;
+    const singleToolCall = tracksStrippedToolIds(sessionId, original);
+    const cache = { ...prepared.cache, ...(singleToolCall ? { singleToolCall: true } : {}) };
     const result = {
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
@@ -202,7 +217,7 @@ function createNativeRoute({
       userTurns: (request.contents || []).filter(content => content.role === 'user' &&
         (content.parts || []).some(part => typeof part.text === 'string')).length,
       shape: prefixShape(request),
-      systemUpdate: Boolean(cache.systemUpdate || cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
+      systemUpdate: Boolean(cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
       requestedServiceTier: requestServiceTier(connection, variant.serviceTier),
       generations: 0, postAttempts: 0, usageReports: 0,
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },

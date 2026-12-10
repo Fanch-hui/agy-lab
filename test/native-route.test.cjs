@@ -1021,6 +1021,35 @@ test('routes parallel subscription tool calls end to end with omitted secondary 
     ['call_a', 'call_b', 'call_c']);
   assert.deepEqual(sent[2].input.filter(item => item.type === 'function_call_output').map(item => item.call_id),
     ['call_b', 'call_a', 'call_c']);
+  await proxy.close();
+  const row = proxy.inventory.snapshot().find(item => item.path === '/agy-lab-external/v1internal:streamGenerateContent');
+  assert.equal(row.recentCalls[1].unofferedCalls, 1);
+});
+
+test('remembers stripped tool IDs after a session history is compacted', async context => {
+  const { proxy } = await nativeFixture(context, [], true);
+  const sent = [];
+  mockUpstream(context, async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return Response.json({ status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] },
+    ] });
+  });
+  const model = `${GROUP}-medium`;
+  const tools = [{ functionDeclarations: [{ name: 'read_file', parameters: { type: 'OBJECT', properties: {} } }] }];
+  const user = text => ({ role: 'user', parts: [{ text }] });
+  const send = async (sessionId, contents) => {
+    const response = await generation(proxy, { model, request: { sessionId, tools, contents } });
+    assert.equal(response.status, 200);
+    await response.text();
+  };
+  await send('stripped', [user('First turn.')]);
+  await send('stripped', [user('First turn.'),
+    { role: 'model', parts: [{ functionCall: { name: 'read_file', args: {} } }] },
+    { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { ok: true } } }] }]);
+  await send('stripped', [user('Compacted history.')]);
+  await send('another', [user('Unrelated session.')]);
+  assert.deepEqual(sent.map(payload => payload.parallel_tool_calls), [undefined, false, false, undefined]);
 });
 
 test('keeps third-party prefixes stable and answers calls to tools AGY did not offer', async context => {

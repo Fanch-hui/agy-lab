@@ -12,12 +12,10 @@ const { emptyModelOutputError, withProviderDetails } = require('./model-provider
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
 
-// `cache.systemUpdate` states, after the history, what changed in the stable system prompt
-// and tool list; a user message is the one role every provider accepts there.
+// `cache.historyUpdates` inserts prompt and tool availability updates at history boundaries.
 function requestFor(connection, request, reasoningEffort, cache = {}, serviceTier) {
   if (!connection?.model || typeof connection.model !== 'string') throw new Error('A model name is required');
   const messages = messagesFor(request, cache.historyUpdates);
-  if (cache.systemUpdate) messages.push({ role: 'user', content: cache.systemUpdate });
   // Without `include_usage` most providers stream no token counts at all.
   const payload = {
     model: connection.model, messages, stream: true, stream_options: { include_usage: true },

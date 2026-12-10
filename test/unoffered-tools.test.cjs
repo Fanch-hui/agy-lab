@@ -18,6 +18,7 @@ test('drops unoffered calls beside offered ones and forwards everything else', (
   assert.deepEqual(reply.screen(chunk([call('read_file'), call('exit_plan_mode')])), chunk([call('read_file')]));
   assert.deepEqual(reply.screen({ usageMetadata: { totalTokenCount: 1 } }), { usageMetadata: { totalTokenCount: 1 } });
   assert.deepEqual(reply.rejected, []);
+  assert.equal(reply.dropped, 1);
 });
 
 test('carries reasoning prefix from a dropped leading parallel call onto the next kept call', () => {
@@ -31,6 +32,8 @@ test('carries reasoning prefix from a dropped leading parallel call onto the nex
   assert.equal(kept.functionCall.name, 'read_file');
   assert.deepEqual(signatureFrom(kept.thoughtSignature).prefix, [reasoning, commentary]);
   assert.equal(signatureFrom(kept.thoughtSignature).call.call_id, 'call_read_file');
+  assert.equal(reply.dropped, 1);
+  assert.equal(reply.rejected.length, 0);
 
   const alreadyFirst = reply.screen(chunk([signedCall('read_file', [reasoning]), signedCall('write_file', [])]));
   assert.deepEqual(signatureFrom(alreadyFirst.candidates[0].content.parts[0].thoughtSignature).prefix, [reasoning]);

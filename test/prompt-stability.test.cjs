@@ -56,8 +56,32 @@ test('starts a new base when the system prompt changes too much', () => {
   stability.apply('c1', agyRequest(BASE, ['read_file']));
   const other = ['A different agent.', 'Other rules.', 'More rules.', 'Keep edits small.'];
   const result = stability.apply('c1', agyRequest(other, ['read_file']));
-  assert.equal(result.systemUpdate, undefined);
+  assert.deepEqual(result.historyUpdates, []);
   assert.match(result.request.systemInstruction.parts[0].text, /^A different agent\./);
+});
+
+test('compares same-boundary retries to the last committed instructions', () => {
+  const stability = new PromptStability();
+  const first = [agyRequest(BASE, ['read_file']).contents[0]];
+  const next = [...first, { role: 'model', parts: [{ text: 'Done.' }] },
+    { role: 'user', parts: [{ text: 'Continue.' }] }];
+  const send = (paragraphs, contents) => stability.apply('c1', agyRequest(paragraphs, ['read_file'], { contents }));
+  const editA = [...BASE.slice(0, 1), 'Follow a different plan.', ...BASE.slice(2)];
+  const editB = [...BASE.slice(0, 3), 'Ask before editing.'];
+  const large = ['Different agent.', 'Other rules.', ...BASE.slice(2)];
+
+  send(BASE, first);
+  const originalEdit = send(editA, next);
+  assert.equal(originalEdit.historyUpdates.length, 1);
+  const replacement = send(editB, next);
+  assert.equal(replacement.request.systemInstruction.parts[0].text, BASE.join('\n\n'));
+  assert.equal(replacement.historyUpdates.length, 1);
+  assert.match(replacement.historyUpdates[0].text, /Ask before editing\./);
+  assert.doesNotMatch(replacement.historyUpdates[0].text, /Follow a different plan\./);
+
+  const reset = send(large, next);
+  assert.equal(reset.request.systemInstruction.parts[0].text, large.join('\n\n'));
+  assert.deepEqual(reset.historyUpdates, []);
 });
 
 test('keeps executor updates across auxiliary requests and discards them when the host replaces the history', () => {

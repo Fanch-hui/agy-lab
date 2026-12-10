@@ -195,8 +195,8 @@ function hasStrippedToolIds(request) {
   return false;
 }
 
-// `cache` carries the prompt-cache key, the callable tools when `request.tools` is a stable
-// superset, and a system-instruction update to append after the history.
+// `cache` carries the prompt-cache key, callable tools for a stable tool superset,
+// and checkpointed instruction updates to insert at history boundaries.
 function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
@@ -207,10 +207,9 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
   const isSiwc = connection.authType === 'siwc';
   const input = inputFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
-  if (cache.systemUpdate) input.push({ role: updateRole, content: cache.systemUpdate });
   const tools = toolFields(request, cache.allowedTools);
-  // Fall back to single tool calls only if the host omits call IDs from conversation history.
-  const singleToolCall = Boolean(tools.tools) && hasStrippedToolIds(request);
+  // Fall back to single tool calls if the host omitted call IDs from this session's history.
+  const singleToolCall = Boolean(tools.tools) && (Boolean(cache.singleToolCall) || hasStrippedToolIds(request));
   if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
   const payload = {
     model: connection.model,
@@ -278,4 +277,4 @@ async function generateResponses({
   }));
 }
 
-module.exports = { generateResponses, requestFor };
+module.exports = { generateResponses, hasStrippedToolIds, requestFor };

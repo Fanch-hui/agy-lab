@@ -200,10 +200,13 @@ test('restores secondary parallel call signatures even when the host omits their
   for (const [label, open] of [
     ['desktop', () => new SignatureStore(file)],
     ['google-cli', () => new SignatureStore(file + '.cli', { cliStore: new CliSignatures(file + '.cli', withCliLock) })],
+    ['local-cli', () => new SignatureStore(undefined, { cliDirectory: file + '.local' })],
   ]) {
+    const local = label === 'local-cli';
+    const signatureScope = local ? { ...scope, sessionId: undefined, cliReferences: true } : scope;
     const store = open();
     const parts = parallelBatch();
-    const tracker = await store.track(scope, [user]);
+    const tracker = await store.track(signatureScope, [user]);
     await tracker.conceal(parts);
 
     // Host mirrors Gemini's parallel convention: only the first call keeps the placeholder signature.
@@ -214,7 +217,9 @@ test('restores secondary parallel call signatures even when the host omits their
     const rewrittenParts = structuredClone(hostParts);
     rewrittenParts.forEach((part, index) => { part.functionCall.id = `host_${index + 1}`; });
 
-    for (const batch of [hostParts, rewrittenParts]) {
+    const mixedParts = structuredClone(parts);
+    delete mixedParts[2].thoughtSignature;
+    for (const batch of local ? [hostParts, mixedParts] : [hostParts, rewrittenParts]) {
       const history = [
         user,
         { role: 'model', parts: batch },
@@ -225,7 +230,7 @@ test('restores secondary parallel call signatures even when the host omits their
         ] },
       ];
       const resumed = open();
-      await resumed.track(scope, history);
+      await resumed.track(signatureScope, history);
       const input = requestFor(connection, { contents: history }).input;
       assert.deepEqual(input.filter(item => item.type === 'function_call').map(item => item.call_id),
         ['call_p1', 'call_p2', 'call_p3'], `${label}: restores all parallel call IDs`);
@@ -237,7 +242,16 @@ test('restores secondary parallel call signatures even when the host omits their
 
     // Native calls without signatures from another model in the same session are left untouched.
     const nativeOnly = [user, { role: 'model', parts: [{ functionCall: { id: 'native_1', name: 'other_tool', args: {} } }] }];
-    await open().track(scope, nativeOnly);
+    await open().track(signatureScope, nativeOnly);
     assert.equal(nativeOnly[1].parts[0].thoughtSignature, undefined);
+
+    if (local) {
+      // An invalid CLI reference must not fall through to an otherwise matching scoped signature.
+      const scopedPart = toolCall(42, 'call_scoped');
+      await (await store.track(scope, [user])).conceal([scopedPart]);
+      const invalid = { functionCall: scopedPart.functionCall, thoughtSignature: parts[0].thoughtSignature };
+      await store.track({ ...scope, cliReferences: true }, [user, { role: 'model', parts: [invalid] }]);
+      assert.equal(invalid.thoughtSignature, undefined);
+    }
   }
 });
