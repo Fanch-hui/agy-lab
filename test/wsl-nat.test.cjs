@@ -360,6 +360,42 @@ test('WSL NAT cancels an incomplete generation upload while preserving independe
   assert.equal(incoming.request.complete, false);
 });
 
+test('WSL NAT stops generation uploads while relaying an early response', posixOnly, async context => {
+  const uploaded = [];
+  const reply = Promise.withResolvers();
+  const endpoint = await listen(context, (request, response) => {
+    request.on('error', () => {});
+    request.once('data', chunk => {
+      uploaded.push(chunk);
+      response.writeHead(413, { Connection: 'close' });
+      response.write('Size limit. ');
+      reply.resolve(response);
+      request.on('data', part => uploaded.push(part));
+    });
+  });
+  const cloud = await startCloudProxy({ upstream: endpoint, allowLoopback: true });
+  context.after(() => cloud.close());
+  const session = await start(context, cloud.url);
+  const client = http.request(session.cloudEndpoint, {
+    agent: false, method: 'POST', path: MODEL_PATH,
+    headers: { 'Content-Length': '4096' },
+  });
+  context.after(() => client.destroy());
+  const responseReady = once(client, 'response');
+  const prefix = Buffer.from('initial upload');
+  client.write(prefix);
+  const [response] = await responseReady;
+  const [first] = await once(response, 'data');
+  assert.equal(response.statusCode, 413);
+  client.end(Buffer.alloc(4096 - prefix.length, 0x61));
+  const reject = await reply.promise;
+  // Let pending writes reach the proxy before finishing the error response.
+  await new Promise(resolve => setTimeout(resolve, 150));
+  reject.end('Request rejected.');
+  assert.equal(first.toString() + await readBody(response), 'Size limit. Request rejected.');
+  assert.deepEqual(Buffer.concat(uploaded), prefix);
+});
+
 test('WSL NAT releases pending upstream requests on client cancellation and session close', posixOnly, async context => {
   const cancelled = Promise.withResolvers();
   const stopping = Promise.withResolvers();

@@ -7,7 +7,7 @@ const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
-const { readBody, MAX_BODY, MAX_REQUEST_BODY } = require('./http-body.cjs');
+const { readBody, MAX_BODY, MAX_REQUEST_BODY, WSL_GENERATION_CONNECTION } = require('./http-body.cjs');
 const { DEFAULT_SPOOL_THRESHOLD, readGenerationBody, reportSpoolCleanupError } = require('./generation-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
@@ -46,6 +46,11 @@ function jsonBody(body, contentType) {
 function hasContentEncoding(request) {
   const encoding = request.headers['content-encoding'];
   return typeof encoding === 'string' && encoding.trim() !== '' && encoding.trim().toLowerCase() !== 'identity';
+}
+
+function isWslUpload(request) {
+  return request.method === 'POST' && request.url.split('?', 1)[0] === GENERATE_PATH &&
+    request.headers.connection === WSL_GENERATION_CONNECTION;
 }
 
 function collectResponse(incoming, inventory, request) {
@@ -211,6 +216,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
   let outgoing;
   let fileStream;
   let replied = false;
+  let stoppedUploadEarly = false;
 
   function releaseBodyFile() {
     if (fileStream && outgoing) fileStream.unpipe(outgoing);
@@ -227,7 +233,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
     outgoing?.destroy();
   }
   response.once('close', () => {
-    if (!response.writableFinished || (streaming && !request.readableEnded)) abortUpload();
+    if (!response.writableFinished || stoppedUploadEarly || (streaming && !request.readableEnded)) abortUpload();
   });
   if (streaming) {
     request.once('aborted', abortUpload);
@@ -241,13 +247,22 @@ async function forward({ upstream, transport, inventory }, request, response, { 
       finish('upstream-error');
       if (!response.destroyed && !response.writableEnded) response.destroy();
     });
-    if (streaming && !request.readableEnded) response.setHeader('connection', 'close');
+    const earlyReply = streaming && !request.readableEnded;
+    // Preserve the WSL relay's local HTTP socket until it reads the complete response.
+    // The relay closes the socket afterwards even if the original upload is incomplete.
+    if (earlyReply && !isWslUpload(request)) response.setHeader('connection', 'close');
+    if (earlyReply && incoming.statusCode >= 300) {
+      stoppedUploadEarly = true;
+      request.unpipe(outgoing);
+      request.resume();
+    }
     if (rewrite && incoming.statusCode === 200) {
       rewriteResponse(incoming, response, inventory, request, rewrite, record);
       return;
     }
     record(incoming.statusCode);
     response.writeHead(incoming.statusCode, incoming.statusMessage, forwardedHeaders(incoming.rawHeaders));
+    if (earlyReply) response.flushHeaders();
     if (inventory.wantsResponse(request.url)) collectResponse(incoming, inventory, request);
     incoming.pipe(response);
   };
@@ -351,7 +366,9 @@ async function startCloudProxy({
   function rejectRequest(request, response, status, message) {
     inventory.record({ method: request.method, url: request.url, status: 'rejected' });
     if (response.destroyed || response.writableEnded) return;
-    response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+    const headers = { 'content-type': 'application/json; charset=utf-8' };
+    if (!isWslUpload(request)) headers.connection = 'close';
+    response.writeHead(status, headers);
     response.end(JSON.stringify({ error: { code: status, message } }));
   }
 
