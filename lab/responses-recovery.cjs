@@ -60,7 +60,8 @@ function subscriptionToolRecovery(tools) {
 
   function observe(type, event) {
     if (invalid) return;
-    if (type === 'response.refusal.delta' || type === 'response.refusal.done') {
+    if (type === 'response.refusal.delta' || type === 'response.refusal.done'
+        || ((type === 'response.content_part.added' || type === 'response.content_part.done') && event.part?.type === 'refusal')) {
       invalid = true;
       return;
     }

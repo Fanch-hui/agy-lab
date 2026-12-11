@@ -90,11 +90,18 @@ test('rejects incomplete or conflicting recovery evidence without dispatching a 
 });
 
 test('a refusal must never release a buffered tool from an empty final snapshot', async t => {
-  const { send, parts } = fixture(t, [
-    itemDone(0, call), { type: 'response.refusal.done', refusal: 'Declined.' }, completed(),
-  ]);
-  await send();
-  assert.deepEqual(parts(), [{ text: 'Declined.' }]);
+  const refusals = [
+    { type: 'response.refusal.done', refusal: 'Declined.' },
+    { type: 'response.content_part.done', output_index: 1, content_index: 0,
+      part: { type: 'refusal', refusal: 'Declined.' } },
+  ];
+  for (const refusal of refusals) {
+    await t.test(refusal.type, async context => {
+      const { send, parts } = fixture(context, [itemDone(0, call), refusal, completed()]);
+      await send();
+      assert.deepEqual(parts(), [{ text: 'Declined.' }]);
+    });
+  }
 });
 
 test('incomplete terminal status or a missing terminal cannot release completed tool items', async t => {
