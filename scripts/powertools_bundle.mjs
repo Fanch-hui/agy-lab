@@ -67,8 +67,6 @@ const LAB_DISABLED_SETTINGS = Object.freeze({
   webdavSyncAccountMeta: false,
 });
 
-const LAB_DISABLED_SETTINGS_JS = JSON.stringify(LAB_DISABLED_SETTINGS);
-
 function replaceOnce(source, expected, replacement, description) {
   const index = source.indexOf(expected);
   if (index < 0 || source.indexOf(expected, index + expected.length) >= 0) {
@@ -158,40 +156,19 @@ async function adaptBackendModules(libDir) {
   ));
 
   await patchFile(path.join(libDir, 'settings.mjs'), src => {
-    const enforce = `const labSafe = v => globalThis.__agyLabPowertoolsPaths ? { ...v, ...${LAB_DISABLED_SETTINGS_JS} } : v;`;
     src = replaceOnce(
       src,
       'export function detectSystemLanguage({ locale, env = process.env } = {}) {\n  const candidates = [\n    locale,\n    env?.LC_ALL,',
       'export function detectSystemLanguage({ locale, env = process.env } = {}) {\n  const candidates = [\n    locale,\n    globalThis.__agyLabPowertoolsPaths?.systemLocale,\n    env?.LC_ALL,',
       'settings.mjs detectSystemLanguage systemLocale',
     );
-    src = replaceOnce(
-      src,
-      `  let current = DEFAULT_SETTINGS;
-  return {
-    peek() { return { ...current }; },
-    get() {
-      try {
-        current = existsSync(path) ? normalizeSettings(JSON.parse(readFileSync(path, 'utf8'))) : normalizeSettings({});
-      }
-      catch { current = normalizeSettings({}); }`,
-      `  ${enforce}
-  let current = labSafe(DEFAULT_SETTINGS);
-  return {
-    peek() { return { ...current }; },
-    get() {
-      try {
-        current = labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}));
-      }
-      catch { current = labSafe(normalizeSettings({})); }`,
-      'settings.mjs get',
-    );
-    return replaceOnce(
-      src,
-      '      const value = normalizeSettings({ ...existing, ...syncedPatch });',
-      '      const value = labSafe(normalizeSettings({ ...existing, ...syncedPatch }));',
-      'settings.mjs set',
-    );
+    // Both store versions normalize every read and write, including 2.20.3 backup recovery.
+    src = replaceOnce(src, '  let current = DEFAULT_SETTINGS;', '  let current = normalizeSettings({});',
+      'settings.mjs initial Lab settings');
+    return replaceOnce(src, '  const source = migrateAnimationFps(raw);',
+      `  const source = migrateAnimationFps(globalThis.__agyLabPowertoolsPaths
+    ? { ...raw, ...${JSON.stringify(LAB_DISABLED_SETTINGS)} } : raw);`,
+      'settings.mjs enforce Lab isolation on all inputs');
   });
 
   await patchFile(path.join(libDir, 'native-host.mjs'), src => {
@@ -225,12 +202,10 @@ async function adaptBackendModules(libDir) {
       '  function pollCodexWorkerCompletion() {\n    if (labMode || !codexQuotaEnabled() || isRemoteSshEnvironment({ platform, env, wsl })) {',
       'native-host.mjs pollCodexWorkerCompletion',
     );
-    src = replaceOnce(
-      src,
-      'delete globalThis.__agyCompatibilityError;try{delete globalThis.__agyScopeExports;}catch{}',
-      'delete globalThis.__agyCompatibilityError;if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}',
-      'native-host.mjs keep build-time scope bindings on reinjection',
-    );
+    // The closed renderer cannot rediscover these bindings after either boot path.
+    const cleanup = /try\s*\{\s*delete globalThis\.__agyScopeExports;\s*\}\s*catch\s*\{\}/g;
+    if (src.match(cleanup)?.length !== 2) throw new Error('Agy Powertools adaptation anchor mismatch (scope cleanup)');
+    src = src.replace(cleanup, 'if(!globalThis.__agyLabManaged){try{delete globalThis.__agyScopeExports;}catch{}}');
     const labRpcGuard = `        else if (labMode && typeof request.method === 'string' && /^(?:accounts|proxy|launcher|update|external\\.workers|sync)\\./.test(request.method)) {
           if (request.method === 'update.check' || request.method === 'update.autoCheck') reply = { status: 'current', version: pluginVersion, labManaged: true };
           else if (request.method === 'update.status') reply = { status: 'idle', labManaged: true };

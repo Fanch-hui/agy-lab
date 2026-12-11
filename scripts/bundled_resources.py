@@ -19,12 +19,16 @@ MANIFEST = BUNDLED_ROOT / "manifest.json"
 ZH_SUBDIRS = ("src", "runtime", "locales")
 POWERTOOLS_REQUIREMENTS_PATH = Path(__file__).with_name("powertools-required.json")
 POWERTOOLS_REQUIRED = frozenset(json.loads(POWERTOOLS_REQUIREMENTS_PATH.read_text(encoding="utf-8")))
-# Reviewed WhiteBr1ck/agy-powertools release snapshot. Pin both the file names
+# Reviewed WhiteBr1ck/agy-powertools release snapshots. Pin both the file names
 # (before reading unknown additions) and the exact bytes that go in the ZIP.
 POWERTOOLS_RELEASE_SHA256 = {
     "2.20.0": (
         "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
         "37a660567731c655a15a992bb51e95fefdd9d9b175d30ecd8db032e024b4ce64",
+    ),
+    "2.20.3": (
+        "4563ee5f55293417be7cd81f927a64f47e268cd928fee161c5d2a3cbe8147ffc",
+        "5e153493944c70ab1adcce4d5ba877dde56b0fdeda1fb0c7315b8802a11a50cf",
     ),
 }
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"

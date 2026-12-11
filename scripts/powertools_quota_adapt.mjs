@@ -7,11 +7,8 @@ import path from 'node:path';
 function patchSettings(src, replaceOnce) {
   return replaceOnce(
     src,
-    "        current = labSafe(normalizeSettings(existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}));",
-    `        const raw = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {};
-        const seeded = globalThis.__agyLabPowertoolsPaths && raw && typeof raw === 'object' && !Object.hasOwn(raw, 'overviewCodexQuota')
-          ? { overviewCodexQuota: true, ...raw } : raw;
-        current = labSafe(normalizeSettings(seeded));`,
+    'overviewCodexQuota: false,',
+    'overviewCodexQuota: Boolean(globalThis.__agyLabPowertoolsPaths),',
     'settings.mjs default overviewCodexQuota on in Lab',
   );
 }
@@ -173,20 +170,11 @@ function patchHost(src, replaceOnce) {
   );
 }
 
-function patchClient(src, replaceOnce) {
-  return replaceOnce(src, '    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;',
-    `    if (globalThis.__agyLabManaged) {
-      const mqEntry = store()?.getState?.()?.modelQuotaApi?.queries?.all;
-      if (mqEntry?.status !== 'fulfilled' || mqEntry.data?.readFailed === true ||
-          !Array.isArray(mqEntry.data?.groups) || !mqEntry.data.groups.length) {
-        throw new Error('Antigravity quota service is unavailable');
-      }
-      return { response: mqEntry.data, __labReduxCache: {
-        status: mqEntry.status, requestId: mqEntry.requestId,
-        startedTimeStamp: mqEntry.startedTimeStamp, fulfilledTimeStamp: mqEntry.fulfilledTimeStamp
-      } };
-    }
-    const mqData = store()?.getState?.()?.modelQuotaApi?.queries?.all?.data;`, 'tag Redux quota fallback with its original query metadata');
+// 2.20.0 had two inline fallbacks. 2.20.3 already tags both in readCachedNativeQuotaSummary.
+function tagLegacyCache(src, replaceOnce) {
+  if (src.includes('readCachedNativeQuotaSummary(')) return src;
+  return replaceOnce(src, 'return { response: mqData };',
+    'return { response: mqData, cached: Boolean(globalThis.__agyLabManaged) };', 'mark legacy Google quota cache');
 }
 
 function patchNativeQuotaSync(src, replaceOnce) {
@@ -211,13 +199,13 @@ function patchNativeQuotaSync(src, replaceOnce) {
       if (email) lastObservedCapEmail = email;
       return { email, changed };
     }
-    function validateNativeReduxQuota(entry, cap, { requireNewKey = false } = {}) {
+    function validateNativeReduxQuota(entry, cap) {
       const { email, changed } = observeCapAccount(cap);
-      if (!email || changed || entry?.status !== 'fulfilled') return null;
+      if (!email || changed || entry?.status !== 'fulfilled' || entry.readFailed || entry.error) return null;
       const started = entry.startedTimeStamp;
       const ts = entry.fulfilledTimeStamp;
       const key = JSON.stringify([entry.requestId, started, ts]);
-      if (requireNewKey && key === lastNativeQuotaKey) return null;
+      if (key === lastNativeQuotaKey) return null;
       // The query key has no account scope; at the transition boundary ownership is uncertain.
       if (!Number.isFinite(started) || started <= accountChangedAtMs || !Number.isFinite(ts) || ts < started) return null;
       const rawData = entry.data;
@@ -232,7 +220,7 @@ function patchNativeQuotaSync(src, replaceOnce) {
       if (disposed || !globalThis.__agyLabManaged) return false;
       const entry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
       const cap = adapter.capabilities?.() || {};
-      const validated = validateNativeReduxQuota(entry, cap, { requireNewKey: true });
+      const validated = validateNativeReduxQuota(entry, cap);
       if (!validated || !options.enabled || switchingInProgress) return false;
       const { email, ts, key, rawData, active, groups } = validated;
       lastNativeQuotaKey = key;
@@ -265,33 +253,16 @@ function patchNativeQuotaSync(src, replaceOnce) {
       if (globalThis.__agyLabManaged) observeCapAccount(cap);
       const email = quotaEmail(cap.email);
       const multiAccount = Boolean(options.multiAccount);`, 'track account transitions before quota refresh');
-  src = replaceOnce(src, `          const mqData = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all?.data;
-          if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
-            return { response: mqData };
-          }`, `          const mqEntry = adapter.store?.()?.getState?.()?.modelQuotaApi?.queries?.all;
-          const mqData = mqEntry?.data;
-          if (mqData && Array.isArray(mqData.groups) && mqData.groups.length) {
-            return { response: mqData, ...(globalThis.__agyLabManaged && { __labReduxCache: {
-              status: mqEntry.status, requestId: mqEntry.requestId,
-              startedTimeStamp: mqEntry.startedTimeStamp, fulfilledTimeStamp: mqEntry.fulfilledTimeStamp
-            } }) };
-          }`, 'tag direct Redux quota fallback');
-  src = replaceOnce(src, `          if (stale()) return staleResult;
-          const fetchedAt = Date.now();
-          const response = reply?.response || null;`, `          if (stale()) return staleResult;
-          let validated;
-          if (globalThis.__agyLabManaged && reply?.__labReduxCache) {
-            validated = validateNativeReduxQuota({ ...reply.__labReduxCache, data: reply.response }, adapter.capabilities?.() || cap);
-            if (!validated) return staleResult;
-            lastNativeQuotaKey = validated.key;
-          }
-          const fetchedAt = validated ? validated.ts : Date.now();
-          const response = reply?.response || null;`, 'validate cached Redux quota before refresh writes');
-  src = replaceOnce(src, `          lastAccountAt = fetchedAt;
-          lastAccountFailAt = 0;
-          const snapshot =`, `          lastAccountAt = validated ? Math.max(lastAccountAt, fetchedAt) : fetchedAt;
-          lastAccountFailAt = 0;
-          const snapshot =`, 'retain cached quota observation timestamp');
+  src = tagLegacyCache(src, replaceOnce);
+  // Native cached replies have no account key. Adopt only the timestamped store
+  // observation through the same deduplication path as the store subscription.
+  const replyStart = '        .then(async reply => {\n          if (stale()) return staleResult;';
+  src = replaceOnce(src, replyStart, `${replyStart}
+          if (globalThis.__agyLabManaged && reply?.cached === true) {
+            lastAccountFailAt = Date.now();
+            if (!syncNativeStoreQuota()) return staleResult;
+            return { ok: false, synced: false, cached: true, credentialMismatch: false };
+          }`, 'keep cached Google quota separate from a live refresh');
   src = replaceOnce(src, '      if (isForce && refreshQuota) refreshCodexQuota(true);\n      const nowMs = Date.now();',
     `      if (isForce && refreshQuota) refreshCodexQuota(true);
       if (typeof syncNativeStoreQuota === 'function') syncNativeStoreQuota();
@@ -395,10 +366,10 @@ function patchUi(src, replaceOnce) {
     };`,
     'native-ui.js labQuota state',
   );
-  src = replaceOnce(
-    src,
-    '          const groups = serializeQuotaGroups(response?.groups);',
-    `          const groups = serializeQuotaGroups(response?.groups);
+  const groupLine = src.includes('readCachedNativeQuotaSummary(')
+    ? '          const groups = serializeQuotaGroups(response.groups);'
+    : '          const groups = serializeQuotaGroups(response?.groups);';
+  src = replaceOnce(src, groupLine, `${groupLine}
           if (globalThis.__agyLabManaged && !isRemoteSshWindow() && email && Array.isArray(groups) && groups.length > 0) {
             void request('labQuota.recordGoogle', {
               snapshot: { email: cap.email, planName: cap.plan || cap.subscription?.label || '', groups, syncedAtMs: fetchedAt }
@@ -761,7 +732,7 @@ export async function adaptChatgptQuota(libDir, { patchFile, replaceOnce }) {
   for (const [name, patch] of [
     ['settings.mjs', patchSettings],
     ['quota.mjs', patchQuotaTracker],
-    ['native-client.js', patchClient],
+    ['native-client.js', tagLegacyCache],
     ['native-host.mjs', patchHost],
     ['native-ui.js', patchUi],
     ['native-panels.js', patchPanels],

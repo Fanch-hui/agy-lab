@@ -162,7 +162,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/t
 集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供 13 语言界面翻译、紧凑排版、流光动效、用量面板、会话分支与消息原位编辑等能力。一键安装器已内嵌已核验源码；本地构建命令：
 
 ```sh
-git clone --branch v2.20.0 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 

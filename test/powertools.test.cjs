@@ -49,6 +49,7 @@ function planner(x){let y=clone(schema.CascadeConfigSchema,x);/*lookupCustomMode
 function segment(x){/*getStepRendererConfig: hasBeenCollapsed: leadingSteps:*/return x}
 function menu(x,{onRenameClick:y}){/*onRestoreClick: onCreateGroup:*/return x+y}
 function sidebar(x){/*onlyShowFirstFewConvos show-more- See all (*/return x}
+function nativeMenu(items,done){/*showContextMenu Failed to display native context menu*/return [items,done]}
 function proto(x){x.$typeName=0;return [x.members,x.oneof,Object.create(null)]}
 function parse(x){x._dirtyElements;x._dirtyLeaves;x._parsed=!0;return JSON.parse('null')}
 function serialize(){return JSON.stringify({version:1,singleParagraph:1,type:"root"})}
@@ -59,6 +60,7 @@ globalThis.callPlanner=x=>planner.call({offset:2},x);
 globalThis.callSegment=x=>segment(x);
 globalThis.callMenu=(x,y)=>menu(x,{onRenameClick:y});
 globalThis.callSidebar=x=>sidebar(x);
+globalThis.callNativeMenu=(items,done)=>nativeMenu(items,done);
 }).call(this);`;
 
 async function closedRendererContext() {
@@ -68,23 +70,25 @@ async function closedRendererContext() {
   return context;
 }
 
-async function checkBundledScope(libDir) {
+async function checkBundledScope(libDir, version) {
   const context = await closedRendererContext();
   context.__agyLabManaged = true;
   const bindings = new vm.Script(fs.readFileSync(path.join(libDir, 'native-bindings.js'), 'utf8'));
   const hostSource = fs.readFileSync(path.join(libDir, 'native-host.mjs'), 'utf8');
-  const cleanup = hostSource.match(/delete globalThis\.__agyCompatibilityError;if\(!globalThis\.__agyLabManaged\)\{try\{delete globalThis\.__agyScopeExports;\}catch\{\}\}/);
-  assert.ok(cleanup, 'successful Lab boot must keep build-time bindings');
+  const cleanup = hostSource.match(/if\(!globalThis\.__agyLabManaged\)\{try\{delete globalThis\.__agyScopeExports;\}catch\{\}\}/g);
+  assert.equal(cleanup?.length, 2, 'both success and failure must keep build-time bindings');
   for (let boots = 0; boots < 2; boots++) {
     bindings.runInContext(context);
-    const { names } = context.__agyResolveNativeBindings();
-    assert.equal(Object.keys(names).length, 27);
+    const { names, bindings: resolved } = context.__agyResolveNativeBindings();
+    assert.equal(Object.keys(names).length, version === '2.20.0' ? 27 : 28);
+    if (version !== '2.20.0') assert.equal(resolved.names.nativeContextMenu, 'nativeMenu');
     assert.equal(names.HC, 'pop');
     assert.equal(names.I, 'schema');
     assert.equal(names.tc, 'clone');
     assert.equal(names.resolve, 'planner');
-    vm.runInContext(cleanup[0], context);
+    vm.runInContext(cleanup[boots], context);
   }
+  if (version !== '2.20.0') checkNativeMenuLocalization(context, libDir);
   const stub = path.join(libDir, 'native-scope-bridge.mjs');
   assert.doesNotMatch(fs.readFileSync(stub, 'utf8'), /Debugger\.|Runtime\.getProperties/);
   const { exportClosedBundleScope, installClosedBundleHooks } = await import(pathToFileURL(stub).href);
@@ -93,9 +97,28 @@ async function checkBundledScope(libDir) {
     assert.equal(params.contextId, 1);
     return { result: { value: structuredClone(vm.runInContext(params.expression, context)) } };
   } };
-  assert.deepEqual(await exportClosedBundleScope(client, { contextId: 1 }), { ok: true, exported: 27 });
+  assert.deepEqual(await exportClosedBundleScope(client, { contextId: 1 }), { ok: true, exported: 28 });
   assert.deepEqual(await installClosedBundleHooks(client, ['planner', 'absent'], { contextId: 1 }),
     { ok: true, hooked: [], reused: ['planner'], failed: ['absent'] });
+}
+
+function checkNativeMenuLocalization(context, libDir) {
+  const ui = fs.readFileSync(path.join(libDir, 'native-ui.js'), 'utf8');
+  const hooks = ui.match(/const readNativeHook = [\s\S]+?(?=    const menuName=)/)[0];
+  const localize = ui.match(/const nativeContextMenuName = [\s\S]+?(?=    let activeFileMenuCleanup)/)[0];
+  context.__agyNativeBindings = context.__agyResolveNativeBindings().bindings;
+  context.options = { enabled: true, localizeHostUi: true, language: 'zh-CN' };
+  context.__agyI18n = { t: text => text === 'Copy' ? '复制' : text };
+  vm.runInContext(hooks + localize, context);
+  const done = () => {};
+  const items = [{ label: 'Edit', items: [{ label: 'Copy', action: done }] }];
+  const [result, callback] = context.callNativeMenu(items, done);
+  assert.equal(result[0].items[0].label, '复制');
+  assert.equal(result[0].items[0].action, done);
+  assert.equal(callback, done);
+  assert.equal(items[0].items[0].label, 'Copy');
+  context.options.localizeHostUi = false;
+  assert.equal(context.callNativeMenu(items, done)[0], items);
 }
 
 function makeTempDir(t) {
@@ -258,7 +281,9 @@ test('build-time scope bridge leaves older bundles unchanged and dispatches stri
   assert.equal(context.callSegment(3), 3);
   assert.equal(context.callMenu(3, 4), 7);
   assert.equal(context.callSidebar(3), 3);
-  assert.deepEqual(Object.keys(context.__agyScopeTrampolines), ['planner', 'segment', 'menu', 'sidebar']);
+  assert.deepEqual(Object.keys(context.__agyScopeTrampolines), ['planner', 'segment', 'menu', 'sidebar', 'nativeMenu']);
+  const withoutMenu = CLOSED_RENDERER.replace('showContextMenu', 'olderHost');
+  assert.doesNotMatch(injectScopeBridge(withoutMenu), /Trampolines\["nativeMenu"\]/);
   context.__agyScopeHooks.planner = function (x) { return x * this.offset; };
   context.__agyScopeHooks.segment = x => x + 1;
   context.__agyScopeHooks.menu = (x, { onRenameClick }) => x * onRenameClick;
@@ -305,7 +330,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.ok(bundled.declaredCount >= 2);
   assert.ok(fs.existsSync(path.join(bundledDir, 'LICENSE')));
   assert.ok(fs.existsSync(path.join(bundledDir, 'declared-names.json')));
-  await checkBundledScope(path.join(bundledDir, 'lib'));
+  await checkBundledScope(path.join(bundledDir, 'lib'), bundled.version);
 
   const panelsSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-panels.js'), 'utf8');
   assert.match(panelsSrc, /__agyLabManaged/);
