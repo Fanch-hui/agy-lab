@@ -8,12 +8,13 @@ const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 const { readBody, MAX_BODY, MAX_REQUEST_BODY } = require('./http-body.cjs');
-const { DEFAULT_SPOOL_THRESHOLD, readGenerationBody } = require('./generation-body.cjs');
+const { DEFAULT_SPOOL_THRESHOLD, readGenerationBody, reportSpoolCleanupError } = require('./generation-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
 const EXPERIMENTS_PATH = '/v1internal:listExperiments';
 const CATALOGUE_TIMEOUT_MS = 5000;
+const UNCLASSIFIED_GENERATION = 'Could not identify the generation model';
 
 const HOP_BY_HOP = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
@@ -330,25 +331,35 @@ async function startCloudProxy({
   const externalGenerations = new Map();
   const activeUploads = new Map();
   const activeSpools = new Set();
+  let closing;
 
   function trackSpool(payload) {
     if (payload.kind !== 'file') return payload;
-    const rawClose = payload.close;
+    let cleanup;
     const tracked = {
       ...payload,
       close() {
-        activeSpools.delete(tracked);
-        return rawClose();
+        cleanup ??= payload.close().catch(reportSpoolCleanupError).finally(() => activeSpools.delete(tracked));
+        return cleanup;
       },
     };
     activeSpools.add(tracked);
     return tracked;
   }
 
-  function rejectOversized(request, response, message) {
+  function rejectRequest(request, response, status, message) {
     inventory.record({ method: request.method, url: request.url, status: 'rejected' });
-    response.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
-    response.end(JSON.stringify({ error: { code: 413, message } }));
+    if (response.destroyed || response.writableEnded) return;
+    response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+    response.end(JSON.stringify({ error: { code: status, message } }));
+  }
+
+  function generationAborted(request, response, error) {
+    const disconnected = request.aborted || response.destroyed || response.writableEnded || response.socket?.destroyed;
+    if (!closing && !disconnected && error?.code !== 'REQUEST_ABORTED') return false;
+    inventory.record({ method: request.method, url: request.url, status: 'aborted' });
+    if (!response.destroyed && !response.writableEnded) response.destroy();
+    return true;
   }
 
   async function serveExternal(method, url, model, value, response) {
@@ -374,22 +385,28 @@ async function startCloudProxy({
     try {
       payload = trackSpool(await upload);
     } catch (error) {
+      if (generationAborted(request, response, error)) return;
       if (error.code === 'BODY_TOO_LARGE') {
-        rejectOversized(request, response, error.message);
-        return;
-      }
-      if (error.code === 'REQUEST_ABORTED' || request.aborted || request.destroyed || response.destroyed || response.writableEnded) {
-        inventory.record({ method: request.method, url: request.url, status: 'aborted' });
-        if (!response.destroyed && !response.writableEnded) response.destroy();
+        rejectRequest(request, response, 413, error.message);
         return;
       }
       throw error;
     } finally {
       activeUploads.delete(request);
     }
+    if (generationAborted(request, response)) {
+      await payload.close();
+      return;
+    }
     const sampleLimit = Math.min(MAX_SAMPLE, maxInMemoryRequestBody);
-    const needFullParse = payload.size <= sampleLimit ||
-      (payload.valid && (external.matches(payload.model) || (payload.overflowed && payload.size <= maxRequestBody)));
+    // A scanner limit or malformed/missing model cannot authorize forwarding to Google.
+    const identified = payload.valid && !payload.overflowed && Boolean(payload.model);
+    if (!identified && payload.size > maxRequestBody) {
+      await payload.close();
+      if (!generationAborted(request, response)) rejectRequest(request, response, 413, UNCLASSIFIED_GENERATION);
+      return;
+    }
+    const needFullParse = !identified || payload.size <= sampleLimit || external.matches(payload.model);
     if (!needFullParse) {
       if (payload.kind === 'file') {
         await forward(context, request, response, { bodyFile: payload, model: payload.model, jsonParsingSkipped: true });
@@ -401,14 +418,23 @@ async function startCloudProxy({
     let body;
     try {
       body = payload.kind === 'file' ? await payload.readBuffer() : payload.body;
+    } catch (error) {
+      if (generationAborted(request, response)) return;
+      throw error;
     } finally {
       await payload.close();
     }
+    if (generationAborted(request, response)) return;
     const value = jsonBody(body, contentType);
     const model = modelOf(value);
+    if (!model) {
+      rejectRequest(request, response, 400, UNCLASSIFIED_GENERATION);
+      return;
+    }
     if (external.matches(model)) {
       // External generations never reach Google and are listed apart from Google traffic.
-      const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, value, response);
+      const envelope = value.model === model ? value : { ...value, model };
+      const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, envelope, response);
       externalGenerations.set(response, generation);
       try {
         await generation;
@@ -422,6 +448,10 @@ async function startCloudProxy({
   }
 
   const handle = async (request, response) => {
+    if (closing) {
+      response.destroy();
+      return;
+    }
     if (probes.has(request.url)) {
       probes.get(request.url).arrived = true;
       probes.delete(request.url);
@@ -451,7 +481,7 @@ async function startCloudProxy({
       body = await readBody(request, maxRequestBody);
     } catch (error) {
       if (error.code === 'BODY_TOO_LARGE') {
-        rejectOversized(request, response, error.message);
+        rejectRequest(request, response, 413, error.message);
         return;
       }
       if (request.aborted || response.destroyed || response.writableEnded) {
@@ -496,32 +526,32 @@ async function startCloudProxy({
     server.listen(0, '127.0.0.1', resolve);
   });
   host = `127.0.0.1:${server.address().port}`;
+  function close() {
+    closing ??= (async () => {
+      const serverClosed = new Promise(resolve => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+      // Generations from the SSH gate may live on another HTTP server.
+      for (const response of externalGenerations.keys()) response.destroy();
+      for (const request of activeUploads.keys()) request.destroy();
+      transport.destroy();
+      const closingSpools = [...activeSpools].map(spool => spool.close());
+      const settlingUploads = [...activeUploads.values()].map(upload =>
+        upload.then(payload => payload.close().catch(reportSpoolCleanupError), () => {}));
+      const results = await Promise.allSettled([serverClosed, ...externalGenerations.values(), ...closingSpools, ...settlingUploads]);
+      inventory.close();
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+    })();
+    return closing;
+  }
   return {
     url: `http://${host}`,
     inventory,
     // For other entry points (the SSH gate) that authenticate before handing over.
     handle,
-    async close() {
-      await new Promise(resolve => {
-        server.close(resolve);
-        server.closeAllConnections();
-        transport.destroy();
-      });
-      // The socket close aborts generation; wait for its final diagnostic before flushing.
-      // Generations from the SSH gate may live on another HTTP server.
-      for (const response of externalGenerations.keys()) response.destroy();
-      for (const request of activeUploads.keys()) request.destroy();
-      const closingSpools = [...activeSpools].map(spool => spool.close());
-      const settlingUploads = [...activeUploads.values()].map(upload => upload.then(
-        payload => payload.close(),
-        () => {},
-      ));
-      try {
-        await Promise.all([...externalGenerations.values(), ...closingSpools, ...settlingUploads]);
-      } finally {
-        inventory.close();
-      }
-    },
+    close,
   };
 }
 

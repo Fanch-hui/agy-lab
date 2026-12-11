@@ -68,4 +68,15 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
-module.exports = { sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels };
+function closeProxyOnQuit(app) {
+  app.once('will-quit', () => {
+    if (!shared) return;
+    // The host owns the quit sequence. Open spool handles are removed by the OS.
+    void shared.then(proxy => proxy.close()).catch(error => {
+      const code = /^[A-Z0-9_]{1,32}$/.test(error.code || '') ? error.code : 'INTERNAL_ERROR';
+      console.error(`[agy-lab] Could not close the local cloud proxy (${code})`);
+    });
+  });
+}
+
+module.exports = { sharedProxy, cloudEndpoint, inventoryPath, skippedModelLabels, closeProxyOnQuit };

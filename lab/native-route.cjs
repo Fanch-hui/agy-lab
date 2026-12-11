@@ -175,6 +175,7 @@ function createNativeRoute({
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
   async function handle(envelope, response, { geminiRest = false, cacheSessionId } = {}) {
+    if (response.destroyed || response.writableEnded || response.socket?.destroyed) return;
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
@@ -185,10 +186,12 @@ function createNativeRoute({
       if (!variant) throw new Error('该模型选项已不可用，请重新选择模型。');
       connection = await getConnection(variant.connectionId, controller.signal);
     } catch (error) {
+      if (controller.signal.aborted) return;
       const reason = modelFailureMessage(error);
       writeError(response, 400, variant ? `外部模型 ${variant.label} 无法连接：${reason}` : reason);
       return;
     }
+    if (controller.signal.aborted) return;
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
     const original = structuredClone(envelope.request || {});
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
@@ -203,10 +206,12 @@ function createNativeRoute({
       }, original.contents);
       prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId, envelope.requestType);
     } catch (error) {
+      if (controller.signal.aborted) return;
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
       writeError(response, 500, `无法读取本机模型状态：${reason}`);
       return;
     }
+    if (controller.signal.aborted) return;
     const { request, offered, diagnostics } = prepared;
     const singleToolCall = tracksStrippedToolIds(sessionId, original);
     const cache = { ...prepared.cache, ...(singleToolCall ? { singleToolCall: true } : {}) };
@@ -239,6 +244,7 @@ function createNativeRoute({
           }
         }
       }
+      controller.signal.throwIfAborted();
       if (!response.headersSent) {
         response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
       }

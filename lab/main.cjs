@@ -44,7 +44,8 @@ const connections = require('./connections.cjs');
 const { probeChat } = require('./chat-probe.cjs');
 const { subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 const { probeTools } = require('./tool-probe.cjs');
-const { inventoryPath, skippedModelLabels } = require('./cloud-desktop.cjs');
+const { inventoryPath, skippedModelLabels, closeProxyOnQuit } = require('./cloud-desktop.cjs');
+closeProxyOnQuit(app);
 const showErrorExport = require('./error-export.cjs').installErrorExport();
 
 const settingsFile = path.join(__dirname, 'connections.html');

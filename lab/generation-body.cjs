@@ -16,6 +16,9 @@ const MAX_MODEL_BYTES = 4096;
 const MAX_SKIP_DEPTH = 8192;
 const NON_STRING = Symbol('non-string');
 const INVALID = Symbol('invalid');
+// libuv maps the Windows CRT _O_TEMPORARY flag to FILE_FLAG_DELETE_ON_CLOSE.
+// Node accepts numeric open flags but does not export this Windows constant.
+const WINDOWS_DELETE_ON_CLOSE = 0x0040;
 
 function isWhitespace(byte) {
   return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
@@ -316,14 +319,17 @@ async function writeFull(handle, buffer, position) {
 
 async function openSpool(spoolDir = os.tmpdir()) {
   const filePath = path.join(spoolDir, `agy-lab-proxy-${process.pid}-${randomUUID()}.tmp`);
-  const handle = await fs.promises.open(filePath, 'wx+', 0o600);
-  let unlinked = false;
-  if (process.platform !== 'win32') {
+  const { O_CREAT, O_EXCL, O_RDWR } = fs.constants;
+  const windows = process.platform === 'win32';
+  const flags = O_CREAT | O_EXCL | O_RDWR | (windows ? WINDOWS_DELETE_ON_CLOSE : 0);
+  const handle = await fs.promises.open(filePath, flags, 0o600);
+  if (!windows) {
     try {
       await fs.promises.unlink(filePath);
-      unlinked = true;
-    } catch {
-      // Fall back to removing the file after closing if unlinking an open handle fails.
+    } catch (error) {
+      // Never write a request to a named file when automatic removal was not secured.
+      await handle.close().catch(reportSpoolCleanupError);
+      throw error;
     }
   }
   let size = 0;
@@ -337,15 +343,7 @@ async function openSpool(spoolDir = os.tmpdir()) {
         activeStream.destroy();
         await closed;
       }
-      try {
-        await handle.close();
-      } catch {
-        // Ignore double-close or shutdown races.
-      }
-      if (!unlinked) {
-        unlinked = true;
-        await fs.promises.unlink(filePath).catch(() => {});
-      }
+      await handle.close();
     })();
     return closing;
   }
@@ -373,6 +371,11 @@ async function openSpool(spoolDir = os.tmpdir()) {
     },
     close,
   };
+}
+
+function reportSpoolCleanupError(error) {
+  const code = /^[A-Z0-9_]{1,32}$/.test(error.code || '') ? error.code : 'INTERNAL_ERROR';
+  console.error(`[agy-lab] Could not close the temporary generation upload (${code})`);
 }
 
 // Reads a JSON generation request, staying in RAM up to `memoryLimit` and spilling larger
@@ -438,9 +441,9 @@ async function readGenerationBody(request, {
       close: () => spool.close(),
     };
   } catch (error) {
-    await spool?.close();
+    await spool?.close().catch(reportSpoolCleanupError);
     throw error;
   }
 }
 
-module.exports = { DEFAULT_SPOOL_THRESHOLD, createJsonModelScanner, readGenerationBody };
+module.exports = { DEFAULT_SPOOL_THRESHOLD, createJsonModelScanner, readGenerationBody, reportSpoolCleanupError };

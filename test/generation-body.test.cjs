@@ -2,6 +2,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -159,5 +161,38 @@ test('readGenerationBody keeps small requests in RAM, spools large Google reques
     ),
     { code: 'REQUEST_ABORTED' },
   );
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('the operating system removes an open spool when the process is killed', { timeout: 5000 }, async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-gen-body-crash-'));
+  const child = spawn(process.execPath, ['-e', `
+    const { Readable } = require('node:stream');
+    const { readGenerationBody } = require(process.argv[1]);
+    const request = Readable.from([Buffer.from(JSON.stringify({ model: 'gemini', text: 'fixture'.repeat(100) }))]);
+    request.headers = {};
+    request.complete = true;
+    readGenerationBody(request, { memoryLimit: 128, spoolDir: process.argv[2] }).then(payload => {
+      process.on('message', () => payload.close());
+      process.send(payload.kind);
+    }).catch(error => {
+      console.error(error);
+      process.exitCode = 1;
+      process.disconnect();
+    });
+  `, require.resolve('../lab/generation-body.cjs'), spoolDir], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+  const exited = once(child, 'exit');
+  context.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await exited;
+    fs.rmSync(spoolDir, { recursive: true, force: true });
+  });
+  const kind = await Promise.race([
+    once(child, 'message').then(([message]) => message),
+    exited.then(() => 'exited early'),
+  ]);
+  assert.equal(kind, 'file');
+  child.kill('SIGKILL');
+  await exited;
   assert.deepEqual(fs.readdirSync(spoolDir), []);
 });

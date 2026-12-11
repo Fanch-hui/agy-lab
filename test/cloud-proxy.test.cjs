@@ -224,6 +224,99 @@ test('spools external generations up to maxRequestBody and rejects oversized one
   assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === '/agy-lab-external' + endpoint).statuses, { 200: 1 });
 });
 
+test('never forwards JSON with uncertain model identification unless a bounded parse identifies Google', async context => {
+  const handle = context.mock.fn((value, response) => { response.end(value.model); });
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: model => model?.startsWith('agy-ext-'), handle,
+  }, { maxRequestBody: 20_000, maxInMemoryRequestBody: 256 });
+  const endpoint = '/v1internal:streamGenerateContent';
+  const deepObject = '['.repeat(8200) + ']'.repeat(8200);
+  const send = body => fetch(proxy.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body,
+  });
+
+  const external = await send(`{"request":${deepObject},"model":"agy-ext-fixture"}`);
+  assert.equal(external.status, 200);
+  assert.equal(await external.text(), 'agy-ext-fixture');
+  const nested = await send(`{"request":{"model":"agy-ext-fixture","data":${deepObject}}}`);
+  assert.equal(nested.status, 200);
+  assert.equal(await nested.text(), 'agy-ext-fixture');
+
+  const officialBody = `{"request":${deepObject},"model":"gemini-fixture"}`;
+  const official = await send(officialBody);
+  assert.equal(official.status, 200);
+  assert.equal(await official.text(), 'upstream');
+
+  for (const [body, status] of [
+    ['{"request":' + deepObject + ',"model":', 400],
+    ['{"request":"' + 'x'.repeat(500) + '"}', 400],
+    ['{"request":' + deepObject + ',"padding":"' + 'x'.repeat(5000) + '","model":"agy-ext-fixture"}', 413],
+  ]) {
+    const rejected = await send(body);
+    assert.equal(rejected.status, status);
+    assert.equal((await rejected.json()).error.message, 'Could not identify the generation model');
+  }
+  assert.equal(handle.mock.callCount(), 2);
+  assert.deepEqual(received.map(({ body }) => body.toString()), [officialBody]);
+});
+
+test('never starts an external generation when the client disconnects during a spool read', { timeout: 5000 }, async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-spool-abort-read-'));
+  const resumeRead = Promise.withResolvers();
+  const readStarted = Promise.withResolvers();
+  const disconnected = Promise.withResolvers();
+  const recorded = Promise.withResolvers();
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: model => model === 'agy-ext-fixture', handle,
+  }, { maxInMemoryRequestBody: 256, spoolDir });
+  const server = http.createServer((request, response) => {
+    response.once('close', disconnected.resolve);
+    void proxy.handle(request, response).catch(recorded.reject);
+  });
+  const origin = await listen(server);
+  context.after(async () => {
+    resumeRead.resolve();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await proxy.close();
+    fs.rmSync(spoolDir, { recursive: true, force: true });
+  });
+  const originalOpen = fs.promises.open.bind(fs.promises);
+  context.mock.method(fs.promises, 'open', async (target, ...options) => {
+    const file = await originalOpen(target, ...options);
+    if (path.dirname(target) === spoolDir) {
+      const read = file.read.bind(file);
+      file.read = async (...args) => {
+        readStarted.resolve();
+        await resumeRead.promise;
+        return read(...args);
+      };
+    }
+    return file;
+  });
+  const originalRecord = proxy.inventory.record.bind(proxy.inventory);
+  context.mock.method(proxy.inventory, 'record', event => {
+    originalRecord(event);
+    recorded.resolve(event);
+  });
+  const request = http.request(origin, {
+    method: 'POST', path: '/v1internal:streamGenerateContent', headers: { 'content-type': 'application/json' },
+  });
+  request.on('error', recorded.reject);
+  request.end(`{"request":{"data":"${'a'.repeat(512)}"},"model":"agy-ext-fixture"}`);
+  await readStarted.promise;
+  request.off('error', recorded.reject);
+  request.on('error', () => {}); // Destroying the client below intentionally closes its socket.
+  request.destroy();
+  await disconnected.promise;
+  resumeRead.resolve();
+  assert.equal((await recorded.promise).status, 'aborted');
+  assert.equal(handle.mock.callCount(), 0);
+  assert.equal(received.length, 0);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
 test('streams non-JSON and compressed generation requests directly to Google without spooling', async context => {
   const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-direct-'));
   context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
