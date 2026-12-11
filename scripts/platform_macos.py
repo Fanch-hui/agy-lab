@@ -100,6 +100,21 @@ def brand_app(staged, source_info, version, original_resources):
     return brand_helpers(contents / "Frameworks", version)
 
 
+def sign_desktop_bundle(app, helpers):
+    # Electron's development archives can contain unsigned helpers and
+    # linker-signed frameworks. Seal each code object from the inside out.
+    framework_dir = app / "Contents" / "Frameworks"
+    electron = framework_dir / "Electron Framework.framework" / "Versions" / "Current"
+    nested = [
+        electron / "Helpers" / name for name in ("app_shim_loader", "chrome_crashpad_handler")
+    ]
+    nested.extend(sorted((electron / "Libraries").glob("*.dylib")))
+    frameworks = sorted(framework_dir.glob("*.framework"))
+    for bundle in (*nested, *frameworks, *helpers, app):
+        run("codesign", "--force", "--sign", "-", "--timestamp=none", bundle)
+    run("codesign", "--verify", "--deep", "--strict", app)
+
+
 def build(source, archive, checksums, output, zh_project=None, linux_server=None, ssh=True, powertools_project=None,
           *, linux_server_arm64=None):
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
@@ -188,12 +203,7 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
         sign_item(original_server, server, scratch / "server-entitlements.plist")
         run("codesign", "--verify", "--strict", server)
-        # The Electron build runs V8 JIT without hardened runtime entitlements.
-        for helper in helpers:
-            run("codesign", "--force", "--sign", "-", "--timestamp=none", helper)
-            run("codesign", "--verify", "--strict", helper)
-        run("codesign", "--force", "--sign", "-", "--timestamp=none", staged)
-        run("codesign", "--verify", "--strict", staged)
+        sign_desktop_bundle(staged, helpers)
         staged.rename(output)
     print(f"Built {output}")
 

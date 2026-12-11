@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 
 from bundle_base import extract_zip_safely, sha256_file
+from installer_host import native_architecture
 
 
 NODE_VERSION = "22.23.2"
@@ -37,12 +38,8 @@ def download(url, destination, name="Electron"):
 
 def node_platform():
     system = platform.system()
-    machine = platform.machine().lower()
-    if machine in ("x86_64", "amd64"):
-        arch = "x64"
-    elif machine in ("arm64", "aarch64"):
-        arch = "arm64"
-    else:
+    arch = native_architecture(system)
+    if arch is None:
         raise RuntimeError("当前电脑架构不支持自动准备 Node.js。")
     targets = {"Darwin": "darwin", "Linux": "linux", "Windows": "win"}
     target = f"{targets.get(system, '')}-{arch}"

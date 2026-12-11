@@ -561,15 +561,55 @@ def patch_wsl(app_root):
         source = replace_once(
             source,
             "    return `$HOME/.antigravity-server/bin/${version}`;",
-            "    return require('./lab/wsl.cjs').installDir(version);",
+            "    return `$HOME/.agy-lab-server/bin/${version}`;",
             "WSL server install directory",
         )
-        return replace_once(
+        source = replace_once(
             source,
-            "    const override = process.env.ANTIGRAVITY_WSL_LS_PATH;",
-            "    const override = require('./lab/wsl.cjs').bundledServer();",
-            "WSL server binary override",
+            "    return process.platform === 'win32' && fs.existsSync(exports.WSL_EXE);",
+            "    return process.platform === 'win32' && fs.existsSync(exports.WSL_EXE)\n"
+            "        && require('./lab/wsl.cjs').hasBundledServer();",
+            "WSL server availability",
         )
+        # Keep the native checksum check and atomic move, using the selected bundle's digest.
+        source = replace_once(
+            source,
+            "async function installServerBinary(distro, version, data) {",
+            "async function installServerBinary(distro, version, data, sha256) {",
+            "WSL binary install function",
+        )
+        source = replace_once(source, "    const sha256 = crypto.hash('sha256', data, 'hex');\n", "", "WSL checksum source")
+        source = replace_once(source, 'const crypto = __importStar(require("crypto"));\n', "", "WSL checksum import")
+        find = (
+            r"    if \(!\(await isServerInstalled\(distro, (?P<version>validatedVersion|version)\)\)\) \{\n"
+            r"        onStatus\?\.\('Downloading the Antigravity binary\\u2026'\);\n"
+            r"        const data = await resolveServerBinarySource\((?P=version), isInsiders(?:, fetchImpl)?\);\n"
+            r"        onStatus\?\.\(`Installing into \$\{distro\}\\u2026`\);\n"
+            r"        await installServerBinary\(distro, (?P=version), data\);\n"
+            r"    \}\n"
+            r"    return serverBinaryPath\((?P=version)\);"
+        )
+        replacement = (
+            "    const { path: serverPath, sha256, installVersion } = await require('./lab/wsl.cjs')\n"
+            r"        .resolveDistroServer(distro, \g<version>, execWsl);" "\n"
+            "    if (!(await isServerInstalled(distro, installVersion))) {\n"
+            r"        onStatus?.(`Installing into ${distro}\\u2026`);" "\n"
+            "        await installServerBinary(distro, installVersion, await fs.promises.readFile(serverPath), sha256);\n"
+            "    }\n"
+            "    return serverBinaryPath(installVersion);"
+        )
+        source, count = re.subn(find, replacement, source)
+        if count != 1:
+            raise RuntimeError(f"Unsupported runtime: expected one WSL server provisioning hook, found {count}")
+        source, count = re.subn(
+            r"/\*\*\n \* Returns the Linux LS binary[^\n]*\n[^\n]*\n \*/\n"
+            r"async function resolveServerBinarySource\([^\n]*\) \{\n[\s\S]*?\n\}\n",
+            "", source,
+        )
+        if count != 1:
+            raise RuntimeError(f"Unsupported runtime: expected one WSL binary download function, found {count}")
+        source = replace_once(source, "exports.resolveServerBinarySource = resolveServerBinarySource;\n", "", "WSL binary download export")
+        return source
 
     update_file(path, transform)
 

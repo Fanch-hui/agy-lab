@@ -16,6 +16,7 @@ import install
 import package_installer
 from bundled_resources import MANIFEST, SSH_SERVER, SSH_SERVER_ARM64, ZH_ROOT, bundled_server
 from package_installer import resolve_bundles
+from test_platform_windows import minimal_pe
 
 
 class StandaloneInstallTest(unittest.TestCase):
@@ -31,15 +32,39 @@ class StandaloneInstallTest(unittest.TestCase):
                 (candidate / "resources/bin/language_server").write_bytes(header)
             with patch("sys.platform", "linux"), patch.object(install, "PROJECT_ROOT", root / "installer"), \
                  patch.object(install.shutil, "which", return_value=str(x64 / "antigravity")):
-                with patch.object(install.platform, "machine", return_value="x86_64"):
+                with patch.object(install, "native_architecture", return_value="x64"):
                     self.assertEqual(install.find_source(None), x64.resolve())
-                with patch.object(install.platform, "machine", return_value="aarch64"):
+                with patch.object(install, "native_architecture", return_value="arm64"):
                     self.assertEqual(install.find_source(None), arm64.resolve())
                     self.assertEqual(install.find_source(x64), x64.resolve())
                     (arm64 / "resources/bin/language_server").write_bytes(b"incomplete")
                     with patch("sys.stdin.isatty", return_value=False):
                         with self.assertRaisesRegex(RuntimeError, "与本机架构匹配"):
                             install.find_source(None)
+
+    def test_win_and_mac_auto_discovery_prefer_the_native_original_on_arm(self):
+        for platform in ("win32", "darwin"):
+            with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory, \
+                 patch.object(sys, "platform", platform), \
+                 patch.object(install, "native_architecture", return_value="arm64"):
+                x64, arm64 = (Path(directory) / arch for arch in ("x64", "arm64"))
+                for source, arch in ((x64, "x64"), (arm64, "arm64")):
+                    archive = source / install.application_file()
+                    archive.parent.mkdir(parents=True)
+                    archive.touch()
+                    bin_dir = archive.parent / "bin"
+                    bin_dir.mkdir()
+                    if platform == "win32":
+                        (source / "Antigravity.exe").touch()
+                        (bin_dir / "language_server.exe").write_bytes(minimal_pe(0xAA64 if arch == "arm64" else 0x8664))
+                    else:
+                        header = "cffaedfe0c000001" if arch == "arm64" else "cffaedfe07000001"
+                        (bin_dir / "language_server").write_bytes(bytes.fromhex(header))
+                with patch.object(install, "source_candidates", return_value=[x64, arm64]):
+                    self.assertEqual(install.find_source(None), arm64.resolve())
+                    self.assertEqual(install.find_source(x64), x64.resolve())
+                    (arm64 / install.application_file()).unlink()
+                    self.assertEqual(install.find_source(None), x64.resolve())
 
     def test_existing_destination_and_original_directory_are_preserved(self):
         with tempfile.TemporaryDirectory() as directory:

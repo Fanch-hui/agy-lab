@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
-const { LINK_SCRIPT, bundledServer, forwardEnv, installDir, proxyReachable } = require('../lab/wsl.cjs');
+const { LINK_SCRIPT, forwardEnv, hasBundledServer, proxyReachable, resolveDistroServer } = require('../lab/wsl.cjs');
 
 const forwarded = 'ANTIGRAVITY_AUTH_SUCCESS_APP/u';
 
@@ -88,19 +88,20 @@ test('proxyReachable is false when exec fails before the probe', async () => {
   assert.equal(cancelled, true);
 });
 
-test('installDir explains which WSL server is missing', t => {
-  const originalArch = Object.getOwnPropertyDescriptor(process, 'arch');
-  t.after(() => Object.defineProperty(process, 'arch', originalArch));
-  for (const [arch, option] of [['x64', '--linux-server'], ['arm64', '--linux-server-arm64']]) {
-    Object.defineProperty(process, 'arch', { ...originalArch, value: arch });
-    assert.throws(
-      () => installDir('2.39.0'),
-      new Error(`此 Lab 构建未包含 WSL 语言服务，请在构建时加上 ${option}。`),
+test('absent or unsupported WSL architecture never falls back to a different binary', async () => {
+  assert.equal(hasBundledServer(), false);
+  for (const [machine, option] of [['x86_64', '--linux-server'], ['aarch64', '--linux-server-arm64']]) {
+    await assert.rejects(
+      resolveDistroServer('Ubuntu', '2.39.0', async () => machine),
+      new RegExp(`加上 ${option}。`),
     );
   }
+  await assert.rejects(resolveDistroServer('Debian', '2.39.0', async () => 'armv7l'), /不支持.*armv7l/);
+  await assert.rejects(resolveDistroServer('Debian', '2.39.0', async () => 'aarch64\n32\n'), /不支持.*32 位/);
+  await assert.rejects(resolveDistroServer('Debian', '2.39.0', async () => { throw new Error('WSL failed'); }), /WSL failed/);
 });
 
-test('WSL selects the bundled server matching the desktop architecture', t => {
+test('WSL selects a bundle and stable install key per distro, even from an emulated x64 desktop', async t => {
   const metadata = { servers: {
     x64: { file: 'server-x64', sha256: 'a'.repeat(64) },
     arm64: { file: 'server-arm64', sha256: 'b'.repeat(64) },
@@ -119,11 +120,27 @@ test('WSL selects the bundled server matching the desktop architecture', t => {
     Module._load = originalLoad;
     Object.defineProperty(process, 'arch', originalArch);
   });
-  for (const arch of ['x64', 'arm64']) {
-    Object.defineProperty(process, 'arch', { ...originalArch, value: arch });
-    assert.equal(path.basename(bundledServer()), `server-${arch}`);
-    assert.match(installDir('2.39.0'), arch === 'x64' ? /-aaaaaaaaaaaa$/ : /-bbbbbbbbbbbb$/);
-  }
+  Object.defineProperty(process, 'arch', { ...originalArch, value: 'x64' });
+  assert.equal(hasBundledServer(), true);
+  const probe = async args => {
+    const machines = { Ubuntu: 'aarch64\n64\n', Fedora: 'x86_64\n64\n' };
+    assert.deepEqual(args, ['-d', args[1], '--exec', 'sh', '-c', 'uname -m && (getconf LONG_BIT 2>/dev/null || :)']);
+    return machines[args[1]];
+  };
+  const [ubuntu, fedora] = await Promise.all([
+    resolveDistroServer('Ubuntu', '2.39.0', probe),
+    resolveDistroServer('Fedora', '2.39.0', probe),
+  ]);
+  assert.equal(path.basename(ubuntu.path), 'server-arm64');
+  assert.equal(path.basename(fedora.path), 'server-x64');
+  assert.equal(ubuntu.sha256, metadata.servers.arm64.sha256);
+  assert.equal(fedora.sha256, metadata.servers.x64.sha256);
+  assert.equal(ubuntu.installVersion, '2.39.0-bbbbbbbbbbbb');
+  assert.equal(fedora.installVersion, '2.39.0-aaaaaaaaaaaa');
+  delete metadata.servers.arm64;
+  assert.equal(hasBundledServer(), true);
+  await assert.rejects(resolveDistroServer('Ubuntu', '2.39.0', probe), /Linux arm64.*--linux-server-arm64/);
+  assert.deepEqual(await resolveDistroServer('Fedora', '2.39.0', probe), fedora);
 });
 
 

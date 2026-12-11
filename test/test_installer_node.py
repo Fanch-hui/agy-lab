@@ -1,3 +1,4 @@
+import ctypes
 import hashlib
 import io
 import os
@@ -8,10 +9,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import installer_host  # noqa: E402
 import installer_node  # noqa: E402
 
 
@@ -51,8 +53,32 @@ class NodePreparationTest(unittest.TestCase):
         for system, machine, expected in cases:
             with self.subTest(system=system, machine=machine), \
                     patch.object(installer_node.platform, "system", return_value=system), \
-                    patch.object(installer_node.platform, "machine", return_value=machine):
+                    patch.object(installer_host.platform, "machine", return_value=machine), \
+                    patch.object(installer_host, "_windows_native_machine", return_value=None), \
+                    patch.object(installer_host.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
                 self.assertEqual(installer_node.node_platform(), expected)
+
+    def test_windows_x64_emulation_uses_native_arm64_node(self):
+        kernel = Mock()
+        kernel.GetCurrentProcess.return_value = -1
+
+        def probe(_handle, process_arch, native_arch):
+            ctypes.cast(process_arch, ctypes.POINTER(ctypes.c_ushort)).contents.value = 0x8664
+            ctypes.cast(native_arch, ctypes.POINTER(ctypes.c_ushort)).contents.value = 0xAA64
+            return 1
+
+        kernel.IsWow64Process2.side_effect = probe
+        with patch.object(ctypes, "WinDLL", return_value=kernel, create=True), \
+             patch.object(installer_node.platform, "system", return_value="Windows"), \
+             patch.object(installer_host.platform, "machine", return_value="AMD64"):
+            self.assertEqual(installer_node.node_platform(), "win-arm64")
+
+    def test_macos_rosetta_uses_native_arm64_node(self):
+        with patch.object(installer_node.platform, "system", return_value="Darwin"), \
+             patch.object(installer_host.platform, "machine", return_value="x86_64"), \
+             patch.object(installer_host.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "1\n", "")) as probe:
+            self.assertEqual(installer_node.node_platform(), "darwin-arm64")
+            probe.assert_called_once_with(["/usr/sbin/sysctl", "-in", "sysctl.proc_translated"], capture_output=True, text=True)
 
     def test_reuses_system_node_with_asar_or_usable_npm(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -279,7 +279,9 @@ def build(
         (resources / "bin").mkdir(parents=True, exist_ok=True)
         shutil.copy2(original_server, resources / "bin" / "language_server.exe")
 
-        wsl_nat = wsl_helpers and arch in servers
+        # A portable x64 build can run under emulation on Windows ARM64. The
+        # runtime selects the server that matches the chosen WSL distro.
+        wsl_nat = wsl_helpers and bool(servers)
         install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh, wsl_nat=wsl_nat)
         if servers:
             bundle_linux_servers(servers, version, resources, app_root,

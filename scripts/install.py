@@ -4,7 +4,6 @@
 import argparse
 import errno
 import os
-import platform
 import plistlib
 import shutil
 import subprocess
@@ -17,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive  # noqa: E402
 from bundled_resources import POWERTOOLS_ROOT, ZH_ROOT, bundled_server, has_powertools_files, read_manifest  # noqa: E402
 from installer_dependencies import prepare_dependencies  # noqa: E402
+from installer_host import native_architecture  # noqa: E402
 
 USE_BUNDLED_POWERTOOLS = object()
 
@@ -36,8 +36,8 @@ def source_candidates():
         return [DEFAULT_SOURCE, Path.home() / "Applications" / DEFAULT_SOURCE.name]
     if sys.platform == "win32":
         from platform_windows import DEFAULT_SOURCE
-        machine_apps = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
-        return [DEFAULT_SOURCE, Path(machine_apps) / "Antigravity"] if machine_apps else [DEFAULT_SOURCE]
+        machine_apps = dict.fromkeys(os.environ.get(key) for key in ("ProgramW6432", "ProgramFiles"))
+        return [DEFAULT_SOURCE, *(Path(directory) / "Antigravity" for directory in machine_apps if directory)]
     from platform_linux import DEFAULT_SOURCE
     entries = [DEFAULT_SOURCE, DEFAULT_SOURCE.with_name("Antigravity-arm64"),
                PROJECT_ROOT.parent / "Antigravity-x64", PROJECT_ROOT.parent / "Antigravity-arm64",
@@ -54,37 +54,50 @@ def application_file():
     return Path("resources/app.asar")
 
 
-def find_native_linux_source(candidates):
+def source_arch(source):
+    if sys.platform == "darwin":
+        from platform_macos import macho_arch
+        return macho_arch(source / "Contents" / "Resources" / "bin" / "language_server")
+    if sys.platform == "win32":
+        from bundle_login import pe_arch
+        if (source / "Antigravity.exe").is_file():
+            return pe_arch(source / "resources" / "bin" / "language_server.exe")
+        return None
     from bundle_binary import elf_arch
     from bundle_linux_server import LINUX_SERVER_NAME
-
-    machine = platform.machine().lower()
-    host_arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
-    if host_arch is None:
-        raise RuntimeError(f"不支持自动选择 Linux {machine} 原版。请通过 --source 指定应用目录。")
-    for source in candidates:
-        if not (source / "antigravity").is_file() or not (source / application_file()).is_file():
-            continue
-        try:
-            arch = elf_arch(source / "resources" / "bin" / LINUX_SERVER_NAME)
-        except (OSError, ValueError):
-            continue
-        if arch == host_arch:
-            return source.resolve()
+    if (source / "antigravity").is_file():
+        return elf_arch(source / "resources" / "bin" / LINUX_SERVER_NAME)
     return None
 
 
+def find_native_source(candidates):
+    system = {"darwin": "Darwin", "linux": "Linux", "win32": "Windows"}[sys.platform]
+    host_arch = native_architecture(system)
+    fallback = None
+    for source in candidates:
+        if not (source / application_file()).is_file():
+            continue
+        try:
+            arch = source_arch(source)
+        except (OSError, RuntimeError, ValueError):
+            continue
+        if arch and arch == host_arch:
+            return source.resolve()
+        if fallback is None and arch == "x64" and host_arch == "arm64" and system != "Linux":
+            fallback = source.resolve()
+    return fallback
+
+
 def find_source(requested):
-    if requested is None and sys.platform == "linux":
-        source = find_native_linux_source(source_candidates())
+    if requested is None:
+        source = find_native_source(source_candidates())
         if source:
             return source
         missing = "未检测到与本机架构匹配的原版 Antigravity。"
     else:
-        candidates = [requested.expanduser()] if requested else source_candidates()
-        for source in candidates:
-            if (source / application_file()).is_file():
-                return source.resolve()
+        source = requested.expanduser()
+        if (source / application_file()).is_file():
+            return source.resolve()
         missing = "未检测到原版 Antigravity。"
     if requested or not sys.stdin.isatty():
         raise RuntimeError(f"{missing}请通过 --source 指定已安装或解压的应用目录。")
@@ -152,7 +165,7 @@ def publish(built, target):
         staged = Path(directory) / target.name
         if sys.platform == "darwin":
             subprocess.run(["ditto", built, staged], check=True)
-            subprocess.run(["codesign", "--verify", "--strict", staged], check=True)
+            subprocess.run(["codesign", "--verify", "--deep", "--strict", staged], check=True)
         else:
             shutil.copytree(built, staged, symlinks=True)
         if os.path.lexists(target):
