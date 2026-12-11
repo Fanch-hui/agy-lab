@@ -25,7 +25,7 @@
 
 - **Standard / Google Import**: Can bundle version-matched Linux x64 and ARM64 language servers; the remote host's architecture selects the appropriate server. If an architecture is missing or the version differs, supply the official file with `--linux-server` / `--linux-server-arm64` when building. Linux desktop includes its own architecture's server and needs a companion server for hosts of the other architecture.
 - **Lite / `--no-ssh`**: Lite disables SSH/WSL by default; pass `--no-ssh` with any package on any platform to refuse all SSH connections (new, `--ssh-host`, restored windows, auto-reconnects) at step one with an explanation—no forward is opened and no token is created (the language server's built-in UI entry still renders). On macOS these server flags cannot be combined with `--no-ssh`; on Windows they can still support WSL. Manual builds lacking the remote architecture's server fail at the upload step.
-- **Updates**: If neither the target version's full installer nor the local cache has a companion architecture's server, SSH to that architecture is temporarily unavailable; rebuild with the matching official server.
+- **Updates**: Older updaters may reuse a cached x64 server. If a server for the other architecture is missing after an update, rebuild with a Standard or Google Import package that includes the matching server before connecting to that host.
 
 ### How It Works
 

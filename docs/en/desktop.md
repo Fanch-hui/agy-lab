@@ -35,6 +35,12 @@ Under **ChatGPT Subscription**, each added model can independently enable **Also
 - **Testing**: **Test Chat** (*测试对话*) uses Standard. **Test Fast** and **Test Ultra Fast** each send one request and report the returned `service_tier` (`fast` or `priority` for Fast, `ultrafast` for Ultra Fast).
 - **Caveats**: The ChatGPT subscription backend may echo `default` even when acceleration is active—judge acceleration by actual output throughput. Faster tiers may consume more quota, and Lab never retries at another tier after a rejection.
 
+### Context windows
+
+Set these per connection in **Accounts & Models**, then restart Lab. **Ctx** applies to ordinary chats and Orchestrator planning. It defaults to the provider's reported size, or 512K if none is available. **Orch Exec** applies only to Orchestrator execution. It defaults to the smaller of **Ctx** and 353K. Both fields accept 8K–10M. An explicit executor setting stays in effect when you change **Ctx**.
+
+For example, with **Ctx** set to 512K and **Orch Exec** set to 353K, the same model uses 512K for chat and planning and 353K for execution.
+
 ### Reasoning Levels
 
 Determined in priority order: **Manual selection via Reasoning (*推理*) → Provider-reported levels → Built-in recognition by model name** (GPT / o-series, GLM 5.2+, DeepSeek V4, Kimi K3, Qwen4-Max / Qwen3.8, Doubao Seed 2.1, MiniMax M3.1 Flash, Grok 4.5+, Gemini 2.5+).
@@ -71,7 +77,7 @@ Both Google and ChatGPT support saving multiple accounts, with one active accoun
 If your browser shows `3p_delegated_access_policy_denied`, your organization's access policy blocked the sign-in. If the browser stays on the error page, select **Cancel** in Lab and ask your workspace administrator to review third-party app permissions.
 
 - **Add & Switch**: Click **Sign in with ChatGPT** / **Add account** (*添加账号*) and authorize in your browser (switch accounts in your browser first before adding another; duplicates are rejected). Clicking **Switch** (*切换*) takes effect on the next request with no restart; only the first account becomes current automatically.
-- **Quota**: Click **Authorize quota** (*授权查额度*) on an account row to view 5-hour and weekly remaining quota and reset times (**Disconnect quota** leaves model access intact). Lab can also show quota from recent subscription responses or a local Codex CLI signed in to the same account, and labels each source. The native context & quota indicator next to the composer also displays the **active ChatGPT account** under **Usage**.
+- **Quota**: Click **Authorize quota** (*授权查额度*) on an account row to view 5-hour and weekly remaining quota and reset times (**Disconnect quota** leaves model access intact). Lab can also show quota from recent subscription responses or a local Codex CLI signed in to the same account, and identifies the source when you hover over a remaining percentage. The native context & quota indicator next to the composer also displays the **active ChatGPT account** under **Usage**.
 - **Sharing & Removal**: Added subscription models are shared across all ChatGPT accounts (re-run **Fetch models** if plans differ). The first request after switching does not hit the prompt cache. **Remove** signs out and attempts to revoke authorization, switching to the next account if the active one was removed.
 
 ---

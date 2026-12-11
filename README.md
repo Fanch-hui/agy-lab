@@ -20,7 +20,7 @@ AGY Lab 提供独立运行的 **Antigravity 桌面版** 与 **终端命令 `agy-
 
 | 安装包 | 怎么选 |
 | --- | --- |
-| [桌面精简版 Lite（约 5 MB）](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **纯本机开发首选**。含 Google 登录、ChatGPT 订阅与第三方 API；不含 SSH、WSL、RT 导入。 |
+| [桌面精简版 Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **纯本机开发首选**。含 Google 登录、ChatGPT 订阅与第三方 API；不含 SSH、WSL、RT 导入。 |
 | [桌面标准版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 **WSL 2** 或 **SSH 远程主机** 时选用（内嵌匹配版本的 Linux 语言服务）。 |
 | [桌面 Google 导入版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 标准版 + 从 Refresh Token / JSON 备份导入 Google 账号。 |
 | [独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 终端命令 `agy-lab`，需官方 agy `1.5.27` / `1.5.26` / `1.5.25` / `1.5.16`，独立于桌面版。 |
