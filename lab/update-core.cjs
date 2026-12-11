@@ -494,11 +494,19 @@ function highestVersion(versions) {
   return best;
 }
 
+function releaseHasLinuxServer(release, arch, version) {
+  if (!release || !version) return false;
+  if (arch === 'x64') return release.sshServerVersion === version;
+  if (arch === 'arm64') return release.sshServerArm64Version === version;
+  return false;
+}
+
 function evaluateDesktopUpdate({
   buildInfo,
   release,
   localSource = null,
   hasCachedLinuxServer = false,
+  cachedLinuxServerArches = null,
   hasLocalGoogleOAuth = false,
   needsCompanionLinuxServer = false,
 }) {
@@ -508,6 +516,8 @@ function evaluateDesktopUpdate({
   const labNewer = labCmp > 0;
   const labOlder = labCmp < 0;
   const sourceVersion = localSource?.version || null;
+  const sourceArch = localSource?.arch || null;
+  const sourceArchMismatch = Boolean(sourceArch && buildInfo?.arch && sourceArch !== buildInfo.arch);
   const sourceNewer = Boolean(sourceVersion && currentAg && compareVersions(sourceVersion, currentAg) > 0);
   const platformKey = `${buildInfo.platform}-${buildInfo.arch}`;
   const supported = release.supportedAntigravity?.[platformKey];
@@ -536,7 +546,7 @@ function evaluateDesktopUpdate({
       targetAg: latestSupportedAg || currentAg,
       localAntigravityVersion: sourceVersion,
       latestSupportedAg,
-      officialUpdateAvailable: Boolean(officialUpdateAvailable && upgradeAsset?.sha256),
+      officialUpdateAvailable: Boolean(!sourceArchMismatch && officialUpdateAvailable && upgradeAsset?.sha256),
       sourceSupported: !Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion),
       canUpdateLabOnly: false,
       latestAgZhIncompatible,
@@ -549,6 +559,17 @@ function evaluateDesktopUpdate({
   }
   if (!localSource || !localSource.path) {
     return { status: 'source-missing', currentLab, currentAg, release };
+  }
+  if (sourceArchMismatch) {
+    return {
+      status: 'source-arch-mismatch',
+      currentLab,
+      currentAg,
+      currentArch: buildInfo.arch,
+      sourceArch,
+      localSourcePath: localSource.path,
+      release,
+    };
   }
   const sourceSupported = !Array.isArray(supported) || !sourceVersion || supported.includes(sourceVersion);
   if (!sourceSupported && !officialUpdateAvailable) {
@@ -578,24 +599,23 @@ function evaluateDesktopUpdate({
     sourceSupported && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) && sourceVersion &&
     !release.powertoolsCompatible.includes(sourceVersion),
   );
+  const cachedArches = Array.isArray(cachedLinuxServerArches) ? new Set(cachedLinuxServerArches) : null;
+  const serverAvailable = arch => (
+    (cachedArches ? cachedArches.has(arch) : hasCachedLinuxServer) ||
+    releaseHasLinuxServer(release, arch, sourceVersion)
+  );
   const hasManifestServers = Boolean(release.sshServerVersion || release.sshServerArm64Version);
   const needsArm64Wsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
   const needsX64Wsl = buildInfo.platform === 'win32' && buildInfo.arch !== 'arm64' && buildInfo.wsl;
-  let hasMatchingReleaseServer = true;
+  let canBuildServer = true;
   if (hasManifestServers && sourceVersion) {
-    if (needsArm64Wsl) {
-      hasMatchingReleaseServer = release.sshServerArm64Version === sourceVersion;
-    } else if (needsX64Wsl) {
-      hasMatchingReleaseServer = release.sshServerVersion === sourceVersion;
-    } else if (buildInfo.ssh) {
-      hasMatchingReleaseServer =
-        release.sshServerVersion === sourceVersion || release.sshServerArm64Version === sourceVersion;
-    }
+    if (needsArm64Wsl) canBuildServer = serverAvailable('arm64');
+    else if (needsX64Wsl) canBuildServer = serverAvailable('x64');
+    else if (buildInfo.ssh) canBuildServer = serverAvailable('x64') || serverAvailable('arm64');
   }
   const sshServerMismatch = Boolean(
     sourceSupported && (buildInfo.ssh || (buildInfo.platform === 'win32' && buildInfo.wsl)) &&
-    buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
-    hasManifestServers && sourceVersion && !hasMatchingReleaseServer,
+    buildInfo.platform !== 'linux' && hasManifestServers && sourceVersion && !canBuildServer,
   );
   const canUpdateLabOnly = Boolean(sourceSupported && !sshServerMismatch);
   return {

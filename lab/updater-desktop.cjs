@@ -126,11 +126,23 @@ function createDesktopUpdater(deps) {
     const buildInfo = readBuildInfo(labDir);
     const neededArches = requiredLinuxServerArches(buildInfo, labDir, release, localSource?.version || null);
     const needsCompanionLinuxServer = buildInfo.platform === 'linux' && neededArches.length > 0;
-    const hasCachedLinuxServer = Boolean(localSource && neededArches.length > 0 &&
-      neededArches.every(arch => findCachedLinuxServer(cacheDirectory(), localSource.version, arch)));
+    const cachedLinuxServerArches = localSource
+      ? ['x64', 'arm64'].filter(arch => findCachedLinuxServer(cacheDirectory(), localSource.version, arch))
+      : [];
+    const missingArches = neededArches.filter(arch => !cachedLinuxServerArches.includes(arch));
+    const hasManifestServers = Boolean(release?.sshServerVersion || release?.sshServerArm64Version);
+    const releaseHasArch = (arch, version) => (
+      arch === 'x64' ? release?.sshServerVersion === version : release?.sshServerArm64Version === version
+    );
+    // Lite suffices when the release cannot supply any uncached desired architecture.
+    const hasCachedLinuxServer = Boolean(
+      localSource && neededArches.length > 0 &&
+      missingArches.every(arch => hasManifestServers && !releaseHasArch(arch, localSource.version)),
+    );
     const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
     const evaluation = evaluateDesktopUpdate({
-      buildInfo, release, localSource, hasCachedLinuxServer, hasLocalGoogleOAuth, needsCompanionLinuxServer,
+      buildInfo, release, localSource, hasCachedLinuxServer, cachedLinuxServerArches,
+      hasLocalGoogleOAuth, needsCompanionLinuxServer,
     });
     return { ...evaluation, buildInfo, localSource };
   }
@@ -227,6 +239,9 @@ function createDesktopUpdater(deps) {
     emitState({ type: UpdateState.Idle });
     if (evaluation.status === 'source-unsupported') {
       await dialogs.showSourceUnsupported(evaluation);
+    } else if (evaluation.status === 'source-arch-mismatch') {
+      if (dialogs.showSourceArchMismatch) await dialogs.showSourceArchMismatch(evaluation);
+      else await dialogs.showManualRequired(evaluation.release, `本机原版 Antigravity 为 ${evaluation.sourceArch}，与当前 Antigravity Lab（${evaluation.currentArch}）架构不一致。`);
     } else if (evaluation.status === 'manual-required' || evaluation.status === 'asset-missing') {
       await dialogs.showManualRequired(evaluation.release);
     }
@@ -286,7 +301,9 @@ function createDesktopUpdater(deps) {
       const release = await fetchLatestRelease({
         fetchImpl, manifestUrl, apiUrl, releasesListUrl, includePrerelease, allowLoopback,
       });
-      const localSource = await sourceFinder({ savedSourcePath: prefs.sourcePath, platform });
+      const localSource = await sourceFinder({
+        savedSourcePath: prefs.sourcePath, platform, expectedArch: readBuildInfo(labDir).arch,
+      });
       const evaluation = evaluateWithSource(release, localSource);
       latestEvaluation = evaluation;
 
@@ -321,6 +338,9 @@ function createDesktopUpdater(deps) {
         }
       } else if (evaluation.status === 'source-unsupported') {
         await dialogs.showSourceUnsupported(evaluation);
+      } else if (evaluation.status === 'source-arch-mismatch') {
+        if (dialogs.showSourceArchMismatch) await dialogs.showSourceArchMismatch(evaluation);
+        else await dialogs.showManualRequired(evaluation.release, `本机原版 Antigravity 为 ${evaluation.sourceArch}，与当前 Antigravity Lab（${evaluation.currentArch}）架构不一致。`);
       } else if (evaluation.status === 'manual-required' || evaluation.status === 'asset-missing') {
         await dialogs.showManualRequired(release);
       }
@@ -381,9 +401,12 @@ function createDesktopUpdater(deps) {
     }
     if (evaluation.sshServerMismatch) {
       const armWsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
+      const bundledVersion = (armWsl && release.sshServerArm64Version)
+        || release.sshServerVersion
+        || release.sshServerArm64Version;
       const detail = armWsl && !release.sshServerArm64Version
         ? `当前发布包未内置与本机原版 ${evaluation.targetAg} 匹配的 Linux arm64 语言服务，无法保留 WSL。请前往发布页手动安装或使用 --linux-server-arm64 构建。`
-        : `当前发布包内置的 Linux 语言服务为 ${(armWsl && release.sshServerArm64Version) || release.sshServerVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`;
+        : `当前发布包内置的 Linux 语言服务为 ${bundledVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`;
       await dialogs.showManualRequired(release, detail);
       return;
     }

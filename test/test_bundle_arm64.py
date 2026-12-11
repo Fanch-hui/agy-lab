@@ -141,6 +141,22 @@ class Arm64BinaryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mapping boundary"):
             image.ensure_section_mapped(0x3150, 0x20)
 
+        data, _ = make_arm_pe()
+        struct.pack_into("<I", data, 0x98 + 32, 0x80)
+        image = PE64Image(io.BytesIO(bytes(data)), expected_machine=PE_MACHINE_ARM64)
+        with self.assertRaisesRegex(ValueError, "mapping boundary"):
+            image.ensure_section_mapped(0x3100, 1)
+
+        struct.pack_into("<I", data, 0x98 + 32, 0x200)
+        image = PE64Image(io.BytesIO(bytes(data)), expected_machine=PE_MACHINE_ARM64)
+        image.ensure_section_mapped(0x3100, 0x4E)
+        self.assertEqual(image.sections[1][2], 0x14E)
+
+        struct.pack_into("<I", data, 0x98 + 56, 0x3120)
+        image = PE64Image(io.BytesIO(bytes(data)), expected_machine=PE_MACHINE_ARM64)
+        with self.assertRaisesRegex(ValueError, "mapping boundary"):
+            image.ensure_section_mapped(0x3100, 0x4E)
+
     def test_arm_cap_is_verified_and_rewritten(self):
         data, _ = make_arm_pe()
         write_rva(data, 0x1080, MACOS_CAP_CODE)

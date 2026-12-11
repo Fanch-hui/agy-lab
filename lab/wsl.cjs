@@ -2,7 +2,10 @@
 
 const { bundledLinuxServer } = require('./linux-server.cjs');
 
-const MISSING_SERVER = '此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。';
+const MISSING_SERVER = {
+  x64: '此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。',
+  arm64: '此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server-arm64。',
+};
 const LINK_SCRIPT = `lab="$HOME/.agy-lab/gemini"; orig="$HOME/.gemini"
 for rel in GEMINI.md skills config/skills; do
   src="$orig/$rel"; dst="$lab/$rel"
@@ -25,7 +28,7 @@ let active = false;
 function linuxServer() {
   const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
   const server = bundledLinuxServer(arch);
-  if (!server) throw new Error(MISSING_SERVER);
+  if (!server) throw new Error(MISSING_SERVER[arch]);
   return server;
 }
 

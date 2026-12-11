@@ -88,11 +88,16 @@ test('proxyReachable is false when exec fails before the probe', async () => {
   assert.equal(cancelled, true);
 });
 
-test('installDir explains when the build has no WSL server', () => {
-  assert.throws(
-    () => installDir('2.36.0'),
-    new Error('此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。'),
-  );
+test('installDir explains which WSL server is missing', t => {
+  const originalArch = Object.getOwnPropertyDescriptor(process, 'arch');
+  t.after(() => Object.defineProperty(process, 'arch', originalArch));
+  for (const [arch, option] of [['x64', '--linux-server'], ['arm64', '--linux-server-arm64']]) {
+    Object.defineProperty(process, 'arch', { ...originalArch, value: arch });
+    assert.throws(
+      () => installDir('2.39.0'),
+      new Error(`此 Lab 构建未包含 WSL 语言服务，请在构建时加上 ${option}。`),
+    );
+  }
 });
 
 test('WSL selects the bundled server matching the desktop architecture', t => {

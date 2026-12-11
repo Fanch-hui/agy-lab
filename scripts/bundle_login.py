@@ -512,6 +512,8 @@ class PE64Image:
         self.section_count = section_count
         self.section_table_offset = self.optional_offset + optional_size
         self.checksum_offset = self.optional_offset + 64
+        self.section_alignment = struct.unpack_from("<I", optional, 32)[0] or 0x1000
+        self.size_of_image = struct.unpack_from("<I", optional, 56)[0]
         self.size_of_headers = struct.unpack_from("<I", optional, 60)[0]
         self.image_base = struct.unpack_from("<Q", optional, 24)[0]
         directory_count = struct.unpack_from("<I", optional, 108)[0]
@@ -547,6 +549,9 @@ class PE64Image:
         """Extend a section over its file-backed tail without crossing a mapping boundary."""
         if size <= 0:
             raise ValueError("PE mapped range must be nonempty")
+        align = self.section_alignment
+        if align <= 0 or (align & (align - 1)) != 0:
+            raise ValueError("invalid PE section alignment")
         for index, (name, va, virtual_size, raw_offset, raw_size) in enumerate(self.sections):
             if not va <= rva < va + raw_size:
                 continue
@@ -556,7 +561,8 @@ class PE64Image:
             if end <= va + virtual_size:
                 return
             next_sections = [section[1] for section in self.sections if section[1] > va]
-            if end > va + ((virtual_size + 0xFFF) & ~0xFFF) or (
+            aligned_end = va + ((virtual_size + align - 1) & ~(align - 1))
+            if end > aligned_end or (self.size_of_image and end > self.size_of_image) or (
                 next_sections and end >= min(next_sections)
             ):
                 raise ValueError("PE section extension crosses a mapping boundary")

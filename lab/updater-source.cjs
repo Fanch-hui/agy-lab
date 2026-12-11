@@ -174,6 +174,41 @@ async function readMacPlistInfo(plistPath) {
   }
 }
 
+function detectBinaryArch(filePath, platform) {
+  let fd;
+  try {
+    fd = rawFs.openSync(filePath, 'r');
+    if (platform === 'win32') {
+      const header = Buffer.alloc(64);
+      if (rawFs.readSync(fd, header, 0, header.length, 0) !== header.length || header.toString('ascii', 0, 2) !== 'MZ') return null;
+      const peOffset = header.readUInt32LE(0x3c);
+      if (peOffset < 0x40 || peOffset > 1024 * 1024) return null;
+      const pe = Buffer.alloc(6);
+      if (rawFs.readSync(fd, pe, 0, pe.length, peOffset) !== pe.length || pe.toString('binary', 0, 4) !== 'PE\0\0') return null;
+      const machine = pe.readUInt16LE(4);
+      return { 0x8664: 'x64', 0xaa64: 'arm64' }[machine] || null;
+    }
+    if (platform === 'linux') {
+      const header = Buffer.alloc(20);
+      if (rawFs.readSync(fd, header, 0, header.length, 0) !== header.length ||
+          !header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])) || header[4] !== 2 || header[5] !== 1) return null;
+      const machine = header.readUInt16LE(18);
+      return { 62: 'x64', 183: 'arm64' }[machine] || null;
+    }
+    if (platform === 'darwin') {
+      const header = Buffer.alloc(8);
+      if (rawFs.readSync(fd, header, 0, header.length, 0) !== header.length || header.readUInt32LE(0) !== 0xfeedfacf) return null;
+      const cpuType = header.readUInt32LE(4);
+      return { 0x01000007: 'x64', 0x0100000c: 'arm64' }[cpuType] || null;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) rawFs.closeSync(fd);
+  }
+}
+
 async function inspectOfficialSource(candidate, platform = process.platform) {
   if (!candidate || typeof candidate !== 'string') return null;
   const resolved = path.resolve(candidate);
@@ -183,7 +218,9 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
     if (!rawFs.existsSync(asar) || !fs.existsSync(plist)) return null;
     const info = await readMacPlistInfo(plist);
     if (!info || info.bundleId !== 'com.google.antigravity' || !info.version) return null;
-    return { path: resolved, version: info.version };
+    const server = path.join(resolved, 'Contents', 'Resources', 'bin', 'language_server');
+    const arch = detectBinaryArch(server, platform);
+    return { path: resolved, version: info.version, ...(arch ? { arch } : {}) };
   }
   const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
   const asar = path.join(resolved, 'resources', 'app.asar');
@@ -191,7 +228,8 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
   if (!fs.existsSync(exe) || !rawFs.existsSync(asar) || !fs.existsSync(server)) return null;
   const version = readAsarPackageVersion(asar);
   if (!version) return null;
-  return { path: resolved, version };
+  const arch = detectBinaryArch(server, platform);
+  return { path: resolved, version, ...(arch ? { arch } : {}) };
 }
 
 function sourceCandidates({ savedSourcePath, platform = process.platform, env = process.env, homeDir = os.homedir() } = {}) {
@@ -218,12 +256,15 @@ function sourceCandidates({ savedSourcePath, platform = process.platform, env = 
 }
 
 async function findLocalSource(options = {}) {
-  const platform = options.platform || process.platform;
+  const { platform = process.platform, expectedArch = null } = options;
+  let fallback = null;
   for (const candidate of sourceCandidates(options)) {
     const inspected = await inspectOfficialSource(candidate, platform);
-    if (inspected) return inspected;
+    if (!inspected) continue;
+    if (!expectedArch || !inspected.arch || inspected.arch === expectedArch) return inspected;
+    fallback ||= inspected;
   }
-  return null;
+  return fallback;
 }
 
 function statToken(file, optional = false) {
@@ -291,13 +332,21 @@ function requiredLinuxServerArches(buildInfo, labDir, release = null, targetVers
   if (buildInfo.platform === 'win32' && !buildInfo.ssh && buildInfo.wsl) {
     return [buildInfo.arch === 'arm64' ? 'arm64' : 'x64'];
   }
-  const arches = new Set([buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' ? 'arm64' : 'x64']);
-  if (installedArches.includes('x64') || buildInfo.platform !== 'win32' || buildInfo.arch !== 'arm64') {
+  const arches = new Set();
+  if (buildInfo.platform === 'win32' && buildInfo.wsl) {
+    arches.add(buildInfo.arch === 'arm64' ? 'arm64' : 'x64');
+  }
+  for (const arch of installedArches) {
+    if (arch === 'x64' || arch === 'arm64') arches.add(arch);
+  }
+  if (buildInfo.platform !== 'win32' || buildInfo.arch !== 'arm64' ||
+      (targetVersion && release?.sshServerVersion === targetVersion)) {
     arches.add('x64');
   }
-  if (installedArches.includes('arm64') || (targetVersion && release?.sshServerArm64Version === targetVersion)) {
+  if (targetVersion && release?.sshServerArm64Version === targetVersion) {
     arches.add('arm64');
   }
+  if (arches.size === 0) arches.add('x64');
   return [...arches];
 }
 
@@ -459,6 +508,7 @@ function writeUpdaterPrefs(userData, patch) {
 module.exports = {
   DISPLAY_NAME,
   canWriteTarget,
+  detectBinaryArch,
   detectTargetPath,
   ensurePython,
   extractZipSafely,

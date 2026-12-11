@@ -130,6 +130,266 @@ test('ARM64 updates choose full packages for uncached companion servers', () => 
   assert.equal(linuxOlder.canUpdateLabOnly, true);
 });
 
+function binaryHeader(platform, arch) {
+  if (platform === 'win32') {
+    const data = Buffer.alloc(0x86);
+    data.write('MZ');
+    data.writeUInt32LE(0x80, 0x3c);
+    data.write('PE\0\0', 0x80, 'binary');
+    data.writeUInt16LE(arch === 'arm64' ? 0xaa64 : 0x8664, 0x84);
+    return data;
+  }
+  if (platform === 'linux') {
+    const data = Buffer.alloc(20);
+    Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1]).copy(data);
+    data.writeUInt16LE(arch === 'arm64' ? 183 : 62, 18);
+    return data;
+  }
+  const data = Buffer.alloc(8);
+  data.writeUInt32LE(0xfeedfacf, 0);
+  data.writeUInt32LE(arch === 'arm64' ? 0x0100000c : 0x01000007, 4);
+  return data;
+}
+
+function makeOfficialSource(root, platform, arch) {
+  const resources = platform === 'darwin' ? path.join(root, 'Contents', 'Resources') : path.join(root, 'resources');
+  fs.mkdirSync(path.join(resources, 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(resources, 'app.asar'), createMinimalAsar({ version: '2.39.0' }));
+  fs.writeFileSync(path.join(resources, 'bin', platform === 'win32' ? 'language_server.exe' : 'language_server'),
+    binaryHeader(platform, arch));
+  if (platform === 'darwin') {
+    fs.writeFileSync(path.join(root, 'Contents', 'Info.plist'), `<?xml version="1.0"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>com.google.antigravity</string>
+  <key>CFBundleShortVersionString</key><string>2.39.0</string>
+</dict></plist>`);
+  } else {
+    fs.writeFileSync(path.join(root, platform === 'win32' ? 'Antigravity.exe' : 'antigravity'), 'fixture');
+  }
+}
+
+test('official source inspection identifies each supported executable architecture', async t => {
+  const root = makeTempDir(t);
+  for (const platform of ['win32', 'linux', 'darwin']) {
+    for (const arch of ['x64', 'arm64']) {
+      const source = path.join(root, `${platform}-${arch}`);
+      makeOfficialSource(source, platform, arch);
+      let bin;
+      if (platform === 'darwin') {
+        bin = path.join(source, 'Contents', 'Resources', 'bin', 'language_server');
+      } else {
+        const name = platform === 'win32' ? 'language_server.exe' : 'language_server';
+        bin = path.join(source, 'resources', 'bin', name);
+      }
+      assert.equal(sourceMod.detectBinaryArch(bin, platform), arch);
+      assert.deepEqual(await sourceMod.inspectOfficialSource(source, platform), { path: source, version: '2.39.0', arch });
+    }
+  }
+  const invalid = path.join(root, 'invalid');
+  fs.writeFileSync(invalid, 'MZ');
+  assert.equal(sourceMod.detectBinaryArch(invalid, 'win32'), null);
+  assert.equal(sourceMod.detectBinaryArch(invalid, 'linux'), null);
+  assert.equal(sourceMod.detectBinaryArch(invalid, 'darwin'), null);
+  assert.equal(sourceMod.detectBinaryArch(path.join(root, 'missing'), 'linux'), null);
+});
+
+test('source discovery prefers the installed architecture and retains a mismatch as fallback', async t => {
+  const root = makeTempDir(t);
+  const x64 = path.join(root, 'saved-x64');
+  const localAppData = path.join(root, 'local');
+  const arm64 = path.join(localAppData, 'Programs', 'antigravity');
+  makeOfficialSource(x64, 'win32', 'x64');
+  makeOfficialSource(arm64, 'win32', 'arm64');
+  const options = { platform: 'win32', env: { LOCALAPPDATA: localAppData }, homeDir: root };
+  assert.deepEqual(await sourceMod.findLocalSource({ ...options, savedSourcePath: x64, expectedArch: 'arm64' }),
+    { path: arm64, version: '2.39.0', arch: 'arm64' });
+  assert.deepEqual(await sourceMod.findLocalSource({ ...options, savedSourcePath: arm64, expectedArch: 'x64' }),
+    { path: arm64, version: '2.39.0', arch: 'arm64' });
+});
+
+test('Windows ARM64 SSH-only does not require an unused ARM64 server', t => {
+  const labDir = makeTempDir(t);
+  fs.writeFileSync(path.join(labDir, 'linux-server.json'), JSON.stringify({ servers: { x64: {} } }));
+  const buildInfo = { platform: 'win32', arch: 'arm64', ssh: true, wsl: false };
+  const release = { sshServerVersion: '2.40.0', sshServerArm64Version: '2.40.0' };
+  assert.deepEqual(sourceMod.requiredLinuxServerArches(buildInfo, labDir, release, '2.39.0'), ['x64']);
+});
+
+test('desktop update feasibility checks each cached server architecture', () => {
+  const hash = 'a'.repeat(64);
+  const release = core.normalizeManifest({
+    labVersion: '1.2.0',
+    supportedAntigravity: { 'darwin-arm64': ['2.39.0'], 'win32-x64': ['2.39.0'], 'win32-arm64': ['2.39.0'] },
+    sshServerVersion: '2.40.0',
+    sshServerArm64Version: '2.40.0',
+    assets: { [core.DESKTOP_ASSETS.lite]: { sha256: hash }, [core.DESKTOP_ASSETS.full]: { sha256: hash } },
+  });
+  const localSource = { path: '/official', version: '2.39.0' };
+  for (const [platform, arch, wsl, cached] of [
+    ['darwin', 'arm64', false, 'x64'],
+    ['win32', 'x64', false, 'x64'],
+    ['win32', 'arm64', true, 'arm64'],
+    ['win32', 'arm64', false, 'x64'],
+  ]) {
+    const evaluation = core.evaluateDesktopUpdate({
+      buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.39.0', platform, arch, ssh: true, wsl },
+      release, localSource, cachedLinuxServerArches: [cached], hasCachedLinuxServer: true,
+    });
+    assert.equal(evaluation.sshServerMismatch, false, `${platform}-${arch} wsl=${wsl}`);
+    assert.equal(evaluation.canUpdateLabOnly, true);
+    if (!wsl) assert.equal(evaluation.asset.name, core.DESKTOP_ASSETS.lite);
+  }
+  const armWsl = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'arm64', ssh: true, wsl: true },
+    release, localSource, cachedLinuxServerArches: ['x64'],
+  });
+  assert.equal(armWsl.sshServerMismatch, true);
+  assert.equal(armWsl.canUpdateLabOnly, false);
+});
+
+test('desktop updater uses cached mandatory servers without downloading unavailable companions', async t => {
+  const root = makeTempDir(t);
+  const hash = 'a'.repeat(64);
+  const release = {
+    labVersion: '1.2.0',
+    supportedAntigravity: { 'darwin-arm64': ['2.39.0'], 'win32-x64': ['2.39.0'], 'win32-arm64': ['2.39.0'] },
+    sshServerVersion: '2.40.0',
+    sshServerArm64Version: '2.40.0',
+    assets: { [core.DESKTOP_ASSETS.lite]: { sha256: hash }, [core.DESKTOP_ASSETS.full]: { sha256: hash } },
+  };
+  for (const [platform, arch, wsl, installed, cached] of [
+    ['darwin', 'arm64', false, ['x64', 'arm64'], 'x64'],
+    ['win32', 'x64', false, ['x64', 'arm64'], 'x64'],
+    ['win32', 'arm64', true, ['x64', 'arm64'], 'arm64'],
+    ['win32', 'arm64', false, ['x64'], 'x64'],
+  ]) {
+    const scenario = path.join(root, `${platform}-${arch}-${wsl}`);
+    const labDir = path.join(scenario, 'lab');
+    const userData = path.join(scenario, 'user');
+    fs.mkdirSync(labDir, { recursive: true });
+    fs.writeFileSync(path.join(labDir, 'build-info.json'), JSON.stringify({
+      labVersion: '1.1.0', antigravityVersion: '2.39.0', platform, arch, ssh: true, wsl,
+    }));
+    fs.writeFileSync(path.join(labDir, 'linux-server.json'), JSON.stringify({
+      servers: Object.fromEntries(installed.map(name => [name, {}])),
+    }));
+    const cache = path.join(userData, 'updater-cache', 'linux-server', '2.39.0');
+    fs.mkdirSync(cache, { recursive: true });
+    fs.writeFileSync(path.join(cache, `language_server-linux-${cached}`), 'fixture');
+    const updater = createDesktopUpdater({
+      labDir, platform, getUserData: () => userData,
+      sourceFinder: async options => {
+        assert.equal(options.expectedArch, arch);
+        return { path: '/official', version: '2.39.0', arch };
+      },
+      fetchImpl: async () => new Response(JSON.stringify(release), { status: 200 }),
+    });
+    const result = await updater.checkForUpdates();
+    assert.equal(result.sshServerMismatch, false, `${platform}-${arch} wsl=${wsl}`);
+    assert.equal(result.canUpdateLabOnly, true);
+    assert.equal(result.asset.name, wsl ? core.DESKTOP_ASSETS.full : core.DESKTOP_ASSETS.lite);
+  }
+});
+
+test('desktop update rejects a mismatched source architecture', () => {
+  const release = core.normalizeManifest({
+    labVersion: '1.2.0',
+    supportedAntigravity: { 'win32-arm64': ['2.39.0'] },
+    assets: { [core.DESKTOP_ASSETS.lite]: { sha256: 'a'.repeat(64) } },
+  });
+  const buildInfo = { labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'arm64', ssh: false };
+  const localSource = { path: '/official', version: '2.39.0', arch: 'x64' };
+  const result = core.evaluateDesktopUpdate({ buildInfo, release, localSource });
+  assert.equal(result.status, 'source-arch-mismatch');
+  assert.equal(result.currentArch, 'arm64');
+  assert.equal(result.sourceArch, 'x64');
+});
+
+test('desktop updater reports a source architecture mismatch without downloading', async t => {
+  const root = makeTempDir(t);
+  const labDir = path.join(root, 'lab');
+  fs.mkdirSync(labDir);
+  fs.writeFileSync(path.join(labDir, 'build-info.json'), JSON.stringify({
+    labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'arm64', ssh: false,
+  }));
+  const release = {
+    labVersion: '1.2.0',
+    supportedAntigravity: { 'win32-arm64': ['2.39.0'] },
+    assets: { [core.DESKTOP_ASSETS.lite]: { sha256: 'a'.repeat(64) } },
+  };
+  const fetches = [];
+  let mismatch;
+  const updater = createDesktopUpdater({
+    labDir, platform: 'win32', getUserData: () => root,
+    sourceFinder: async () => ({ path: '/official', version: '2.39.0', arch: 'x64' }),
+    fetchImpl: async url => {
+      fetches.push(url);
+      return new Response(JSON.stringify(release), { status: 200 });
+    },
+    dialogs: { showSourceArchMismatch: async evaluation => { mismatch = evaluation; } },
+  });
+  const result = await updater.checkForUpdates(true);
+  assert.equal(result.status, 'source-arch-mismatch');
+  assert.equal(mismatch.sourceArch, 'x64');
+  assert.equal(fetches.length, 1);
+});
+
+test('desktop updater rejects a staged application with a different architecture', async t => {
+  const root = makeTempDir(t);
+  const labDir = path.join(root, 'lab');
+  const userData = path.join(root, 'user');
+  const target = path.join(root, 'apps', 'Antigravity Lab');
+  const extracted = path.join(root, 'extracted');
+  fs.mkdirSync(labDir);
+  fs.mkdirSync(target, { recursive: true });
+  fs.mkdirSync(path.join(extracted, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'marker'), 'unchanged');
+  fs.writeFileSync(path.join(extracted, 'package.json'), JSON.stringify({ version: '1.2.0' }));
+  fs.writeFileSync(path.join(extracted, 'scripts', 'update_build.py'), '# fixture');
+  fs.writeFileSync(path.join(labDir, 'build-info.json'), JSON.stringify({
+    labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'arm64', ssh: false, wsl: false,
+  }));
+  const zip = Buffer.from('test update archive');
+  const assetUrl = 'https://github.com/Fanch-hui/agy-lab/releases/download/v1.2.0/fixture.zip';
+  const release = {
+    labVersion: '1.2.0',
+    supportedAntigravity: { 'win32-arm64': ['2.39.0'] },
+    assets: { [core.DESKTOP_ASSETS.lite]: { sha256: sha256(zip), url: assetUrl } },
+  };
+  let buildError;
+  const updater = createDesktopUpdater({
+    labDir, platform: 'win32', getUserData: () => userData,
+    sourceFinder: async () => ({ path: '/official', version: '2.39.0', arch: 'arm64' }),
+    fetchImpl: async url => url === assetUrl
+      ? new Response(zip, { status: 200 })
+      : new Response(JSON.stringify(release), { status: 200 }),
+    getAppPath: () => path.join(target, 'resources', 'app.asar'),
+    targetDetector: () => ({ path: target, translocated: false, relaunch: target }),
+    targetWriteCheck: () => true,
+    pythonEnsurer: async () => ({ command: 'python', args: [] }),
+    zipExtractor: async () => extracted,
+    buildRunner: async (_python, _script, args) => {
+      const staged = args[args.indexOf('--output-staged') + 1];
+      const resources = path.join(staged, 'resources');
+      fs.mkdirSync(resources, { recursive: true });
+      const info = {
+        labVersion: '1.2.0', antigravityVersion: '2.39.0', arch: 'x64',
+        zh: false, powertools: false, ssh: false, wsl: false,
+      };
+      fs.writeFileSync(path.join(resources, 'app.asar'), createMinimalAsar(info, 'dist/lab/build-info.json'));
+      return { ...info, arch: 'arm64', staged };
+    },
+    dialogs: {
+      promptConfirmUpdate: async () => true,
+      showBuildError: async message => { buildError = message; },
+    },
+  });
+  assert.equal((await updater.checkForUpdates()).status, 'update-available');
+  await updater.applyUpdate();
+  assert.match(buildError, /暂存应用的架构（x64）与当前安装（arm64）不一致/);
+  assert.equal(fs.readFileSync(path.join(target, 'marker'), 'utf8'), 'unchanged');
+});
+
 function createMinimalAsar(json, internalPath = 'package.json') {
   const payload = Buffer.from(JSON.stringify(json), 'utf8');
   let entry = { size: payload.length, offset: '0' };

@@ -112,6 +112,18 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       });
       if (response === 0) openRelease(evaluation.release.releaseUrl);
     },
+    async showSourceArchMismatch(evaluation) {
+      const { response } = await show({
+        type: 'warning',
+        title: '原版架构不匹配',
+        message: `本机原版 Antigravity 为 ${evaluation.sourceArch}，与当前 Antigravity Lab（${evaluation.currentArch}）不一致`,
+        detail: '为避免跨架构覆盖当前安装，内置更新已暂停。请安装同架构的原版 Antigravity，或前往发布页手动安装对应架构的 Lab。',
+        buttons: ['查看发布页', '确定'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      if (response === 0) openRelease(evaluation.release.releaseUrl);
+    },
     async showManualRequired(release, detail = '此版本需要从 GitHub Release 下载安装包手动更新。') {
       const { response } = await show({
         type: 'info',
