@@ -174,7 +174,7 @@ function createNativeRoute({
   }
 
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
-  async function handle(envelope, response, { geminiRest = false, cacheSessionId } = {}) {
+  async function handle(envelope, response, { geminiRest = false, cacheSessionId, cliReferences = geminiRest } = {}) {
     if (response.destroyed || response.writableEnded || response.socket?.destroyed) return;
     const controller = new AbortController();
     response.on('close', () => {
@@ -196,13 +196,13 @@ function createNativeRoute({
     const original = structuredClone(envelope.request || {});
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
-    const stabilityId = geminiRest ? `cli:${connection.id}` : connection.id;
+    const stabilityId = cliReferences ? `cli:${connection.id}` : connection.id;
     const retryFingerprint = () => digest(stabilityId, connection.model, variant.effort || '',
       variant.serviceTier || '', sessionId || '', original.contents || []);
     let signatureContext, prepared;
     try {
       signatureContext = await signatures.track({
-        connectionId: connection.id, sessionId: original.sessionId, cliReferences: geminiRest,
+        connectionId: connection.id, sessionId: cliReferences ? original.sessionId : sessionId, cliReferences,
       }, original.contents);
       prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId, envelope.requestType);
     } catch (error) {

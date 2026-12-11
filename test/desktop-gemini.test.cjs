@@ -1,0 +1,111 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const http = require('node:http');
+const vm = require('node:vm');
+const { once } = require('node:events');
+const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
+const { desktopGemini } = require('../lab/desktop-gemini.cjs');
+const { createNativeRoute } = require('../lab/native-route.cjs');
+const { SlotTable } = require('../lab/native-models.cjs');
+const { SignatureStore } = require('../lab/native-signatures.cjs');
+
+function setup(generate) {
+  const first = { id: 'abc', label: 'GPT', model: 'gpt-5', baseUrl: 'https://example.org/v1',
+    contextTokens: 512000, reasoningEfforts: ['medium', 'high'] };
+  const hidden = { ...first, id: 'def', label: 'Hidden', orchestratorOnly: true };
+  const listConnections = () => [first, hidden];
+  const route = createNativeRoute({
+    listConnections, getConnection: async () => ({ ...first, apiKey: 'external-only' }),
+    slotTable: new SlotTable(), includeOrchestratorExec: true, generate, signatures: new SignatureStore(),
+  });
+  const gemini = desktopGemini({ route, listConnections, appDataDir: '/tmp/fixture' });
+  return { route, gemini };
+}
+
+test('Gemini key mode keeps the local picker, visibility, slots and grouping without changing remote models', async () => {
+  const { gemini, route } = setup();
+  const regular = route.rewriteCatalogue({ agentModelSorts: [{ groups: [] }] });
+  const lab = gemini.models();
+  assert.deepEqual(lab.models.map(m => m.id), ['agy-ext-abc-medium', 'agy-ext-abc-high']);
+  assert.deepEqual(lab.models.map(m => m.model), lab.models.map(m => regular.models[m.id].model));
+  const source = fs.readFileSync(path.join(__dirname, '../scripts/renderer_gemini.js'), 'utf8');
+  let calls = 0;
+  const bridge = { invoke: async command => {
+    assert.equal(command, 'gemini-external-models');
+    calls++;
+    return lab;
+  } };
+  const merge = vm.runInNewContext(source + '\nagyLabGeminiStatus', { window: { __agyLabBridge: bridge } });
+  const create = (_, input) => ({ ...input });
+  const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326, PLACEHOLDER_M1200: 2200, PLACEHOLDER_M1201: 2201 } };
+  const original = {
+    cascadeModelConfigData: {
+      clientModelConfigs: [{ label: 'Gemini', modelId: 'gemini', modelOrAlias: { choice: { value: 7 } } }],
+      clientModelSorts: [{ name: 'Recommended', groups: [{ modelLabels: ['Gemini'] }] }],
+      groupedModels: { gemini: { displayName: 'Gemini' } },
+    },
+    remoteCascadeModelConfigOverride: { clientModelConfigs: [{ label: 'Remote' }] },
+  };
+  assert.equal(await merge(original, create, proto), original);
+  assert.equal(calls, 0);
+  const active = { ...original, isUsingLocalGeminiApiKey: true };
+  const status = await merge(active, create, proto);
+  const config = status.cascadeModelConfigData;
+  assert.equal(status.remoteCascadeModelConfigOverride, original.remoteCascadeModelConfigOverride);
+  assert.equal(original.cascadeModelConfigData.clientModelConfigs.length, 1);
+  assert.deepEqual([...config.clientModelSorts[0].groups[0].modelLabels], ['Gemini', 'GPT (Medium)', 'GPT (High)']);
+  assert.equal(config.groupedModels['agy-ext-abc'].supportedThinkingLevels.length, 2);
+  assert.equal(config.groupedModels.gemini.displayName, 'Gemini');
+  const [native, medium, high] = config.clientModelConfigs;
+  assert.equal(native.agyLabByok, undefined);
+  assert.equal(medium.modelOrAlias.choice.value, 2200);
+  assert.equal(high.modelOrAlias.choice.value, 2201);
+  assert.equal(high.agyLabByok.modelId, 326);
+  assert.equal(high.agyLabByok.modelName, 'gemini-api://127.0.0.1/models/agy-ext-abc-high');
+  assert.equal(high.agyLabByok.maxTokens, regular.models['agy-ext-abc-high'].maxTokens);
+  assert.equal(await merge(status, create, proto), status);
+});
+
+test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Code or an external provider', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-key-test-'));
+  const inventoryFile = path.join(dir, 'inventory.json');
+  const upstreamHits = [], calls = [];
+  const server = http.createServer((req, res) => { upstreamHits.push(req.url); res.end('{}'); });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); fs.rmSync(dir, { recursive: true, force: true }); });
+  const { route, gemini } = setup(async options => {
+    calls.push(options);
+    await options.onChunk({ candidates: [{ content: { role: 'model', parts: [{ text: 'ok' }] }, finishReason: 'STOP' }] });
+  });
+  const proxy = await startCloudProxy({
+    upstream: 'http://127.0.0.1:' + server.address().port, external: { ...route, gemini },
+    allowLoopback: true, inventoryFile,
+  });
+  t.after(() => proxy.close());
+  const env = gemini.environment(proxy.url);
+  assert.equal(env.GEMINI_API_KEY, undefined);
+  assert.equal(env.GOOGLE_GEMINI_BASE_URL, undefined);
+  const endpoint = '/v1beta/models/127.0.0.1/models/agy-ext-abc-high:streamGenerateContent?alt=sse';
+  const send = (url, key) => fetch(env.AGY_LAB_GEMINI_API_URL + url, {
+    method: 'POST', headers: { 'x-goog-api-key': key },
+    body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'hello' }] }] }),
+  });
+  assert.equal((await send(endpoint, 'not-the-local-key')).status, 401);
+  assert.equal((await send('/unknown', env.AGY_LAB_GM_KEY)).status, 404);
+  assert.equal((await send('/v1beta/models/gemini:streamGenerateContent', env.AGY_LAB_GM_KEY)).status, 404);
+  const accepted = await send(endpoint, env.AGY_LAB_GM_KEY);
+  assert.match(await accepted.text(), /"text":"ok"/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].connection.apiKey, 'external-only');
+  assert.equal(JSON.stringify(calls).includes(env.AGY_LAB_GM_KEY), false);
+  assert.equal((await send('/v1internal:ordinary', 'native-header')).status, 200);
+  assert.deepEqual(upstreamHits, ['/v1internal:ordinary']);
+  await proxy.close();
+  assert.equal(fs.readFileSync(inventoryFile, 'utf8').includes(env.AGY_LAB_GM_KEY), false);
+});

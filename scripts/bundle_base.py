@@ -139,7 +139,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'google-backup-import', 'google-remove', 'storage-warning',
         'siwc-accounts', 'siwc-add', 'siwc-signin', 'siwc-activate', 'siwc-remove',
         'siwc-cancel-signin', 'siwc-quota', 'siwc-quota-authorize', 'siwc-quota-disconnect', 'siwc-set-codex-bridge', 'siwc-open-usage',
-        'list', 'discover', 'save-discovered', 'test', 'remove',
+        'list', 'discover', 'save-discovered', 'test', 'remove', 'gemini-external-models',
         'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'history-mode', 'set-history-mode',
         'proxy-state', 'set-proxy', 'refresh-proxy',
@@ -414,6 +414,7 @@ def patch_language_server(app_root, *, wsl_nat=False):
         const labProxy = require('./lab/proxy-desktop.cjs');
         const descriptor = await labProxy.languageServerProxyEnv({{ env: labLaunchEnv, cloudEndpoint: labCloudEndpoint, trackMainServer: true }});
         labProxy.applyEnv(labLaunchEnv, descriptor);
+        Object.assign(labLaunchEnv, require('./lab/cloud-desktop.cjs').geminiEnvironment(labCloudEndpoint));
     }}"""
         startup_anchors = (
             "    const loginShellEnv = await shellEnvReads.take();",

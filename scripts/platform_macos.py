@@ -18,7 +18,7 @@ from bundle_context import patch_context_cap
 from bundle_linux_server import bundle_linux_servers
 from bundle_login import MACOS_LAYOUTS, patch_login
 from bundle_macos_x64 import MACOS_X64_LAYOUTS, patch_macos_x64_server
-from renderer_patch import patch_renderer
+from renderer_patch import patch_desktop_renderer
 
 
 DEFAULT_SOURCE = Path("/Applications/Antigravity.app")
@@ -178,7 +178,9 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         else:
             patch_login(server)
             patch_context_cap(server)
-        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
+        renderer_source = patch_desktop_renderer(
+            server, "darwin", arch, version, powertools_scope_bridge=powertools_project is not None,
+        )
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         if powertools_project is not None:

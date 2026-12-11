@@ -20,7 +20,7 @@ from bundle_linux_server import (
     bundle_linux_servers, patch_linux_server, write_linux_server_metadata,
 )
 from bundle_source_check import source_asar_hash_hint, source_component_hash_hint
-from renderer_patch import patch_renderer
+from renderer_patch import patch_desktop_renderer
 
 
 DEFAULT_SOURCE = PROJECT_ROOT / "build" / "source" / "Antigravity-x64"
@@ -149,7 +149,9 @@ def build(source, archive, checksums, output, zh_project=None, ssh=True, powerto
         package_file.write_text(json.dumps(package, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
         patch_linux_server(server, version, arch=arch)
-        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
+        renderer_source = patch_desktop_renderer(
+            server, "linux", arch, version, powertools_scope_bridge=powertools_project is not None,
+        )
         servers = {arch: server}
         if companions:
             servers.update(bundle_linux_servers(companions, version, resources, app_root,

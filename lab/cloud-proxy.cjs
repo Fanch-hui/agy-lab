@@ -329,6 +329,7 @@ async function startCloudProxy({
   const transport = createProxyRequestPool({ resolveProxy, allowLoopback });
   const context = { upstream: upstreamUrl, transport, inventory };
   const externalGenerations = new Map();
+  const geminiHandler = external?.gemini?.handler(inventory);
   const activeUploads = new Map();
   const activeSpools = new Set();
   let closing;
@@ -506,7 +507,12 @@ async function startCloudProxy({
       response.end(JSON.stringify({ error: { code: 403, message: 'Only local language servers may use this proxy' } }));
       return undefined;
     }
-    return handle(request, response).catch(error => {
+    // Never forward a local Gemini REST request to Cloud Code, including bad keys or paths.
+    // The SSH gate calls handle() directly and has no access to this desktop-only entry.
+    const isGemini = geminiHandler && external.gemini.owns(request);
+    const handling = isGemini ? geminiHandler(request, response) : handle(request, response);
+    if (isGemini) externalGenerations.set(response, handling);
+    return handling.catch(error => {
       const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code)
         ? error.code : 'INTERNAL_ERROR';
       console.error(`[agy-lab] Local cloud proxy request failed (${code})`);
@@ -517,7 +523,7 @@ async function startCloudProxy({
       }
       response.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
       response.end(JSON.stringify({ error: { code: 502, message: 'Local cloud proxy error' } }));
-    });
+    }).finally(() => { if (isGemini) externalGenerations.delete(response); });
   });
   // Generation responses are long-lived streams.
   server.requestTimeout = 0;

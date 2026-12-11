@@ -24,6 +24,8 @@ You can also open **Accounts & Model Connections…** (*账号与模型连接…
    - **ChatGPT Subscription (Experimental)**: Click **Sign in with ChatGPT**, approve authorization and subscription sharing in your browser, then click **Fetch models** in the same section. Availability depends on account eligibility, authorization, and server support; uses shared subscription quota and never automatically falls back to API billing.
 3. Select models, click **Add selected** (*添加所选模型*), and **restart Lab** (adding or removing connections requires a restart). Models and reasoning levels appear in the native model picker and **Settings → Models → Orchestrator Settings**.
 
+On desktop `2.38.0` and `2.39.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions. Orchestrator roles are unavailable for Lab models in this mode.
+
 ### Subscription Speed Variants (Fast / Ultra Fast)
 
 Under **ChatGPT Subscription**, each added model can independently enable **Also offer Fast** (*同时提供 Fast 版*) and **Also offer Ultra Fast** (*同时提供 Ultra Fast 版*) (restart required; disabling and restarting hides the variant without changing the active selection).

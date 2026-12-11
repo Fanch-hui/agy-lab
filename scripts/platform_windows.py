@@ -23,7 +23,7 @@ from bundle_context import patch_context_cap
 from bundle_linux_server import bundle_linux_servers
 from bundle_login import patch_login, pe_arch, strip_pe_signature
 from bundle_source_check import source_asar_hash_hint, source_component_hash_hint
-from renderer_patch import patch_renderer
+from renderer_patch import patch_desktop_renderer
 
 
 LOCAL_APP_DATA = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
@@ -294,7 +294,9 @@ def build(
         server = resources / "bin" / "language_server.exe"
         patch_login(server, platform="windows", arch=arch, version=version)
         patch_context_cap(server, platform="windows", arch=arch, version=version)
-        renderer_source = patch_renderer(server, powertools_scope_bridge=powertools_project is not None)
+        renderer_source = patch_desktop_renderer(
+            server, "win32", arch, version, powertools_scope_bridge=powertools_project is not None,
+        )
         if zh_project is not None:
             bundle_chinese(zh_project, renderer_source, scratch, app_root)
         if powertools_project is not None:
