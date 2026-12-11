@@ -28,7 +28,7 @@ test('offers API Fast based on model codes, including relay prefixes, not the en
   assert.deepEqual(speedsFor({ authType: 'siwc', model: 'alias' }).map(speed => speed.id), ['fast', 'ultrafast']);
 });
 
-test('adds discovered models with an existing connection credential', context => {
+function desktopConnections(context) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-connection-test-'));
   context.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const electron = {
@@ -45,10 +45,59 @@ test('adds discovered models with an existing connection credential', context =>
     Module._load = function(request, ...args) {
       return request === 'electron' ? electron : originalLoad.call(this, request, ...args);
     };
-    connections = require('../lab/connections.cjs');
+    const modulePath = require.resolve('../lab/connections.cjs');
+    delete require.cache[modulePath];
+    connections = require(modulePath);
+    delete require.cache[modulePath];
   } finally {
     Module._load = originalLoad;
   }
+  return { connections, directory, electron };
+}
+
+test('same-host GPT connections remain separately selectable in normal and Gemini key catalogues', context => {
+  const { connections } = desktopConnections(context);
+  const { SlotTable } = require('../lab/native-models.cjs');
+  const { createNativeRoute } = require('../lab/native-route.cjs');
+  const { desktopGemini } = require('../lab/desktop-gemini.cjs');
+  const slotTable = new SlotTable();
+  const { listConnections } = connections;
+  const route = createNativeRoute({ listConnections, slotTable, includeOrchestratorExec: true });
+  const gemini = desktopGemini({ route, slotTable, listConnections });
+  const add = segment => {
+    const [row] = connections.saveDiscoveredModels({
+      baseUrl: 'https://gateway.test/' + segment + '/v1', apiKey: segment,
+      models: [{ id: 'gpt-6.2-sol', reasoningEfforts: ['high'] }],
+    });
+    connections.setSubscriptionSpeed(row.id, 'fast', true);
+    return row.id;
+  };
+  const first = add('private-a');
+  const before = gemini.models().models[0];
+  const second = add('private-b');
+  const { models, roleModels } = gemini.models();
+  assert.equal(new Set(models.map(item => item.displayName)).size, 4);
+  assert.deepEqual(models.map(item => item.displayName), roleModels.map(item => item.displayName));
+  assert.equal(models[0].model, before.model);
+  const normal = route.rewriteCatalogue({ agentModelSorts: [{ groups: [] }] });
+  const settings = connections.describeConnections();
+  for (const [i, id] of [first, second].entries()) {
+    const { label } = settings.find(row => row.id === id);
+    assert.match(label, /^gpt-6\.2-sol · gateway\.test /);
+    assert.doesNotMatch(label, /private/);
+    assert.equal(models[2 * i].displayName, label + ' (High)');
+    assert.equal(models[2 * i + 1].displayName, label + ' Fast (High)');
+    assert.equal(normal.models[models[2 * i].id].displayName, models[2 * i].displayName);
+  }
+  connections.setOrchestratorOnly(second, true);
+  assert.equal(gemini.models().models.length, 2);
+  assert.equal(gemini.models().roleModels.length, 6);
+  connections.removeConnection(second);
+  assert.deepEqual(gemini.models().models[0], before);
+});
+
+test('adds discovered models with an existing connection credential', context => {
+  const { connections, directory, electron } = desktopConnections(context);
 
   const source = { id: 'existing-connection', baseUrl: 'https://example.test/v1', model: 'existing' };
   const key = electron.safeStorage.encryptString('test-provider-key').toString('base64');

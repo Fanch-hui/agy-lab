@@ -336,7 +336,7 @@ async function renderConnections() {
     title.className = 'grow';
     name.className = 'name';
     address.className = 'address';
-    name.textContent = row.model;
+    name.textContent = row.label ?? row.model;
     address.textContent = row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl;
     title.append(name, address);
     if (row.skippedModels?.length) {

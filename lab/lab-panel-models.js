@@ -387,7 +387,7 @@
         return el('li', { className: 'agy-lab-row agy-lab-row-col' },
           el('div', { className: 'agy-lab-row-between', style: { display: 'flex', alignItems: 'center', gap: '8px' } },
             el('div', { className: 'agy-lab-grow' },
-              el('div', { className: 'agy-lab-name' }, row.model),
+              el('div', { className: 'agy-lab-name' }, row.label ?? row.model),
               !subscriptionOnly && el('div', { className: 'agy-lab-sub' }, row.authType === 'siwc' ? `ChatGPT 订阅 · ${row.baseUrl}` : row.baseUrl),
               row.skippedModels?.length > 0 && el('div', { className: 'agy-lab-error-text' }, txt('目录已满，本次未加载：', 'Catalog full, skipped: ') + row.skippedModels.join('、'))),
             btn(txt('移除', 'Remove'), () => void runBusy(txt('正在移除…', 'Removing…'), async () => {

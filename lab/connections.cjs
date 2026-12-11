@@ -11,7 +11,7 @@ const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-
 
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-desktop.cjs');
-const { DEFAULT_CONTEXT_TOKENS, contextTokensOf, orchestratorContextTokensOf } = require('./native-models.cjs');
+const { DEFAULT_CONTEXT_TOKENS, connectionLabel, contextTokensOf, orchestratorContextTokensOf } = require('./native-models.cjs');
 
 function filename() {
   return path.join(app.getPath('userData'), 'model-connections.json');
@@ -52,7 +52,15 @@ function publicRow(row) {
 }
 
 function listConnections() {
-  return records().map(publicRow);
+  const rows = records().map(publicRow);
+  // Both pickers index by label. Gateways can expose the same model on different
+  // paths, which may contain private information, so use the saved connection ID.
+  for (const [label, group] of Map.groupBy(rows, connectionLabel)) {
+    if (group.length < 2) continue;
+    const short = new Set(group.map(row => row.id.slice(0, 6))).size === group.length;
+    for (const row of group) row.label = `${label} #${short ? row.id.slice(0, 6) : row.id}`;
+  }
+  return rows;
 }
 
 function getConnection(id) {

@@ -105,11 +105,14 @@ function title(text) {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+function connectionLabel(connection) {
+  const provider = connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host;
+  return `${connection.model} · ${provider}`;
+}
+
 function groupsFor(connection) {
   const group = groupId(connection);
-  // The picker groups models into families by display name; the host keeps the same model
-  // from two providers apart.
-  const label = connection.label ?? `${connection.model} · ${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}`;
+  const label = connection.label ?? connectionLabel(connection);
   const efforts = effortsFor(connection);
   const contextTokens = connection.contextTokens || DEFAULT_CONTEXT_TOKENS;
   const iconDetails = iconDetailsFor(connection);
@@ -313,6 +316,6 @@ function contextTokensOf(value) {
 
 module.exports = {
   DEFAULT_CONTEXT_TOKENS, DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
-  ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, contextTokensOf, groupsFor, iconDetailsFor,
+  ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, connectionLabel, contextTokensOf, groupsFor, iconDetailsFor,
   injectCatalogue, orchestratorContextTokensOf, resolveVariant, variantsFor,
 };
