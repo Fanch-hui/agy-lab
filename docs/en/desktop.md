@@ -24,7 +24,9 @@ You can also open **Accounts & Model Connections…** (*账号与模型连接…
    - **ChatGPT Subscription (Experimental)**: Click **Sign in with ChatGPT**, approve authorization and subscription sharing in your browser, then click **Fetch models** in the same section. Availability depends on account eligibility, authorization, and server support; uses shared subscription quota and never automatically falls back to API billing.
 3. Select models, click **Add selected** (*添加所选模型*), and **restart Lab** (adding or removing connections requires a restart). Models and reasoning levels appear in the native model picker and **Settings → Models → Orchestrator Settings**.
 
-On desktop `2.38.0` and `2.39.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions. Orchestrator roles are unavailable for Lab models in this mode.
+On desktop `2.38.0` and `2.39.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions.
+
+**Orchestrator with a Gemini API key (experimental)** supports Gemini or a Lab model for planning and a local Gemini option for execution. For example, open **Orchestrator** in the model picker, set **Orchestrator Model** to GPT and **Executor Model** to Gemini Flash. If a conversation or global setting still specifies a third-party executor, select a Gemini executor to resume sending. Switch back to account mode to use GPT for execution.
 
 ### Subscription Speed Variants (Fast / Ultra Fast)
 
@@ -42,7 +44,7 @@ Determined in priority order: **Manual selection via Reasoning (*推理*) → Pr
 
 ### Orchestrator & Per-Conversation Role Picker
 
-- **Global Settings**: In **Settings → Models → Orchestrator Settings**, any native chat model available to your account and any added Lab model can serve as planner or executor. You can alternate between official and third-party models in the same session. File I/O, shell commands, and tool approvals remain handled by Antigravity.
+- **Global Settings**: In account mode, open **Settings → Models → Orchestrator Settings**. Any native chat model available to your account and any added Lab model can serve as planner or executor. You can alternate between official and third-party models in the same session. File I/O, shell commands, and tool approvals remain handled by Antigravity.
 - **Per-Conversation Picker**: In the model picker's **Orchestrator** menu, pick **Orchestrator Model** (planner) and **Executor Model** (executor) independently for the current conversation. In custom mode, the composer button and menu row show `Planner / Executor` (hover for full names). Picked roles persist per conversation across reopens and restarts; unpicked roles and new conversations follow **Orchestrator Settings**. **Default (Gemini Pro)** resets both roles to official defaults. Lab holds sending with a notice if settings are still loading or a selected model is unavailable.
 - **Numeric ID Retention**: Orchestrator stores role picks as numbers. Lab retains IDs for disabled variants and avoids official IDs it has seen; if `1200–1650` is exhausted, new variants are marked omitted. If you removed connections, hid levels, or changed speeds in an older build, verify both saved roles after upgrading.
 

@@ -35,13 +35,14 @@ function nativeRoute() {
   const { PromptStability } = require('./prompt-stability.cjs');
   const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
   const data = app.getPath('userData');
+  const slotTable = new SlotTable(path.join(data, 'native-model-slots.json'));
   const route = createNativeRoute({
     listConnections: connections.listConnections,
     getConnection: connections.resolveConnection,
     generate,
     activity: externalActivity,
     onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
-    slotTable: new SlotTable(path.join(data, 'native-model-slots.json')),
+    slotTable,
     signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
     stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
     includeOrchestratorExec: true,
@@ -50,7 +51,7 @@ function nativeRoute() {
     },
   });
   gemini = require('./desktop-gemini.cjs').desktopGemini({
-    route, listConnections: connections.listConnections, appDataDir: path.join(data, 'gemini', 'agy-lab'),
+    route, slotTable, listConnections: connections.listConnections, appDataDir: path.join(data, 'gemini', 'agy-lab'),
   });
   return { ...route, rewriteExperiments: disableAicodeRouting, gemini };
 }

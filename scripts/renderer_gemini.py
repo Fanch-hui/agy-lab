@@ -6,6 +6,24 @@ from pathlib import Path
 from renderer_roles import IDENT, replace_one
 
 
+def patch_role_catalogue(source):
+    # The original role hook reads the local list even for a remote conversation.
+    # Use the same scope selector as the ordinary picker so local overrides stay local.
+    scope = re.search(
+        rf'var {IDENT}=\(a,b\)=>\{{var c=({IDENT})\(a,b\);return {IDENT}\(\(0,{IDENT}\.useCallback\)'
+        rf'\(d=>{IDENT}\(d,a,b,c\),\[a,b,c\]\)\)\}}', source)
+    catalog = re.search(
+        rf'function ({IDENT})\(a,b\)\{{return b===void 0\?{IDENT}\(a\):{IDENT}\(a,b\)\}}\s*'
+        rf'function {IDENT}\(\{{visibleModelConfigs:a,customModels:b,modelSorts:c\}},d\)', source)
+    if not scope or not catalog:
+        raise RuntimeError("Unsupported runtime: missing Gemini model scope selector")
+    return replace_one(
+        source, rf'(agyReady={IDENT}\("agyLabRoleSettingsReady",m\),)r=({IDENT})\(({IDENT})\),',
+        rf'\1agyScope={scope[1]}(a,c),r=\2(state=>agyScope===void 0?\3(state):'
+        rf'{catalog[1]}(state,agyScope).visibleModelConfigs),', "Gemini role catalogue",
+    )
+
+
 def patch_gemini_models(source):
     # Hook the asynchronous user-status read before the native disposal/account check.
     binding = re.search(rf'if\(typeof a\.getUserStatus!=="function"\)[^;]{{1,100}}?\(({IDENT})\(({IDENT})\.UserStatusSchema', source)
@@ -17,10 +35,26 @@ def patch_gemini_models(source):
                          rf'\g<0>if(m?.isUsingLocalGeminiApiKey)m=await agyLabGeminiStatus(m,{create},{proto});',
                          "Gemini local catalogue")
     source = replace_one(source, r'modelUrl:a\.modelUrl,modelId:a\.modelId\|\|void 0',
-                         r'\g<0>,agyLabByok:a.agyLabByok', "Gemini local model option")
+                         r'\g<0>,agyLabByok:a.agyLabByok,agyLabKeyNative:a.agyLabKeyNative', "Gemini local model option")
+    source = patch_role_catalogue(source)
     # An execution role is a bare enum and cannot carry a per-request override.
     source = replace_one(source, r'!agyLabIsExecutorCompanion\(f\)(?=\)\})',
-                         r'\g<0>&&!f.agyLabByok', "Gemini local role exclusion")
+                         r'\g<0>&&(b==="orchestrator"||!f.agyLabByok)', "Gemini planner eligibility")
+    source = replace_one(
+        source, rf'(for\(let f of b==="orchestrator"\?c\.orchestrators:c\.executors\)'
+        rf'if\(b=a\.filter\(g=>g\.modelId!==void 0&&g\.modelId\.replace\({IDENT},""\)===f\),'
+        rf'b\.length>0\)return b\.find\([^{{}}]+?\))\}}',
+        r'const agyFallback=agyLabKeyDefault(a,b);\1;return agyFallback}', "Gemini role defaults",
+    )
+    # Resolve after validating persistent picks but before either live or cached sends.
+    source = replace_one(
+        source, rf'const agyRoles=\(0,({IDENT})\.useMemo\)([^;]+);return b===null\?null:agyRoles\}}',
+        r'const agyRoles=(0,\1.useMemo)\2;return (0,\1.useMemo)(()=>'
+        r'b===null?null:agyLabKeyRequest(agyRoles,r),[b,agyRoles,r])}', "Gemini role request",
+    )
+    source = replace_one(source, r'([,;])l=([\w$]+)\(a,b,c\),(?=m=g\?\.modelAlias)',
+                         r'\1agyPair=\2(a,b,c),l=g?.modelId==="gemini-pro-orchestrator-lab"&&!agyPair?null:agyPair,',
+                         "Gemini unresolved picker row")
     source = replace_one(source, r'm=g\?\.modelAlias,n=g\?\.value,p=g\?\.label,q=g\?\.isCustom',
                          r'm=g?.modelAlias,n=g?.agyLabByok?.modelId??g?.value,p=g?.label,q=g?.isCustom',
                          "Gemini request model")
@@ -28,21 +62,21 @@ def patch_gemini_models(source):
         source,
         rf'(v=\(0,{IDENT}\.useMemo\)\(\(\)=>\{{)(if\(q&&p\)\{{var {IDENT}=k\?\.customModels\?k\.customModels\[p\]:void 0;'
         rf'return {IDENT}\}}\}},\s*)\[q,p,k\]',
-        r'\1if(g?.agyLabByok)return g.agyLabByok;\2[g,q,p,k]', "Gemini request settings",
+        r'\1if(l?.agyLabByok)return l.agyLabByok;if(g?.agyLabByok)return g.agyLabByok;\2[l,g,q,p,k]', "Gemini request settings",
     )
     source = replace_one(
         source, r'a=c\.isCustom&&c\.label&&a\?a\(c\.label\):void 0;if\(c=c\.value\)',
-        r'a=c.agyLabByok??(c.isCustom&&c.label&&a?a(c.label):void 0);if(c=c.agyLabByok?.modelId??c.value)',
+        r'if(c.modelId==="gemini-pro-orchestrator-lab")return b;a=c.agyLabByok??(c.isCustom&&c.label&&a?a(c.label):void 0);if(c=c.agyLabByok?.modelId??c.value)',
         "Gemini model override",
     )
     source = replace_one(
         source,
         r'l\.value&&\(b\.plannerConfig\.planModel=l\.value,l\.value!==',
-        r'l.value&&(b.plannerConfig.planModel=l.agyLabByok?.modelId??l.value,b.plannerConfig.planModel!==',
+        r'l.modelId!=="gemini-pro-orchestrator-lab"&&l.value&&(b.plannerConfig.planModel=l.agyLabByok?.modelId??l.value,b.plannerConfig.planModel!==',
         "Gemini help model override",
     )
     source = replace_one(source, r'"Using your Gemini API key"',
-                         r'(Q?.agyLabByok?"Using your Lab connection":\g<0>)', "Gemini billing note")
+                         r'agyLabKeyBilling(Q,\g<0>)', "Gemini billing note")
     helpers = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
     return replace_one(source, r'function agyLabParsePick\(value\)', lambda m: helpers + "\n" + m[0],
                        "Gemini catalogue helpers")

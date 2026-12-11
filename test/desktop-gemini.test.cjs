@@ -19,11 +19,12 @@ function setup(generate) {
     contextTokens: 512000, reasoningEfforts: ['medium', 'high'] };
   const hidden = { ...first, id: 'def', label: 'Hidden', orchestratorOnly: true };
   const listConnections = () => [first, hidden];
+  const slotTable = new SlotTable();
   const route = createNativeRoute({
     listConnections, getConnection: async () => ({ ...first, apiKey: 'external-only' }),
-    slotTable: new SlotTable(), includeOrchestratorExec: true, generate, signatures: new SignatureStore(),
+    slotTable, includeOrchestratorExec: true, generate, signatures: new SignatureStore(),
   });
-  const gemini = desktopGemini({ route, listConnections, appDataDir: '/tmp/fixture' });
+  const gemini = desktopGemini({ route, slotTable, listConnections, appDataDir: '/tmp/fixture' });
   return { route, gemini };
 }
 
@@ -33,6 +34,9 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   const lab = gemini.models();
   assert.deepEqual(lab.models.map(m => m.id), ['agy-ext-abc-medium', 'agy-ext-abc-high']);
   assert.deepEqual(lab.models.map(m => m.model), lab.models.map(m => regular.models[m.id].model));
+  assert.deepEqual(lab.planners.map(m => m.id), ['agy-ext-def-medium', 'agy-ext-def-high']);
+  assert.equal(lab.orchestrator.model, 'MODEL_PLACEHOLDER_M1208');
+  assert.deepEqual(gemini.models(), lab);
   const source = fs.readFileSync(path.join(__dirname, '../scripts/renderer_gemini.js'), 'utf8');
   let calls = 0;
   const bridge = { invoke: async command => {
@@ -42,7 +46,8 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   } };
   const merge = vm.runInNewContext(source + '\nagyLabGeminiStatus', { window: { __agyLabBridge: bridge } });
   const create = (_, input) => ({ ...input });
-  const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326, PLACEHOLDER_M1200: 2200, PLACEHOLDER_M1201: 2201 } };
+  const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326, PLACEHOLDER_M1200: 2200, PLACEHOLDER_M1201: 2201,
+    PLACEHOLDER_M1202: 2202, PLACEHOLDER_M1203: 2203, PLACEHOLDER_M1208: 2208 } };
   const original = {
     cascadeModelConfigData: {
       clientModelConfigs: [{ label: 'Gemini', modelId: 'gemini', modelOrAlias: { choice: { value: 7 } } }],
@@ -58,10 +63,14 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   const config = status.cascadeModelConfigData;
   assert.equal(status.remoteCascadeModelConfigOverride, original.remoteCascadeModelConfigOverride);
   assert.equal(original.cascadeModelConfigData.clientModelConfigs.length, 1);
-  assert.deepEqual([...config.clientModelSorts[0].groups[0].modelLabels], ['Gemini', 'GPT (Medium)', 'GPT (High)']);
+  assert.deepEqual([...config.clientModelSorts[0].groups[0].modelLabels], ['Gemini', 'Orchestrator', 'GPT (Medium)', 'GPT (High)']);
   assert.equal(config.groupedModels['agy-ext-abc'].supportedThinkingLevels.length, 2);
   assert.equal(config.groupedModels.gemini.displayName, 'Gemini');
-  const [native, medium, high] = config.clientModelConfigs;
+  const [native, row, medium, high, hidden] = config.clientModelConfigs;
+  assert.equal(row.modelOrAlias.choice.value, 2208);
+  assert.equal(native.agyLabKeyNative, true);
+  assert.equal(hidden.agyLabByok.modelName, 'gemini-api://127.0.0.1/models/agy-ext-def-medium');
+  assert.equal(config.clientModelConfigs.length, 6);
   assert.equal(native.agyLabByok, undefined);
   assert.equal(medium.modelOrAlias.choice.value, 2200);
   assert.equal(high.modelOrAlias.choice.value, 2201);
@@ -69,6 +78,12 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   assert.equal(high.agyLabByok.modelName, 'gemini-api://127.0.0.1/models/agy-ext-abc-high');
   assert.equal(high.agyLabByok.maxTokens, regular.models['agy-ext-abc-high'].maxTokens);
   assert.equal(await merge(status, create, proto), status);
+  const remote = { modelId: 'gemini-pro-coordinator', modelOrAlias: { choice: { case: 'model', value: 1469 } } };
+  const withRemote = await merge({ ...active, remoteCascadeModelConfigOverride: { clientModelConfigs: [remote] } }, create, proto);
+  const localRow = withRemote.cascadeModelConfigData.clientModelConfigs[1];
+  assert.equal(localRow.modelOrAlias.choice.value, 1469);
+  assert.equal(localRow.modelId, 'gemini-pro-orchestrator-lab');
+  assert.equal(remote.modelId, 'gemini-pro-coordinator');
 });
 
 test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Code or an external provider', async t => {

@@ -1,5 +1,5 @@
-// The signed-in local key provider replaces the entire chat catalogue. Keep its
-// native entries and append just the locally configured, ordinary Lab choices.
+// Keep the account's remote catalogue untouched. The local Gemini provider has
+// no Orchestrator row of its own, even when the account offers one.
 async function agyLabGeminiStatus(status, create, proto) {
     const config = status?.cascadeModelConfigData;
     if (!status?.isUsingLocalGeminiApiKey || !config?.clientModelConfigs?.length ||
@@ -13,41 +13,91 @@ async function agyLabGeminiStatus(status, create, proto) {
     }
 }
 
+function agyLabKeyRow(config, remote, fallback, create, proto) {
+    const isRow = item => /^gemini-pro-(?:coordinator$|orchestrator(?:-|$))/.test(item.modelId);
+    if (config.clientModelConfigs.some(item => isRow(item) || item.label === 'Orchestrator')) return;
+    const original = remote?.clientModelConfigs?.find(item =>
+        isRow(item) && !item.disabled && item.modelOrAlias?.choice?.case === 'model');
+    const value = original?.modelOrAlias.choice.value ?? proto.Model[fallback.model?.replace(/^MODEL_/, '')];
+    if (!value || config.clientModelConfigs.some(item => item.modelOrAlias?.choice?.value === value)) return;
+    // The coordinator asks the cloud to select roles. Local keys require an explicit pair.
+    return create(proto.ClientModelConfigSchema, {
+        modelId: fallback.id, label: 'Orchestrator',
+        modelOrAlias: create(proto.ModelOrAliasSchema, {choice: {case: 'model', value}}),
+    });
+}
+
 function agyLabAppendGeminiModels(status, lab, create, proto) {
     const config = status.cascadeModelConfigData;
-    const slots = new Set(config.clientModelConfigs.map(model => model.modelOrAlias?.choice?.value));
-    const ids = new Set(config.clientModelConfigs.map(model => model.modelId));
-    const labels = new Set(config.clientModelConfigs.map(model => model.label));
-    const extra = [];
-    for (const model of lab.models) {
+    const native = config.clientModelConfigs;
+    const slots = new Set(native.map(model => model.modelOrAlias?.choice?.value));
+    const ids = new Set(native.map(model => model.modelId));
+    const labels = new Set(native.map(model => model.label));
+    const row = lab.orchestrator && agyLabKeyRow(config, status.remoteCascadeModelConfigOverride,
+        lab.orchestrator, create, proto);
+    const extra = [], visible = [];
+    if (row) {
+        extra.push(row);
+        visible.push(row.label);
+        slots.add(row.modelOrAlias.choice.value);
+        labels.add(row.label);
+    }
+    const add = (model, listed) => {
         const {id, displayName: label, supportedMimeTypes, iconDetails, maxTokens, maxOutputTokens} = model;
         const value = proto.Model[model.model.replace(/^MODEL_/, '')];
-        if (!value || slots.has(value) || ids.has(id) || labels.has(label)) continue;
+        if (!value || slots.has(value) || ids.has(id) || labels.has(label)) return;
         const modelOrAlias = create(proto.ModelOrAliasSchema, {choice: {case: 'model', value}});
         const option = create(proto.ClientModelConfigSchema, {
             modelId: id, modelOrAlias, label, supportedMimeTypes, iconDetails, supportsImages: model.supportsImages,
         });
-        // Keep the stable slot for picks. At send time the native Gemini catalogue
-        // accepts only its custom-model enum plus a per-request ModelInfo override.
         option.agyLabByok = create(proto.ModelInfoSchema, {
             modelId: proto.Model.GOOGLE_GEMINI_INTERNAL_BYOM,
             modelName: 'gemini-api://127.0.0.1/models/' + id,
             displayName: label, maxTokens, maxOutputTokens,
         });
         extra.push(option);
+        if (listed) visible.push(label);
         slots.add(value);
         labels.add(label);
         ids.add(id);
-    }
+    };
+    for (const model of lab.models) add(model, true);
+    if (row) for (const model of lab.planners ?? []) add(model, false);
     if (!extra.length) return status;
     const clientModelSorts = config.clientModelSorts.map(sort => {
         const [first, ...rest] = sort.groups;
         if (!first || sort.name.toLowerCase() !== 'recommended') return sort;
-        const modelLabels = [...first.modelLabels, ...extra.map(model => model.label)];
+        const modelLabels = [...first.modelLabels, ...visible];
         return {...sort, groups: [{...first, modelLabels}, ...rest]};
     });
+    const local = row ? native.map(item => ({...item, agyLabKeyNative: true})) : native;
     return {...status, cascadeModelConfigData: {
-        ...config, clientModelConfigs: [...config.clientModelConfigs, ...extra], clientModelSorts,
+        ...config, clientModelConfigs: [...local, ...extra], clientModelSorts,
         groupedModels: {...lab.groupedModels, ...config.groupedModels},
     }};
+}
+
+// The account experiment may name families absent from the local key catalogue.
+// Only use a native Gemini default, never pick a paid Lab connection implicitly.
+function agyLabKeyDefault(options, role) {
+    const native = options.filter(item => item.agyLabKeyNative);
+    if (role === 'executor') {
+        const flash = native.find(item => /flash/i.test(item.modelId));
+        if (flash) return flash;
+        return native.find(item => item.value !== native[0]?.value) ?? native[0];
+    }
+    return native[0];
+}
+
+function agyLabKeyBilling(option, original) {
+    if (option?.modelId === 'gemini-pro-orchestrator-lab') return 'Each model uses its own connection';
+    return option?.agyLabByok ? 'Using your Lab connection' : original;
+}
+
+function agyLabKeyRequest(pair, options) {
+    if (!pair) return pair;
+    const info = options.find(item => item.value === pair.planModel)?.agyLabByok;
+    if (!info) return pair;
+    if (!options.some(item => item.value === pair.executionModel && item.agyLabKeyNative)) return null;
+    return {...pair, planModel: info.modelId, agyLabByok: info};
 }
