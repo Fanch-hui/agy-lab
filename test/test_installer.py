@@ -42,6 +42,13 @@ class StandaloneInstallTest(unittest.TestCase):
                         with self.assertRaisesRegex(RuntimeError, "与本机架构匹配"):
                             install.find_source(None)
 
+    def test_installer_searches_named_linux_desktops_in_both_install_locations(self):
+        with patch.object(sys, "platform", "linux"):
+            candidates = install.source_candidates()
+            for prefix in (Path("/opt"), install.install_parent()):
+                self.assertIn(prefix / "Antigravity-arm64", candidates)
+                self.assertIn(prefix / "Antigravity-x64", candidates)
+
     def test_win_and_mac_auto_discovery_prefer_the_native_original_on_arm(self):
         for platform in ("win32", "darwin"):
             with self.subTest(platform=platform), tempfile.TemporaryDirectory() as directory, \

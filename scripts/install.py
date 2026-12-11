@@ -41,7 +41,9 @@ def source_candidates():
     from platform_linux import DEFAULT_SOURCE
     entries = [DEFAULT_SOURCE, DEFAULT_SOURCE.with_name("Antigravity-arm64"),
                PROJECT_ROOT.parent / "Antigravity-x64", PROJECT_ROOT.parent / "Antigravity-arm64",
-               Path("/opt/Antigravity"), Path("/opt/antigravity")]
+               Path("/opt/antigravity")]
+    for prefix in (Path("/opt"), install_parent()):
+        entries.extend(prefix / name for name in ("Antigravity", "Antigravity-x64", "Antigravity-arm64"))
     executable = shutil.which("antigravity")
     if executable:
         entries.insert(0, Path(executable).resolve().parent)

@@ -208,6 +208,11 @@ test('source discovery prefers the installed architecture and retains a mismatch
     { path: arm64, version: '2.39.0', arch: 'arm64' });
   assert.deepEqual(await sourceMod.findLocalSource({ ...options, savedSourcePath: arm64, expectedArch: 'x64' }),
     { path: arm64, version: '2.39.0', arch: 'arm64' });
+  const env = { ProgramW6432: path.join(root, 'empty'), ProgramFiles: path.join(root, 'native') };
+  const systemApp = path.join(env.ProgramFiles, 'Antigravity');
+  makeOfficialSource(systemApp, 'win32', 'arm64');
+  const found = await sourceMod.findLocalSource({ ...options, env, savedSourcePath: x64, expectedArch: 'arm64' });
+  assert.equal(found.path, systemApp);
 });
 
 test('source discovery skips an incomplete saved source and finds a named ARM64 Linux installation', async t => {

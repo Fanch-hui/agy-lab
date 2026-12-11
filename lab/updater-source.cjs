@@ -248,8 +248,9 @@ function sourceCandidates({ savedSourcePath, platform = process.platform, env = 
   } else if (platform === 'win32') {
     const localAppData = env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local');
     candidates.push(path.join(localAppData, 'Programs', 'antigravity'));
-    const machineApps = env.ProgramW6432 || env.ProgramFiles;
-    if (machineApps) candidates.push(path.join(machineApps, 'Antigravity'));
+    for (const dir of [env.ProgramW6432, env.ProgramFiles]) {
+      if (dir) candidates.push(path.join(dir, 'Antigravity'));
+    }
   } else {
     const searchPath = (env.PATH || '').split(path.delimiter).filter(Boolean);
     for (const dir of searchPath) {
