@@ -320,3 +320,25 @@ test('desktop Gemini REST accepts the native decimal session for private state w
     });
   }
 });
+
+test('desktop handoff drops standalone Gemini signatures without losing text or tool pairs', async t => {
+  const { url, calls, token } = await fixture(t, { desktop: true });
+  const thoughtSignature = Buffer.from('native-only-signature').toString('base64');
+  const contents = [
+    { role: 'user', parts: [{ text: 'Delegate' }] },
+    { role: 'model', parts: [
+      { thoughtSignature }, { text: 'Plan', thoughtSignature },
+      { functionCall: { name: 'exit_plan_mode', id: 'phase', args: {} }, thoughtSignature },
+    ] },
+    { role: 'model', parts: [{ functionResponse: { name: 'exit_plan_mode', id: 'phase', response: { ok: true } } }] },
+  ];
+  const response = await fetch(url + '/v1beta/models/agy-ext-12345678abcd:streamGenerateContent', {
+    method: 'POST', headers: { 'x-goog-api-key': token }, body: JSON.stringify({ contents }),
+  });
+  assert.equal(response.status, 200, await response.text());
+  const [, planner, result] = calls[0].body.messages;
+  assert.equal(planner.content, 'Plan');
+  assert.equal(planner.tool_calls[0].id, 'phase');
+  assert.equal(result.tool_call_id, 'phase');
+  assert.ok(!JSON.stringify(calls[0]).includes(thoughtSignature));
+});

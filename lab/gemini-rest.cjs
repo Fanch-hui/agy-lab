@@ -79,15 +79,18 @@ async function readGeneration(request, response, maxRequestBody, desktop) {
 
 function decodeSignatures(contents, cliReferences) {
   for (const content of contents) {
-    for (const part of content.parts) {
-      if (!part.thoughtSignature) continue;
+    content.parts = content.parts.filter(part => {
+      if (part.thoughtSignature === undefined) return true;
+      // A standalone signature would become an empty, unsupported attachment.
+      if (Object.keys(part).every(key => key === 'thoughtSignature' || key === 'thought')) return false;
       const signature = Buffer.from(part.thoughtSignature, 'base64').toString('utf8');
       if (signature === PLACEHOLDER_SIGNATURE || (cliReferences && signature.startsWith(CLI_SIGNATURE_PREFIX))) {
         part.thoughtSignature = signature;
       } else {
         delete part.thoughtSignature;
       }
-    }
+      return true;
+    });
   }
 }
 
