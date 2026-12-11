@@ -674,21 +674,25 @@ def _adrp_add_target(offset, adrp, add):
     return (offset & ~0xFFF) + (pages << 12) + ((add >> 10) & 0xFFF)
 
 
-def _macos_loads_of(data, target):
-    """File offsets of the ADRP+ADD pairs that load the address at file offset `target`."""
-    adds = {0x91000000 | (target & 0xFFF) << 10 | register << 5 | register for register in range(31)}
-    pattern = re.compile(b"|".join(re.escape(struct.pack("<I", add)) for add in adds))
-    found = []
-    position = 0
-    while match := pattern.search(data, position):
-        position = match.start() + 1
-        offset = match.start() - 4
-        if offset < 0 or offset % 4:
+def _arm64_storage_loads(data, target, base=0):
+    """Find aligned ADRP+ADD pairs with matching source, destination and full address."""
+    # The top halfword of ADD is register-independent. Searching for this literal
+    # avoids trying all 31 encodings on every zero byte in a large binary.
+    add_base = 0x91000000 | (target & 0xFFF) << 10
+    suffix = struct.pack("<H", add_base >> 16)
+    pos = 6
+    while (match := data.find(suffix, pos)) >= 0:
+        pos = match + 1
+        offset = match - 6
+        address = base + offset
+        if address % 4:
             continue
         adrp, add = struct.unpack_from("<II", data, offset)
-        if adrp & 0x9F00001F == 0x90000000 | add & 0x1F and _adrp_add_target(offset, adrp, add) == target:
-            found.append(offset)
-    return found
+        register = adrp & 31
+        if register == 31 or adrp & 0x9F000000 != 0x90000000:
+            continue
+        if add == (add_base | register << 5 | register) and _adrp_add_target(address, adrp, add) == target:
+            yield address
 
 
 def _pointers_to(data, address):
@@ -735,7 +739,7 @@ def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
             continue
         listed = {load.offset for load in layout.loads if load.literal == name}
         listed |= {pointer.offset for pointer in layout.pointers if pointer.literal == name}
-        found = set(_macos_loads_of(data, natives[name])) | set(_pointers_to(data, IMAGE_BASE + natives[name]))
+        found = set(_arm64_storage_loads(data, natives[name])) | set(_pointers_to(data, IMAGE_BASE + natives[name]))
         if found - listed:
             raise ValueError(f"{name} storage name is also used at " + ", ".join(map(hex, sorted(found - listed))))
 
@@ -762,33 +766,15 @@ def _arm64_load_address(instruction_rva, target_rva, register):
     return struct.pack("<II", adrp, add)
 
 
-def _arm64_loads_of(image, target_rva):
-    """RVAs of ADRP+ADD pairs in executable regions which load the target."""
-    adds = {0x91000000 | (target_rva & 0xFFF) << 10 | register << 5 | register
-            for register in range(31)}
-    pattern = re.compile(b"|".join(re.escape(struct.pack("<I", add)) for add in adds))
-    found = []
-    for base, code in image.code_regions():
-        position = 0
-        while match := pattern.search(code, position):
-            position = match.start() + 1
-            offset = match.start() - 4
-            if offset < 0 or (base + offset) % 4:
-                continue
-            adrp, add = struct.unpack_from("<II", code, offset)
-            if (adrp & 0x9F00001F == 0x90000000 | add & 0x1F and
-                    _adrp_add_target(base + offset, adrp, add) == target_rva):
-                found.append(base + offset)
-    return found
-
-
 def _check_arm64_references(image, layout, natives):
     for name in ("plugin", "byok", "unified"):
         if name not in natives:
             continue
         listed = {load.rva for load in layout.loads if load.literal == name}
         listed |= {pointer.rva for pointer in layout.pointers if pointer.literal == name}
-        found = set(_arm64_loads_of(image, natives[name])) | set(image.address_slots(natives[name]))
+        found = set(image.address_slots(natives[name]))
+        for base, code in image.code_regions():
+            found.update(_arm64_storage_loads(code, natives[name], base))
         if found - listed:
             raise ValueError(f"{name} storage name is also used at " + ", ".join(map(hex, sorted(found - listed))))
 

@@ -28,8 +28,9 @@ def elf_arch(path):
 
 
 class Elf64Image:
-    """Map a position-independent ELF whose first PT_LOAD starts at zero."""
+    """Map an ELF with a known load base. PIE images store pointers in relocations."""
 
+    LOAD_BASE = 0
     MACHINE = None
     RELATIVE_RELOC = None
     ARCH_DESCRIPTION = "unknown"
@@ -65,8 +66,8 @@ class Elf64Image:
                 self.dynamic = (offset, filesz)
         if not self.segments:
             raise ValueError("expected an ELF PT_LOAD segment")
-        if self.segments[0][:2] != (0, 0):
-            raise ValueError("expected the first ELF PT_LOAD to map file offset zero at virtual address zero")
+        if self.segments[0][:2] != (self.LOAD_BASE, 0):
+            raise ValueError(f"expected the first ELF PT_LOAD to map file offset zero at {self.LOAD_BASE:#x}")
         self.filesz = self.segments[0][2]
 
     def file_offset(self, rva, size):
@@ -143,3 +144,29 @@ class ElfArm64Image(Elf64Image):
     R_AARCH64_RELATIVE = 1027
     RELATIVE_RELOC = R_AARCH64_RELATIVE
     ARCH_DESCRIPTION = "AArch64"
+
+
+class StaticElfArm64Image(ElfArm64Image):
+    """The standalone musl builds use fixed virtual addresses and no dynamic loader."""
+
+    LOAD_BASE = 0x200000
+
+    def __init__(self, stream):
+        super().__init__(stream)
+        if self.dynamic is not None or self.read_rva(self.LOAD_BASE + 16, 2) != b"\x02\x00":
+            raise ValueError("expected a static ARM64 ET_EXEC image")
+
+    def address_slots(self, target_rva):
+        pattern = re.compile(re.escape(struct.pack("<Q", target_rva)))
+        slots = []
+        for vaddr, offset, size in self.segments:
+            self.stream.seek(offset)
+            slots.extend(vaddr + m.start() for m in pattern.finditer(self.stream.read(size))
+                         if (vaddr + m.start()) % 8 == 0)
+        return slots
+
+    def read_address(self, rva):
+        return struct.unpack("<Q", self.read_rva(rva, 8))[0]
+
+    def write_address(self, rva, target_rva):
+        self.write_rva(rva, struct.pack("<Q", target_rva))

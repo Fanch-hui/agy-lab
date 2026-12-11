@@ -139,7 +139,7 @@ class PortableGoogleLoginTest(unittest.TestCase):
                 install_cli.install(source, output, root / "bin", Path(shutil.which("node")), portable=True)
             self.assertFalse(output.exists())
 
-    def test_official_x64_fixtures_build_platform_entries_with_google_mode(self):
+    def test_official_fixtures_build_platform_entries_with_google_mode(self):
         fixtures = install_cli.PROJECT_ROOT / "build/source"
         names = {
             "1.5.16": ("agy.exe", "agy"),
@@ -150,11 +150,16 @@ class PortableGoogleLoginTest(unittest.TestCase):
         sources = [
             (version, fixtures / f"agy-cli-{version}" / platform / binary, entry)
             for version, (windows, linux) in names.items()
-            for platform, binary, entry in (("windows_amd64", windows, "agy-lab.cmd"), ("linux_amd64", linux, "agy-lab"))
+            for platform, binary, entry in (
+                ("windows_amd64", windows, "agy-lab.cmd"), ("linux_amd64", linux, "agy-lab"),
+                ("windows_arm64", "antigravity.exe", "agy-lab.cmd"),
+                ("linux_arm64", "antigravity", "agy-lab"),
+                ("linux_arm64_musl", "antigravity", "agy-lab"),
+            )
         ]
         available = [(version, source, entry) for version, source, entry in sources if source.is_file()]
         if not available:
-            self.skipTest("official x64 CLI fixtures not installed")
+            self.skipTest("official CLI fixtures not installed")
         node = Path(shutil.which("node"))
         for version, source, entry in available:
             with self.subTest(version=version, platform=source.parent.name), tempfile.TemporaryDirectory() as temp:
@@ -167,6 +172,7 @@ class PortableGoogleLoginTest(unittest.TestCase):
                 metadata = json.loads((output / "install.json").read_text())
                 self.assertEqual(metadata["version"], version)
                 self.assertIs(metadata["googleLogin"], True)
+                self.assertEqual(metadata["arch"], "arm64" if "arm64" in source.parent.name else "x64")
                 env = {**os.environ, "AGY_LAB_CLI_HOME": str(root / "profile")}
                 result = subprocess.run([node, output / "cli-launcher.cjs", "mode", "google"],
                                         env=env, capture_output=True, encoding="utf-8", check=True)

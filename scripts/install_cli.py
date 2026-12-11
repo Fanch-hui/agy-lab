@@ -16,7 +16,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_cli import google_login_target, identify_foreign_cli, patch_cli  # noqa: E402
+from bundle_cli import cli_arch, google_login_target, identify_foreign_cli, patch_cli  # noqa: E402
 
 SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26", "1.5.27")
 SUPPORTED_CLI_VERSION = SUPPORTED_CLI_VERSIONS[-1]
@@ -190,7 +190,7 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
     foreign = foreign_match is not None
     target, version = foreign_match if foreign else (None, None)
-    if foreign and not portable:
+    if foreign and (not portable or installed_version is not None):
         raise RuntimeError("不同平台的 CLI 只能用 --output 构建为独立目录。")
     windows = (target or sys.platform) == "win32"
     executable = cli_dir / "bin" / ("agy.exe" if windows else "agy")
@@ -213,6 +213,11 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
     if installed_version is not None and existing.get("googleLogin") is True and target is None:
         raise RuntimeError("原地更新不能移除现有的 Google 登录能力。"
                            "请为 --source 指定支持 Google 登录的官方 agy。")
+    source_arch = cli_arch(source)
+    if installed_version is not None and executable.is_file():
+        installed_arch = cli_arch(executable)
+        if installed_arch and source_arch != installed_arch:
+            raise RuntimeError(f"原地更新不能更换 CLI 架构。请用 --source 指定 {installed_arch} 官方原件。")
     modules = cli_modules(launcher_source)
 
     cli_dir.mkdir(parents=True, exist_ok=True)
@@ -226,6 +231,8 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
         staged_executable = staging / executable.name
         shutil.copy2(source, staged_executable)
         staged_executable.chmod(staged_executable.stat().st_mode | stat.S_IXUSR)
+        if cli_arch(staged_executable) != source_arch:
+            raise RuntimeError("安装期间 CLI 原件架构已变化，请重新安装。")
         if target:
             patch_cli(staged_executable, version, target)
             if not foreign:
@@ -249,6 +256,8 @@ def install(source, cli_dir, bin_dir, node, launcher_source=LAUNCHER, *, portabl
             "googleLogin": target is not None,
             "portable": bool(portable),
         }
+        if source_arch:
+            metadata["arch"] = source_arch
         lab_version = read_lab_version()
         if lab_version:
             metadata["labVersion"] = lab_version

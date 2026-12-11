@@ -7,14 +7,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from bundle_binary import ElfArm64Image, ElfX64Image, elf_arch  # noqa: E402
+from bundle_binary import ElfArm64Image, ElfX64Image, StaticElfArm64Image, elf_arch  # noqa: E402
 from bundle_context import ARM64_NOP, MACOS_CAP_CODE, patch_arm64_cap  # noqa: E402
 from bundle_login import (  # noqa: E402
     Arm64Layout, Arm64Load, Arm64Pointer, PE64Image, PE_MACHINE_ARM64,
-    STORAGE_LITERALS, patch_arm64_layout, pe_arch,
+    STORAGE_LITERALS, _arm64_storage_loads, patch_arm64_layout, pe_arch,
 )
 from test_bundle_login_windows import make_pe, write_rva  # noqa: E402
-from test_bundle_wsl import make_relocated_elf  # noqa: E402
+from test_bundle_wsl import make_elf, make_relocated_elf  # noqa: E402
 
 
 def arm_load(pc, target, register, following):
@@ -75,6 +75,31 @@ def make_arm_pe():
 
 
 class Arm64BinaryTest(unittest.TestCase):
+    def test_storage_scan_checks_matching_registers_alignment_and_full_address(self):
+        for base, target in ((0, 0x31FF), (0x123FF0, 0x9100)):
+            data = b"".join(arm_load(base + reg * 8, target, reg, 0)[:8] for reg in range(31))
+            self.assertEqual(list(_arm64_storage_loads(data, target, base)), list(range(base, base + len(data), 8)))
+            self.assertEqual(list(_arm64_storage_loads(data, target + 4096, base)), [])
+            self.assertEqual(list(_arm64_storage_loads(b"x" + data, target, base)), [])
+            self.assertEqual(list(_arm64_storage_loads(data[:4] + data[12:16], target, base)), [])
+            self.assertEqual(list(_arm64_storage_loads(arm_load(base, target, 31, 0), target, base)), [])
+
+    def test_static_arm_cli_addresses_are_absolute_and_exclude_unaligned_bytes(self):
+        base = 0x200000
+        data = make_elf(vaddr=base, filesz=0x100)
+        struct.pack_into("<HH", data, 16, 2, 183)
+        for slot in (0x80, 0x91):
+            struct.pack_into("<Q", data, slot, base + 0xF0)
+        image = StaticElfArm64Image(io.BytesIO(data))
+        self.assertEqual(image.address_slots(base + 0xF0), [base + 0x80])
+        image.write_address(base + 0x80, base + 0xD0)
+        self.assertEqual(image.read_address(base + 0x80), base + 0xD0)
+        with self.assertRaises(ValueError):
+            ElfArm64Image(io.BytesIO(data))
+        struct.pack_into("<H", data, 16, 3)
+        with self.assertRaises(ValueError):
+            StaticElfArm64Image(io.BytesIO(data))
+
     def test_elf_relative_relocations_and_architecture(self):
         data, _ = make_relocated_elf()
         struct.pack_into("<H", data, 18, 183)

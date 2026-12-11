@@ -15,11 +15,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_binary import ElfX64Image, sha256_file  # noqa: E402
+from bundle_binary import ElfArm64Image, ElfX64Image, StaticElfArm64Image, elf_arch, sha256_file  # noqa: E402
+from bundle_cli_arm64 import ARM64_CLI_BUILDS  # noqa: E402
+from installer_host import native_architecture  # noqa: E402
 from bundle_cli_linux import LINUX_CLI_CAP_PATCHES, LINUX_CLI_LAYOUTS  # noqa: E402
 from bundle_cli_windows import WINDOWS_CLI_CAP_PATCHES, WINDOWS_CLI_LAYOUTS  # noqa: E402
-from bundle_context import patch_macos_cap, patch_x64_cap  # noqa: E402
-from bundle_login import (MacLayout, MacLoad, MacPointer, PE64Image, patch_macos_layout,
+from bundle_context import patch_arm64_cap, patch_macos_cap, patch_x64_cap  # noqa: E402
+from bundle_login import (MacLayout, MacLoad, MacPointer, PE64Image, PE_MACHINE_ARM64, pe_arch,
+                          patch_arm64_layout, patch_macos_layout,
                           patch_x64_layout, strip_pe_signature)  # noqa: E402
 
 # Same lengths as the desktop names, but in a separate credential namespace.
@@ -173,41 +176,64 @@ X64_INPUT_SHA256 = {
 }
 
 
-def identify_foreign_cli(binary, versions):
-    """Identify a supported foreign executable without running it."""
+def cli_platform(binary):
     with binary.open("rb") as stream:
         header = stream.read(8)
     if header.startswith(b"MZ"):
-        target = "win32"
-    elif header.startswith(b"\x7fELF"):
-        target = "linux"
-    else:
+        return "win32"
+    if header.startswith(b"\x7fELF"):
+        return "linux"
+    if header == bytes.fromhex("cffaedfe0c000001"):
+        return "darwin"
+    return None
+
+
+def cli_arch(binary):
+    target = cli_platform(binary)
+    if target == "win32":
+        return pe_arch(binary)
+    if target == "linux":
+        return elf_arch(binary)
+    if target == "darwin":
+        return "arm64"
+    return None
+
+
+def verified_cli_variant(target, version, digest):
+    """Select the ABI from the exact executable, independent of the build host."""
+    if X64_INPUT_SHA256.get((target, version)) == digest:
+        return "x64"
+    variants = ("linux", "linux-musl") if target == "linux" else (target,)
+    for variant in variants:
+        build = ARM64_CLI_BUILDS.get((variant, version))
+        if build and build.sha256 == digest:
+            return variant
+    return None
+
+
+def identify_foreign_cli(binary, versions):
+    """Never execute a foreign OS or CPU's executable to determine its version."""
+    target = cli_platform(binary)
+    if target not in ("win32", "linux"):
         return None
     if target == sys.platform:
-        return None
+        host = native_architecture("Windows" if target == "win32" else "Linux")
+        arch = cli_arch(binary)
+        if host == arch or (host == "arm64" and target == "win32" and arch == "x64"):
+            return None
     digest = sha256_file(binary)
     for version in versions:
-        if digest == X64_INPUT_SHA256.get((target, version)):
+        if verified_cli_variant(target, version, digest):
             return target, version
-    raise ValueError(f"跨平台构建需要校验匹配的官方 {' / '.join(versions)} x64 CLI（Windows 或 Linux glibc）。")
+    raise ValueError(f"跨平台构建需要校验匹配的官方 {' / '.join(versions)} x64 或 ARM64 CLI（Windows、Linux glibc 或 Linux ARM64 musl）。")
 
 
 def google_login_target(binary, version):
-    with binary.open("rb") as stream:
-        header = stream.read(8)
-    if header == bytes.fromhex("cffaedfe0c000001"):
+    target = cli_platform(binary)
+    if target == "darwin":
         return "darwin" if sys.platform == "darwin" and version in MACOS_CLI_LAYOUTS else None
-    if header.startswith(b"MZ"):
-        target = "win32"
-    elif header.startswith(b"\x7fELF"):
-        target = "linux"
-    else:
-        return None
-    expected = X64_INPUT_SHA256.get((target, version))
-    if expected and sha256_file(binary) == expected:
+    if target in ("win32", "linux") and verified_cli_variant(target, version, sha256_file(binary)):
         return target
-    if target != sys.platform:
-        raise ValueError(f"跨平台构建需要校验匹配的官方 {version} x64 CLI（Windows 或 Linux glibc）。")
     return None
 
 
@@ -220,15 +246,27 @@ def patch_cli(binary, version, target):
         subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", str(binary)],
                        check=True, capture_output=True)
         return
-    if target == "win32":
-        image_type, layouts, caps, padding = PE64Image, WINDOWS_CLI_LAYOUTS, WINDOWS_CLI_CAP_PATCHES, 0
-    elif target == "linux":
-        image_type, layouts, caps, padding = ElfX64Image, LINUX_CLI_LAYOUTS, LINUX_CLI_CAP_PATCHES, 0xCC
-    else:
-        raise ValueError(f"unsupported CLI platform: {target!r}")
-    with Path(binary).open("r+b") as stream:
-        image = image_type(stream)
-        patch_x64_layout(image, layouts[version], empty_byte=padding, literals=CLI_STORAGE_LITERALS)
-        patch_x64_cap(image, caps[version], "utils.GetCheckpointConfig")
+    # Verify the staged bytes too. The original may have changed since discovery.
+    variant = verified_cli_variant(target, version, sha256_file(binary))
+    if not variant:
+        raise ValueError("暂存的 CLI 与已核验的官方原件不匹配。")
+    with binary.open("r+b") as stream:
+        if variant != "x64":
+            build = ARM64_CLI_BUILDS[variant, version]
+            if target == "win32":
+                image = PE64Image(stream, expected_machine=PE_MACHINE_ARM64)
+            elif variant == "linux-musl":
+                image = StaticElfArm64Image(stream)
+            else:
+                image = ElfArm64Image(stream)
+            patch_arm64_layout(image, build.layout, CLI_STORAGE_LITERALS)
+            patch_arm64_cap(image, build.cap_rva)
+        else:
+            if target == "win32":
+                image, layouts, caps, padding = PE64Image(stream), WINDOWS_CLI_LAYOUTS, WINDOWS_CLI_CAP_PATCHES, 0
+            else:
+                image, layouts, caps, padding = ElfX64Image(stream), LINUX_CLI_LAYOUTS, LINUX_CLI_CAP_PATCHES, 0xCC
+            patch_x64_layout(image, layouts[version], empty_byte=padding, literals=CLI_STORAGE_LITERALS)
+            patch_x64_cap(image, caps[version], "utils.GetCheckpointConfig")
     if target == "win32":
         strip_pe_signature(binary)

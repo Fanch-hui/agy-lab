@@ -74,7 +74,7 @@ Update with `agy-lab update --check` / `agy-lab update`. For ChatGPT subscriptio
 | **Linux x64** | `2.36.0` – `2.39.0` | Experimental (build & Xvfb launch verified) |
 | **Linux ARM64** | `2.39.0` | Experimental (real-device verification pending) |
 | **SSH Remote Hosts** | Linux x64: `2.36.0` – `2.39.0`; ARM64: `2.39.0` | Experimental (unverified on real hosts) |
-| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`, `1.5.26`, `1.5.27` | `local` everywhere; `google` mode on macOS ARM64 / Win x64 / Linux x64 (glibc) |
+| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`, `1.5.26`, `1.5.27` | `local` everywhere; `google` mode on macOS ARM64, Windows x64/ARM64, Linux x64 (glibc) and ARM64 (glibc/musl) |
 
 ---
 

@@ -104,7 +104,7 @@ function realInstallerFiles(version = TARGET) {
     'lab/cli-launcher.cjs': "console.log('new launcher');\n",
   };
   for (const script of [
-    'install_cli.py', 'bundle_cli.py', 'bundle_cli_linux.py', 'bundle_cli_windows.py',
+    'install_cli.py', 'installer_host.py', 'bundle_cli_arm64.py', 'bundle_cli.py', 'bundle_cli_linux.py', 'bundle_cli_windows.py',
     'bundle_binary.py', 'bundle_context.py', 'bundle_login.py',
   ]) {
     files[`scripts/${script}`] = fs.readFileSync(path.join(__dirname, '..', 'scripts', script), 'utf8');

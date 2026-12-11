@@ -74,7 +74,7 @@ agy-lab mode google               # 切换 Google 登录模式（切回用 mode 
 | **Linux x64** | `2.36.0` – `2.39.0` | 实验性（已验构建与无头启动） |
 | **Linux ARM64** | `2.39.0` | 实验性（待真机验收） |
 | **SSH 远程主机** | Linux x64：`2.36.0` – `2.39.0`；ARM64：`2.39.0` | 实验性（待真机验收） |
-| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`、`1.5.26`、`1.5.27` | `local` 全平台；`google` 模式支持 macOS ARM64 / Win x64 / Linux x64 (glibc) |
+| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`、`1.5.26`、`1.5.27` | `local` 全平台；`google` 模式支持 macOS ARM64 / Windows x64、ARM64 / Linux x64 (glibc)、ARM64 (glibc / musl) |
 
 ---
 

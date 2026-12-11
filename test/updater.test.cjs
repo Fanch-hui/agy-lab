@@ -970,7 +970,7 @@ test('CLI updater checks, downloads verified zip, and updates an installed porta
     'Antigravity-Lab-CLI-Installer/lab/cli-launcher.cjs': "console.log('v0.10.0-updated');\n",
   };
   for (const script of [
-    'install_cli.py', 'bundle_cli.py', 'bundle_cli_linux.py', 'bundle_cli_windows.py',
+    'install_cli.py', 'installer_host.py', 'bundle_cli_arm64.py', 'bundle_cli.py', 'bundle_cli_linux.py', 'bundle_cli_windows.py',
     'bundle_binary.py', 'bundle_context.py', 'bundle_login.py',
   ]) {
     zipFiles[`Antigravity-Lab-CLI-Installer/scripts/${script}`] =
