@@ -8,6 +8,7 @@ const http = require('node:http');
 const Module = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
+const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { prepareServer } = require('../lab/wsl.cjs');
 const { startWslNat } = require('../lab/wsl-nat.cjs');
 
@@ -273,13 +274,90 @@ test('WSL NAT forwards uploads at the size limit and rejects larger uploads befo
   const expected = [];
   for (const [framing, accepted, rejected] of cases) {
     const request = (suffix, options) => fetchBody(session.cloudEndpoint, {
-      method: 'POST', path: `${MODEL_PATH}&upload=${framing}-${suffix}`, ...options,
+      method: 'POST', path: `${GOOGLE_PATH}?upload=${framing}-${suffix}`, ...options,
     });
     assert.equal((await request('over', rejected)).status, 413, `${framing}: one byte over`);
     assert.equal((await request('at', accepted)).status, 204, `${framing}: exactly at the limit`);
-    expected.push({ path: `${MODEL_PATH}&upload=${framing}-at`, body: Buffer.concat(parts) });
+    expected.push({ path: `${GOOGLE_PATH}?upload=${framing}-at`, body: Buffer.concat(parts) });
   }
   assert.deepEqual(observed, expected);
+});
+
+test('WSL NAT lets Cloud Code route large Google uploads and enforce the external limit', posixOnly, async context => {
+  const limit = 48 * 1024;
+  const upload = (model, length) => Buffer.from(JSON.stringify({
+    model, request: { contents: [{ parts: [{ inlineData: { data: 'a'.repeat(length) } }] }] },
+  }));
+  const googleBody = upload('gemini-native', limit + 16000);
+  const externalBody = upload('agy-ext-fixture', limit + 16000);
+  const googleUploads = [];
+  const externalUploads = [];
+  const upstream = await listen(context, async (request, response) => {
+    googleUploads.push(await readBody(request));
+    response.writeHead(204).end();
+  });
+  const cloud = await startCloudProxy({
+    upstream, allowLoopback: true, maxRequestBody: limit, maxInMemoryRequestBody: 2048,
+    external: {
+      matches: model => model === 'agy-ext-fixture',
+      handle: async (value, response) => { externalUploads.push(value); response.writeHead(204).end(); },
+    },
+  });
+  context.after(() => cloud.close());
+  const session = await start(context, cloud.url, undefined, { maxRequestBody: limit });
+  for (const fixed of [true, false]) {
+    const post = body => fetchBody(session.cloudEndpoint, {
+      method: 'POST', path: MODEL_PATH, body: [body.subarray(0, 32 * 1024), body.subarray(32 * 1024)],
+      headers: { 'Content-Type': 'application/json', ...(fixed && { 'Content-Length': String(body.length) }) },
+    });
+    assert.equal((await post(googleBody)).status, 204);
+    const oversized = await post(externalBody);
+    assert.equal(oversized.status, 413);
+    assert.equal(JSON.parse(oversized.body).error.message, 'Request body exceeds the proxy limit');
+    assert.equal((await post(upload('agy-ext-fixture', 12))).status, 204);
+  }
+  const early = http.request(session.cloudEndpoint, {
+    agent: false, method: 'POST', path: MODEL_PATH,
+    headers: { 'Content-Type': 'application/json', 'Content-Length': String(externalBody.length) },
+  });
+  early.setTimeout(3000, () => early.destroy(new Error('WSL peer did not relay the early 413')));
+  const rejected = once(early, 'response');
+  const prefix = externalBody.subarray(0, 1024);
+  early.write(prefix);
+  const [earlyResponse] = await rejected;
+  assert.equal(earlyResponse.statusCode, 413);
+  assert.equal(JSON.parse(await readBody(earlyResponse)).error.message, 'Request body exceeds the proxy limit');
+  assert.equal(early.writableFinished, false);
+  early.destroy();
+  assert.deepEqual(googleUploads, [googleBody, googleBody]);
+  assert.deepEqual(externalUploads.map(value => value.model), ['agy-ext-fixture', 'agy-ext-fixture']);
+});
+
+test('WSL NAT cancels an incomplete generation upload while preserving independent calls', posixOnly, async context => {
+  const asked = Promise.withResolvers();
+  const endpoint = await listen(context, (request, response) => {
+    if (request.url !== MODEL_PATH) {
+      response.end('other request');
+      return;
+    }
+    const closed = new Promise(resolve => request.once('close', resolve));
+    request.on('error', () => {});
+    request.once('data', chunk => asked.resolve({ closed, prefix: chunk, request }));
+  });
+  const session = await start(context, endpoint);
+  const client = http.request(session.cloudEndpoint, {
+    agent: false, method: 'POST', path: MODEL_PATH,
+    headers: { 'Content-Length': '4096' },
+  });
+  const failure = assert.rejects(once(client, 'response'));
+  const prefix = Buffer.from('incomplete');
+  client.write(prefix);
+  const incoming = await asked.promise;
+  assert.deepEqual(incoming.prefix, prefix);
+  assert.equal((await fetchBody(session.cloudEndpoint, { path: GOOGLE_PATH })).body.toString(), 'other request');
+  client.destroy();
+  await Promise.all([failure, incoming.closed]);
+  assert.equal(incoming.request.complete, false);
 });
 
 test('WSL NAT releases pending upstream requests on client cancellation and session close', posixOnly, async context => {
