@@ -317,6 +317,17 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.match(panelsSrc, /MIT 许可/);
   assert.match(panelsSrc, /agy-lab-google-accounts-quota/);
   assert.match(panelsSrc, /agy-lab-chatgpt-quota-section/);
+  await t.test('fallback ChatGPT quota distinguishes its source and unspecified limit', () => {
+    const render = panelsSrc.match(/const renderChatgptPill=[\s\S]*?(?=const renderChatgptUsage=)/)?.[0];
+    assert.ok(render);
+    const quota = vm.runInNewContext(render + '\nrenderChatgptQuota', {
+      text: (_zh, en) => en,
+      h: (tag, props, ...children) => ({ tag, props, children }),
+    });
+    const { children } = quota({ weekly: { remainingFraction: 0.5 }, source: 'siwc-header', limitHitAt: Date.now() });
+    assert.equal(children[0].props['data-pt-tip'], '7d 50% remaining · Subscription response headers');
+    assert.equal(children[1].children.join(''), 'Limit reached');
+  });
   assert.match(panelsSrc, /agy-overview-source-filter/);
   assert.match(panelsSrc, /agy-overview-source-breakdown/);
   assert.match(panelsSrc, /const labModelSource=model=>/);

@@ -640,31 +640,31 @@ function patchPanels(src, replaceOnce) {
           proxy_conflict:text('分流代理无法自动读取本机 Codex','Split proxy prevents reading local Codex'),
         };
         const bridgeHint=labChatgptData?.bridgeEnabled?bridgeNoteMap[labChatgptData?.bridgeStatus]:'';
-        const renderChatgptPill=(lbl,win,isFiveHour,acct)=>{
-          const hasPct=Number.isFinite(win?.remainingFraction);
-          if(hasPct){
-            const frac=win.remainingFraction;
-            const pct=Math.max(0,Math.min(100,Math.round(frac*100)));
-            const tone=frac<0.1?'critical':frac<0.25?'warning':'ok';
-            const resetMs=win?.resetsAt?win.resetsAt*1000:null;
-            const tip=resetMs?text(\`\${lbl} 剩余 \${pct}% · \${fmtLabReset(resetMs)} 重置\`,\`\${lbl} \${pct}% · resets \${fmtLabReset(resetMs)}\`):'';
-            return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':tone,'data-pt-tip':tip||undefined},
-              h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),
-              h('span',null,\`\${pct}%\`),
-              h('span',{className:'pt-ov-qpill-bar',style:{width:\`\${pct}%\`}}));
-          }
-          if(isFiveHour&&acct.limitHitAt){
-            return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':'critical','data-pt-tip':text('已触达 5 小时限额','5-hour limit reached')},
-              h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),
-              h('span',null,text('限额','Limit')));
-          }
-          return null;
+        const renderChatgptPill=(lbl,win,source)=>{
+          if(!Number.isFinite(win?.remainingFraction))return null;
+          const frac=win.remainingFraction;
+          const pct=Math.max(0,Math.min(100,Math.round(frac*100)));
+          const tone=frac<0.1?'critical':frac<0.25?'warning':'ok';
+          const reset=win.resetsAt?fmtLabReset(win.resetsAt*1000):'';
+          const remaining=text(lbl+' 剩余 '+pct+'%',lbl+' '+pct+'% remaining');
+          const tip=[remaining,source,reset&&text(reset+' 重置','Resets '+reset)].filter(Boolean).join(' · ');
+          return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':tone,'data-pt-tip':tip},
+            h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),
+            h('span',null,pct+'%'),
+            h('span',{className:'pt-ov-qpill-bar',style:{width:pct+'%'}}));
         };
         const renderChatgptQuota=acct=>{
-          const pills=[renderChatgptPill(text('周','7d'),acct.weekly,false,acct),renderChatgptPill('5h',acct.fiveHour,true,acct)].filter(Boolean);
+          const source={
+            'wham-oauth':text('ChatGPT 实时额度','ChatGPT live quota'),
+            'codex-bridge':text('本机 Codex','Local Codex'),
+            'siwc-header':text('订阅响应头','Subscription response headers'),
+            'local-only':text('本机统计','Local usage'),
+          }[acct.source];
+          const pills=[renderChatgptPill(text('周','7d'),acct.weekly,source),renderChatgptPill('5h',acct.fiveHour,source)].filter(Boolean);
+          if(acct.limitHitAt)pills.push(h('span',{key:'hit',className:'pt-ov-qpill','data-tone':'critical','data-pt-tip':source},text('已达限额','Limit reached')));
           return pills.length
             ?h('span',{className:'pt-ov-quota-pills',style:{flexDirection:'column',alignItems:'flex-start'}},...pills)
-            :h('span',{className:'pt-muted'},'-');
+            :h('span',{className:'pt-muted','data-pt-tip':source},'-');
         };
         const renderChatgptUsage=acct=>{
           const w7=acct.localUsage?.window7d,w5=acct.localUsage?.window5h;

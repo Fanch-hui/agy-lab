@@ -326,8 +326,9 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   accounts.destroy();
 });
 
-test('ChatGPT accounts render in the unified Google-style table with compact quota pills', async () => {
+test('ChatGPT quota shows per-account sources without guessing the exhausted window', async t => {
   const { sandbox, run, document } = rendererFixture();
+  const now = Math.floor(Date.now() / 1000);
   const api = {
     siwcAccounts: async () => [
       { id: 'acct-a', active: true, sharing: true, status: 'connected', account: { email: 'a@example.test' } },
@@ -337,14 +338,14 @@ test('ChatGPT accounts render in the unified Google-style table with compact quo
       bridgeEnabled: false,
       accounts: [
         {
-          accountId: 'acct-a', planLabel: 'Plus', quotaAuthStatus: 'connected',
-          weekly: { remainingFraction: 0.84, resetsAt: 1797545760 },
-          fiveHour: { remainingFraction: 0.14, resetsAt: 1797017280 },
+          accountId: 'acct-a', planLabel: 'Plus', quotaAuthStatus: 'connected', source: 'wham-oauth',
+          weekly: { remainingFraction: 0.84, resetsAt: now + 604800 },
+          fiveHour: { remainingFraction: 0.14, resetsAt: now + 18000 },
           localUsage: { window7d: { inputTokens: 31_000_000, outputTokens: 0, requests: 106 }, window5h: { inputTokens: 5_000_000, outputTokens: 0, requests: 12 } },
         },
         {
-          accountId: 'acct-b', planLabel: 'Pro Lite', quotaAuthStatus: 'connected',
-          weekly: { remainingFraction: 0 }, fiveHour: null, limitHitAt: 1797000000000,
+          accountId: 'acct-b', planLabel: 'Pro Lite', quotaAuthStatus: 'connected', source: 'codex-bridge',
+          weekly: { remainingFraction: 0 }, fiveHour: null, limitHitAt: now * 1000,
           localUsage: { window7d: { inputTokens: 7_800_000, outputTokens: 0, requests: 44 }, window5h: { inputTokens: 0, outputTokens: 0, requests: 0 } },
         },
       ],
@@ -352,6 +353,7 @@ test('ChatGPT accounts render in the unified Google-style table with compact quo
   };
   run('lab-panel-chatgpt.js');
   const panel = sandbox.__agyLabUi.mountChatgptAccounts(document.body, { api, lang: 'zh-CN', includeModels: false });
+  t.after(() => panel.destroy());
   await new Promise(setImmediate);
 
   const table = findNode(document.body, node => node.dataset.testid === 'agy-lab-chatgpt-accounts-quota');
@@ -365,9 +367,25 @@ test('ChatGPT accounts render in the unified Google-style table with compact quo
   assert.match(rowA.textContent, /31M · 106 次/);
   assert.match(rowB.textContent, /Pro Lite/);
   assert.match(rowB.textContent, /周0%/);
-  assert.match(rowB.textContent, /5h限额/);
+  assert.match(rowB.textContent, /已达限额/);
+  assert.doesNotMatch(rowB.textContent, /5h/);
+  assert.match(findNode(rowA, node => node.className === 'agy-lab-qpill').title, /ChatGPT 实时额度.*重置/);
+  assert.equal(findNode(rowB, node => node.className === 'agy-lab-qpill').title, '周 剩余 0% · 本机 Codex');
   assert.equal(findNode(document.body, node => String(node.className || '').includes('agy-lab-qgrid')), undefined);
-  panel.destroy();
+});
+
+test('expired ChatGPT windows disappear without losing the source of the remaining window', () => {
+  const { sandbox } = rendererFixture();
+  const state = sandbox.__agyLabUi.createQuotaSnapshotState(() => {});
+  state.accept({ accounts: [{
+    source: 'siwc-header',
+    fiveHour: { remainingFraction: 0.25, resetsAt: Math.floor(Date.now() / 1000) - 60 },
+    weekly: { remainingFraction: 0.75 },
+  }] });
+  const [account] = state.read().accounts;
+  assert.equal(account.fiveHour, null);
+  assert.equal(account.weekly.remainingFraction, 0.75);
+  assert.equal(account.source, 'siwc-header');
 });
 
 test('ChatGPT account changes lock and invalidate the subscription model picker', async () => {

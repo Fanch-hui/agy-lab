@@ -144,42 +144,39 @@
       });
     }
 
-    function renderQuotaPill(label, win, isFiveHour, info) {
-      const hasPct = Number.isFinite(win?.remainingFraction);
-      if (hasPct) {
-        const frac = win.remainingFraction;
-        const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
-        const tone = frac < 0.1 ? 'critical' : frac < 0.25 ? 'warning' : 'ok';
-        const resetText = win?.resetsAt ? formatResetDate(win.resetsAt * 1000, lang) : '';
-        const tip = resetText
-          ? txt(`${label} 剩余 ${pct}% · ${resetText} 重置`, `${label} ${pct}% · resets ${resetText}`)
-          : '';
-        return el('span', { className: 'agy-lab-qpill', dataset: { tone }, title: tip || undefined },
-          el('span', { className: 'agy-lab-muted', style: { fontSize: '10.5px' } }, label),
-          el('span', null, `${pct}%`),
-          el('span', { className: 'agy-lab-qpill-bar', style: { width: `${pct}%` } }));
-      }
-      if (isFiveHour && info?.limitHitAt) {
-        return el('span', {
-          className: 'agy-lab-qpill',
-          dataset: { tone: 'critical' },
-          title: txt('已触达 5 小时限额', '5-hour limit reached'),
-        },
+    function renderQuotaPill(label, win, source) {
+      if (!Number.isFinite(win?.remainingFraction)) return null;
+      const frac = win.remainingFraction;
+      const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+      const tone = frac < 0.1 ? 'critical' : frac < 0.25 ? 'warning' : 'ok';
+      const resetText = win.resetsAt ? formatResetDate(win.resetsAt * 1000, lang) : '';
+      const remaining = txt(`${label} 剩余 ${pct}%`, `${label} ${pct}% remaining`);
+      const tip = [remaining, source, resetText && txt(`${resetText} 重置`, `Resets ${resetText}`)].filter(Boolean).join(' · ');
+      return el('span', { className: 'agy-lab-qpill', dataset: { tone }, title: tip },
         el('span', { className: 'agy-lab-muted', style: { fontSize: '10.5px' } }, label),
-        el('span', null, txt('限额', 'Limit')));
-      }
-      return null;
+        el('span', null, `${pct}%`),
+        el('span', { className: 'agy-lab-qpill-bar', style: { width: `${pct}%` } }));
     }
 
     function renderQuotaColumn(info, isReady) {
-      if (!isReady) return el('span', { className: 'agy-lab-muted' }, '-');
+      if (!isReady || !info) return el('span', { className: 'agy-lab-muted' }, '-');
+      const source = {
+        'wham-oauth': txt('ChatGPT 实时额度', 'ChatGPT live quota'),
+        'codex-bridge': txt('本机 Codex', 'Local Codex'),
+        'siwc-header': txt('订阅响应头', 'Subscription response headers'),
+        'local-only': txt('本机统计', 'Local usage'),
+      }[info.source];
       const pills = [
-        renderQuotaPill(txt('周', '7d'), info?.weekly, false, info),
-        renderQuotaPill('5h', info?.fiveHour, true, info),
+        renderQuotaPill(txt('周', '7d'), info.weekly, source),
+        renderQuotaPill('5h', info.fiveHour, source),
       ].filter(Boolean);
-      return pills.length
-        ? el('span', { className: 'agy-lab-qpills', style: { flexDirection: 'column', alignItems: 'flex-start' } }, pills)
-        : el('span', { className: 'agy-lab-muted' }, '-');
+      // A provider limit error does not specify which window was exhausted.
+      if (info.limitHitAt) {
+        pills.push(el('span', { className: 'agy-lab-qpill', dataset: { tone: 'critical' }, title: source },
+          txt('已达限额', 'Limit reached')));
+      }
+      if (!pills.length) return el('span', { className: 'agy-lab-muted', title: source }, '-');
+      return el('span', { className: 'agy-lab-qpills', style: { flexDirection: 'column', alignItems: 'flex-start' } }, pills);
     }
 
     function renderUsageColumn(info, isReady) {
