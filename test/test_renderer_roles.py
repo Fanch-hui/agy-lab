@@ -11,6 +11,9 @@ from renderer_roles import ROLE_FILTER, replace_one
 
 
 NATIVE_PICKER = (
+    'const asOption=d=>d;'
+    'function sortedOptions(a,b){var c=new Map;'
+    'a.forEach(d=>{var f=asOption(d);f&&c.set(d.label,f)});return b.map(label=>c.get(label))}'
     'const E$=/-(low|medium|high|xhigh|max)$/;'
     'function choices(a,b,c){var d=new Set(b==="orchestrator"?c.orchestrators:c.executors);'
     'return a.filter(f=>!f.disabled&&!f.isCustom&&f.value!==0&&!f.coordinator&&'
@@ -380,6 +383,22 @@ class RendererRolesTest(unittest.TestCase):
         self.assertIn("Orchestrator Settings", result["reason"])
         self.assertEqual(result["disabled"], [True, True])
         self.assertEqual(result["reset"], {"planModel": 900})
+
+    def test_normal_picker_never_resolves_same_label_to_executor_slot(self):
+        result = run_renderer(patch_source(NATIVE_PICKER + MODERN_REQUEST), """
+            const google = {value: 532, modelId: 'gemini-plan', label: 'Gemini'};
+            const ordinary = {value: 1202, modelId: 'agy-ext-abc', label: 'Coder'};
+            const executor = {value: 1203, modelId: 'agy-ext--exec-abc', label: 'Coder'};
+            const alias = {value: 0, label: 'Alias'};
+            prefs = {orchestratorModel: 532, orchestratorExecutorModel: 1202};
+            const cases = [[ordinary, executor], [executor, ordinary]].map(entries => {
+                catalog = [google, ...entries, alias];
+                const picked = sortedOptions(catalog, ['Gemini', 'Coder', 'Alias']);
+                return [picked.map(o => o.value), resolveConfig('conversation').config.executionModel];
+            });
+            console.log(JSON.stringify(cases));
+        """)
+        self.assertEqual(result, [[[532, 1202, 0], 1203]] * 2)
 
     def test_orchestrator_executor_auto_maps_external_hidden_slot_only(self):
         scenario = """

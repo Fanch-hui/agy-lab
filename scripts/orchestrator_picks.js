@@ -40,10 +40,14 @@ function agyLabFormatOption(options, value, fallback, format, index, hideEffort)
     return option ? format(option, index, hideEffort) : '';
 }
 
+function agyLabIsExecutorCompanion(option) {
+    return option.modelId?.startsWith('agy-ext--exec-');
+}
+
 function agyLabMapExecutor(value, catalog) {
     if (!value || !Array.isArray(catalog)) return value;
     const regular = catalog.find(item => item?.value === value);
-    if (!regular?.modelId?.startsWith('agy-ext-') || regular.modelId.startsWith('agy-ext--exec-')) return value;
+    if (!regular?.modelId?.startsWith('agy-ext-') || agyLabIsExecutorCompanion(regular)) return value;
     const execId = 'agy-ext--exec-' + regular.modelId.slice('agy-ext-'.length);
     const exec = catalog.find(item => !item?.disabled && item?.modelId === execId && item?.value);
     return exec ? exec.value : value;

@@ -402,8 +402,15 @@ def patch_sends(source):
 
 
 def patch_source(source):
+    # The host resolves sorted groups by label. Same-label executor companions must
+    # stay in the ID catalogue for sends, but never overwrite a regular picker entry.
     source = replace_one(
-        source, ROLE_FILTER, r'\1&&!f.modelId.startsWith("agy-ext--exec-")', "Orchestrator role filter",
+        source,
+        rf'(a\.forEach\(d=>\{{var f={IDENT}\(d\);f&&)(c\.set\(d\.label,f\)\}}\);return b\.map\()',
+        r'\1!agyLabIsExecutorCompanion(f)&&\2', "model sort label index",
+    )
+    source = replace_one(
+        source, ROLE_FILTER, r'\1&&!agyLabIsExecutorCompanion(f)', "Orchestrator role filter",
     )
     source = patch_picks(source)
     source = patch_role_provider(source)
