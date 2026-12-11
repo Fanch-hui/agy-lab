@@ -68,6 +68,8 @@ Both Google and ChatGPT support saving multiple accounts, with one active accoun
 
 ### ChatGPT Accounts
 
+If your browser shows `3p_delegated_access_policy_denied`, your organization's access policy blocked the sign-in. If the browser stays on the error page, select **Cancel** in Lab and ask your workspace administrator to review third-party app permissions.
+
 - **Add & Switch**: Click **Sign in with ChatGPT** / **Add account** (*添加账号*) and authorize in your browser (switch accounts in your browser first before adding another; duplicates are rejected). Clicking **Switch** (*切换*) takes effect on the next request with no restart; only the first account becomes current automatically.
 - **Quota**: Click **Authorize quota** (*授权查额度*) on an account row to view 5-hour and weekly remaining quota and reset times (**Disconnect quota** leaves model access intact). Lab can also show quota from recent subscription responses or a local Codex CLI signed in to the same account, and labels each source. The native context & quota indicator next to the composer also displays the **active ChatGPT account** under **Usage**.
 - **Sharing & Removal**: Added subscription models are shared across all ChatGPT accounts (re-run **Fetch models** if plans differ). The first request after switching does not hit the prompt cache. **Remove** signs out and attempts to revoke authorization, switching to the next account if the active one was removed.
