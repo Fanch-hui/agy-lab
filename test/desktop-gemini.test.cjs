@@ -34,10 +34,14 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   const lab = gemini.models();
   assert.deepEqual(lab.models.map(m => m.id), ['agy-ext-abc-medium', 'agy-ext-abc-high']);
   assert.deepEqual(lab.models.map(m => m.model), lab.models.map(m => regular.models[m.id].model));
-  assert.deepEqual(lab.planners.map(m => m.id), ['agy-ext-def-medium', 'agy-ext-def-high']);
+  assert.deepEqual(lab.roleModels.map(m => m.id), [
+    'agy-ext-def-medium', 'agy-ext-def-high', 'agy-ext--exec-abc-medium', 'agy-ext--exec-abc-high',
+    'agy-ext--exec-def-medium', 'agy-ext--exec-def-high',
+  ]);
   assert.equal(lab.orchestrator.model, 'MODEL_PLACEHOLDER_M1208');
   assert.deepEqual(gemini.models(), lab);
-  const source = fs.readFileSync(path.join(__dirname, '../scripts/renderer_gemini.js'), 'utf8');
+  const source = ['orchestrator_picks.js', 'renderer_gemini.js']
+    .map(file => fs.readFileSync(path.join(__dirname, '../scripts', file), 'utf8')).join('\n');
   let calls = 0;
   const bridge = { invoke: async command => {
     assert.equal(command, 'gemini-external-models');
@@ -47,7 +51,8 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   const merge = vm.runInNewContext(source + '\nagyLabGeminiStatus', { window: { __agyLabBridge: bridge } });
   const create = (_, input) => ({ ...input });
   const proto = { Model: { GOOGLE_GEMINI_INTERNAL_BYOM: 326, PLACEHOLDER_M1200: 2200, PLACEHOLDER_M1201: 2201,
-    PLACEHOLDER_M1202: 2202, PLACEHOLDER_M1203: 2203, PLACEHOLDER_M1208: 2208 } };
+    PLACEHOLDER_M1202: 2202, PLACEHOLDER_M1203: 2203, PLACEHOLDER_M1204: 2204, PLACEHOLDER_M1205: 2205,
+    PLACEHOLDER_M1206: 2206, PLACEHOLDER_M1207: 2207, PLACEHOLDER_M1208: 2208 } };
   const original = {
     cascadeModelConfigData: {
       clientModelConfigs: [{ label: 'Gemini', modelId: 'gemini', modelOrAlias: { choice: { value: 7 } } }],
@@ -70,7 +75,14 @@ test('Gemini key mode keeps the local picker, visibility, slots and grouping wit
   assert.equal(row.modelOrAlias.choice.value, 2208);
   assert.equal(native.agyLabKeyNative, true);
   assert.equal(hidden.agyLabByok.modelName, 'gemini-api://127.0.0.1/models/agy-ext-def-medium');
-  assert.equal(config.clientModelConfigs.length, 6);
+  assert.equal(config.clientModelConfigs.length, 10);
+  const options = config.clientModelConfigs.map(item => ({ ...item, value: item.modelOrAlias.choice.value }));
+  const resolve = vm.runInNewContext(source + '\n(options, create, proto) => agyLabKeyRequest(' +
+    '{planModel:2201,executionModel:agyLabMapExecutor(2202,options)},options,create,proto)');
+  const roles = resolve(options, create, proto);
+  assert.equal(roles.executionModel, 0x4c410146);
+  assert.equal(roles.agyLabByok.modelName, 'gemini-api://127.0.0.1/models/agy-ext-abc-high');
+  assert.equal(roles.agyLabByok.vertexModelId, 'gemini-api://127.0.0.1/models/agy-ext--exec-def-medium0048100000128000');
   assert.equal(native.agyLabByok, undefined);
   assert.equal(medium.modelOrAlias.choice.value, 2200);
   assert.equal(high.modelOrAlias.choice.value, 2201);

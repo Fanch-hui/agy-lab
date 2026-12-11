@@ -1,6 +1,5 @@
 'use strict';
 
-const { ORCHESTRATOR_EXEC_PREFIX } = require('./native-models.cjs');
 const { randomBytes } = require('node:crypto');
 const { createDesktopGeminiHandler } = require('./gemini-rest.cjs');
 
@@ -23,14 +22,13 @@ function desktopGemini({ route, slotTable, listConnections, appDataDir }) {
       const catalogue = route.rewriteCatalogue({ agentModelSorts: [{ groups: [] }] });
       const [visible, ...hidden] = catalogue.agentModelSorts[0].groups;
       const ids = visible?.modelIds ?? [];
-      const planners = hidden.flatMap(group => group.modelIds)
-        .filter(id => !id.startsWith(ORCHESTRATOR_EXEC_PREFIX));
+      const roleIds = hidden.flatMap(group => group.modelIds);
       // Reserve the picker row after real connections. Never send this enum to a provider.
       const row = 'gemini-pro-orchestrator-lab';
       const slot = slotTable.assign([row], [])[row];
       return {
         orchestrator: { id: row, model: slot ? `MODEL_PLACEHOLDER_M${slot}` : undefined },
-        planners: planners.map(id => ({ id, ...catalogue.models[id] })),
+        roleModels: roleIds.map(id => ({ id, ...catalogue.models[id] })),
         models: ids.map(id => ({ id, ...catalogue.models[id] })),
         groupedModels: catalogue.groupedModels ?? {},
       };

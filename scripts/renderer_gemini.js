@@ -42,10 +42,10 @@ function agyLabAppendGeminiModels(status, lab, create, proto) {
         slots.add(row.modelOrAlias.choice.value);
         labels.add(row.label);
     }
-    const add = (model, listed) => {
+    const add = (model, listed, companion = false) => {
         const {id, displayName: label, supportedMimeTypes, iconDetails, maxTokens, maxOutputTokens} = model;
         const value = proto.Model[model.model.replace(/^MODEL_/, '')];
-        if (!value || slots.has(value) || ids.has(id) || labels.has(label)) return;
+        if (!value || slots.has(value) || ids.has(id) || (!companion && labels.has(label))) return;
         const modelOrAlias = create(proto.ModelOrAliasSchema, {choice: {case: 'model', value}});
         const option = create(proto.ClientModelConfigSchema, {
             modelId: id, modelOrAlias, label, supportedMimeTypes, iconDetails, supportsImages: model.supportsImages,
@@ -62,7 +62,14 @@ function agyLabAppendGeminiModels(status, lab, create, proto) {
         ids.add(id);
     };
     for (const model of lab.models) add(model, true);
-    if (row) for (const model of lab.planners ?? []) add(model, false);
+    if (row) {
+        for (const model of lab.roleModels) {
+            // Companions share a label with their visible variant. They are
+            // resolved by ID on send, never offered as standalone choices.
+            const companion = agyLabIsExecutorCompanion({modelId: model.id});
+            add(model, false, companion);
+        }
+    }
     if (!extra.length) return status;
     const clientModelSorts = config.clientModelSorts.map(sort => {
         const [first, ...rest] = sort.groups;
@@ -94,10 +101,28 @@ function agyLabKeyBilling(option, original) {
     return option?.agyLabByok ? 'Using your Lab connection' : original;
 }
 
-function agyLabKeyRequest(pair, options) {
+// The phase detector needs two distinct enums even when both roles use BYOM.
+// This private value is used only on the wire. Saved picks keep their public slots.
+function agyLabKeyRequest(pair, options, create, proto) {
     if (!pair) return pair;
-    const info = options.find(item => item.value === pair.planModel)?.agyLabByok;
-    if (!info) return pair;
-    if (!options.some(item => item.value === pair.executionModel && item.agyLabKeyNative)) return null;
-    return {...pair, planModel: info.modelId, agyLabByok: info};
+    const planner = options.find(item => item.value === pair.planModel);
+    // The host collapses two identical, validated picks into a planner-only
+    // pair when the connection uses the same context size for both roles.
+    const executor = pair.executionModel === undefined
+        ? planner : options.find(item => item.value === pair.executionModel);
+    const info = planner?.agyLabByok;
+    const target = executor?.agyLabByok;
+    if (!info && !target) return pair;
+    if (!info && !planner?.agyLabKeyNative) return null;
+    if (!target && !executor?.agyLabKeyNative) return null;
+    const planModel = info?.modelId ?? pair.planModel;
+    if (!target) return {...pair, planModel, agyLabByok: info};
+
+    // The Gemini REST client does not consume vertexModelId. The native handoff
+    // reads this descriptor from the original request, only on its execution clone.
+    const budget = [target.maxTokens, target.maxOutputTokens];
+    if (!budget.every(n => Number.isInteger(n) && n > 0 && n < 100000000)) return null;
+    const vertexModelId = target.modelName + budget.map(n => String(n).padStart(8, '0')).join('');
+    const agyLabByok = create(proto.ModelInfoSchema, {...info, vertexModelId});
+    return {planModel, executionModel: 0x4c410146, agyLabByok};
 }

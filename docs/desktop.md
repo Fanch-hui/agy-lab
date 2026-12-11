@@ -26,7 +26,7 @@
 
 在桌面版 `2.38.0`、`2.39.0` 的设置中启用 **Gemini API Key** 后，重启 Lab，仍可在本机普通对话中选择已添加的 GPT 等模型。Gemini 使用设置里的 Key，Lab 模型使用各自连接的凭据。要延续上下文，请在同一会话中切换模型。MCP 和命令工具继续沿用当前项目的配置与权限。
 
-**Key 模式的 Orchestrator（实验性）** 支持选择 Gemini 或第三方模型负责规划，执行模型限本机 Gemini。例如在模型选择器的 **Orchestrator** 下，将 **Orchestrator Model** 设为 GPT，**Executor Model** 设为 Gemini Flash。若从账号模式切换过来，原会话或全局设置使用了第三方执行模型，需重新选择 Gemini 才能发送。要让 GPT 负责执行，请切回账号模式。
+**Key 模式的 Orchestrator（实验性）** 支持本机 Gemini 和第三方模型分别担任规划与执行角色。例如在 **Orchestrator** 菜单中，将 **Orchestrator Model** 设为 Gemini 或另一个第三方模型，将 **Executor Model** 设为 GPT。两边使用各自连接的凭据和额度。仅编排模型在两个角色菜单中都可选，执行阶段沿用该连接的编排上下文设置。
 
 ### 订阅速度档位（Fast / Ultra Fast）
 

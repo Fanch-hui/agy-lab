@@ -37,9 +37,6 @@ def patch_gemini_models(source):
     source = replace_one(source, r'modelUrl:a\.modelUrl,modelId:a\.modelId\|\|void 0',
                          r'\g<0>,agyLabByok:a.agyLabByok,agyLabKeyNative:a.agyLabKeyNative', "Gemini local model option")
     source = patch_role_catalogue(source)
-    # An execution role is a bare enum and cannot carry a per-request override.
-    source = replace_one(source, r'!agyLabIsExecutorCompanion\(f\)(?=\)\})',
-                         r'\g<0>&&(b==="orchestrator"||!f.agyLabByok)', "Gemini planner eligibility")
     source = replace_one(
         source, rf'(for\(let f of b==="orchestrator"\?c\.orchestrators:c\.executors\)'
         rf'if\(b=a\.filter\(g=>g\.modelId!==void 0&&g\.modelId\.replace\({IDENT},""\)===f\),'
@@ -50,7 +47,7 @@ def patch_gemini_models(source):
     source = replace_one(
         source, rf'const agyRoles=\(0,({IDENT})\.useMemo\)([^;]+);return b===null\?null:agyRoles\}}',
         r'const agyRoles=(0,\1.useMemo)\2;return (0,\1.useMemo)(()=>'
-        r'b===null?null:agyLabKeyRequest(agyRoles,r),[b,agyRoles,r])}', "Gemini role request",
+        rf'b===null?null:agyLabKeyRequest(agyRoles,r,{create},{proto}),[b,agyRoles,r])}}', "Gemini role request",
     )
     source = replace_one(source, r'([,;])l=([\w$]+)\(a,b,c\),(?=m=g\?\.modelAlias)',
                          r'\1agyPair=\2(a,b,c),l=g?.modelId==="gemini-pro-orchestrator-lab"&&!agyPair?null:agyPair,',

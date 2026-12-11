@@ -87,7 +87,9 @@ def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_s
     local_gemini = version in ("2.38.0", "2.39.0")
     if local_gemini:
         from bundle_gemini_env import patch_gemini_env
+        from bundle_gemini_exec import patch_gemini_executor
         patch_gemini_env(binary_path, platform, arch, version)
+        patch_gemini_executor(binary_path, platform, arch, version)
     return patch_renderer(binary_path, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
 
 

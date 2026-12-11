@@ -40,10 +40,11 @@ const Dc=(_,value)=>value;
 const state={},pref=()=>true,read=f=>f(state),scope=(a,b)=>b,flags={orchestrators:[],executors:[]};
 const local=()=>state.choices,remote=()=>({visibleModelConfigs:[{value:2200,modelId:'remote'}]});
 const suffix=/-high$/;
-const I={Model:{GOOGLE_GEMINI_INTERNAL_BYOM:326,PLACEHOLDER_M1200:2200,PLACEHOLDER_M1201:2201}};
+const I={Model:{GOOGLE_GEMINI_INTERNAL_BYOM:326,PLACEHOLDER_M1200:2200,PLACEHOLDER_M1201:2201,PLACEHOLDER_M1202:2202}};
 const F={useMemo:f=>f()},agyLabIsExecutorCompanion=()=>false;
 const window={__agyLabBridge:{invoke:async()=>({
- orchestrator:{id:'gemini-pro-orchestrator-lab',model:'MODEL_PLACEHOLDER_M1201'},models:[{id:'agy-ext-x',displayName:'GPT',model:'MODEL_PLACEHOLDER_M1200'}]})}};
+ orchestrator:{id:'gemini-pro-orchestrator-lab',model:'MODEL_PLACEHOLDER_M1201'},models:[{id:'agy-ext-x',displayName:'GPT',model:'MODEL_PLACEHOLDER_M1200',maxTokens:640000,maxOutputTokens:128000}],
+ roleModels:[{id:'agy-ext-other',displayName:'Other',model:'MODEL_PLACEHOLDER_M1202',maxTokens:481000,maxOutputTokens:128000}]})}};
 const userStatus={isUsingLocalGeminiApiKey:true,cascadeModelConfigData:{
   clientModelConfigs:[{modelOrAlias:{choice:{value:42}},label:'Gemini',modelId:'gemini'}],
   clientModelSorts:[{name:'Recommended',groups:[{modelLabels:['Gemini']}]}]}};
@@ -53,7 +54,7 @@ const userStatus={isUsingLocalGeminiApiKey:true,cascadeModelConfigData:{
  state.choices=choices;
  const [native,row,external]=choices;
  assert.equal(external.value,2200);
- assert.deepEqual(roles([native,external],"executor"),[native]);
+ assert.deepEqual(roles([native,external],"executor"),[native,external]);
  assert.deepEqual(roles([native,external],"orchestrator"),[native,external]);
  assert.equal(defaultRole([external,native],"orchestrator",flags),native);
  assert.equal(defaultRole([external],"orchestrator",flags),undefined);
@@ -69,8 +70,21 @@ const userStatus={isUsingLocalGeminiApiKey:true,cascadeModelConfigData:{
  assert.deepEqual(resolve(0,pair,'remote-agent'),pair);
  assert.equal(send(row,null,null),null);
  assert.equal(send(row,null,undefined),null);
- assert.equal(send(row,null,{planModel:2200}),null);
- assert.equal(send(row,null,{planModel:2200,executionModel:2200}),null);
+ const same=send(row,null,{planModel:2200});
+ assert.equal(same.executionModel,0x4c410146);
+ assert.equal(same.customModelInfoOverride.modelName,planned.customModelInfoOverride.modelName);
+ const mixed=send(row,null,{planModel:42,executionModel:2200});
+ assert.equal(mixed.planModel,42);
+ assert.equal(mixed.executionModel,0x4c410146);
+ assert.deepEqual(mixed.customModelInfoOverride,{vertexModelId:'gemini-api://127.0.0.1/models/agy-ext-x0064000000128000'});
+ const both=send(row,null,{planModel:2200,executionModel:2202});
+ assert.equal(both.planModel,326);
+ assert.equal(both.executionModel,mixed.executionModel);
+ assert.equal(both.customModelInfoOverride.modelName,planned.customModelInfoOverride.modelName);
+ assert.equal(both.customModelInfoOverride.maxTokens,640000);
+ assert.equal(both.customModelInfoOverride.vertexModelId,'gemini-api://127.0.0.1/models/agy-ext-other0048100000128000');
+ assert.equal(external.agyLabByok.vertexModelId,undefined);
+ assert.equal(send(row,null,{planModel:9999,executionModel:2200}),null);
  assert.equal(send(row,null,{planModel:2200,executionModel:9999}),null);
  assert.deepEqual(help(row,{plannerConfig:planned}),planned);
  assert.equal(note(row),'Each model uses its own connection');

@@ -26,7 +26,7 @@ You can also open **Accounts & Model Connections…** (*账号与模型连接…
 
 On desktop `2.38.0` and `2.39.0`, restart Lab after enabling **Gemini API Key** in Settings. GPT and other Lab models remain available for ordinary local chats. Gemini uses the key in Settings. Lab models use their own connections. Switch models within the same conversation to retain its context. MCP and shell tools keep the current project's configuration and permissions.
 
-**Orchestrator with a Gemini API key (experimental)** supports Gemini or a Lab model for planning and a local Gemini option for execution. For example, open **Orchestrator** in the model picker, set **Orchestrator Model** to GPT and **Executor Model** to Gemini Flash. If a conversation or global setting still specifies a third-party executor, select a Gemini executor to resume sending. Switch back to account mode to use GPT for execution.
+**Orchestrator with a Gemini API key (experimental)** lets you use Gemini or a Lab model in either role on the local desktop. For example, open **Orchestrator**, select Gemini or another Lab model under **Orchestrator Model**, then choose GPT under **Executor Model**. Each role uses its own connection’s credentials and quota. Orchestrator-only models are available for both roles. Execution uses the connection’s Orchestrator context setting.
 
 ### Subscription Speed Variants (Fast / Ultra Fast)
 
