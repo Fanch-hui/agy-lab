@@ -346,6 +346,33 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertTrue((root / "wsl").is_dir())
             self.assertFalse((root / "missing").exists())
 
+    def test_windows_arm64_ssh_only_update_accepts_x64_server(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            source.mkdir()
+            x64_server = root / "language_server-linux-x64"
+            commands = []
+
+            def fake_run(cmd, **_kwargs):
+                commands.append(cmd)
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch.object(update_build.sys, "platform", "win32"), \
+                 patch.object(update_build, "source_version", return_value="2.39.0"), \
+                 patch("platform_windows.detect_source_arch", return_value="arm64"), \
+                 patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch="x64": x64_server if arch == "x64" else None), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build.subprocess, "run", side_effect=fake_run):
+                result = update_build.update_build(source, root / "cache", root / "ssh-arm64", ssh=True, wsl=False)
+                with self.assertRaisesRegex(RuntimeError, "Linux arm64"):
+                    update_build.update_build(source, root / "cache", root / "wsl-arm64", ssh=False, wsl=True)
+
+            self.assertEqual(commands[0][commands[0].index("--linux-server") + 1], str(x64_server))
+            self.assertIn("--no-wsl-helpers", commands[0])
+            self.assertEqual((result["ssh"], result["wsl"]), (True, False))
+
     def test_update_build_surfaces_real_stderr_from_failed_build_app(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

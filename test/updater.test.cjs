@@ -107,6 +107,27 @@ test('ARM64 updates choose full packages for uncached companion servers', () => 
     buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.38.0', platform: 'win32', arch: 'arm64', ssh: false, wsl: true },
     release: earlierRelease, localSource: { path: '/official', version: '2.38.0' },
   }).sshServerMismatch, true);
+
+  // Windows ARM64 with WSL must detect a missing arm64 server in the manifest instead of falling back to x64.
+  const x64OnlyRelease = { ...release, sshServerArm64Version: null };
+  assert.equal(core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'arm64', ssh: true, wsl: true },
+    release: x64OnlyRelease, localSource,
+  }).sshServerMismatch, true);
+  // Windows ARM64 SSH-only (no WSL) can still build with the bundled x64 server.
+  assert.equal(core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'arm64', ssh: true, wsl: false },
+    release: x64OnlyRelease, localSource,
+  }).sshServerMismatch, false);
+  // Linux desktop with an uncached companion server does not block Lab-only updates on an older supported host.
+  const linuxOlder = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.38.0', platform: 'linux', arch: 'x64', ssh: true },
+    release: { ...release, supportedAntigravity: { 'linux-x64': ['2.38.0', '2.39.0'] } },
+    localSource: { path: '/official', version: '2.38.0' },
+    needsCompanionLinuxServer: true,
+  });
+  assert.equal(linuxOlder.sshServerMismatch, false);
+  assert.equal(linuxOlder.canUpdateLabOnly, true);
 });
 
 function createMinimalAsar(json, internalPath = 'package.json') {

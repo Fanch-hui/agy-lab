@@ -380,10 +380,11 @@ function createDesktopUpdater(deps) {
       return;
     }
     if (evaluation.sshServerMismatch) {
-      await dialogs.showManualRequired(
-        release,
-        `当前发布包内置的 Linux 语言服务为 ${release.sshServerVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`,
-      );
+      const armWsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
+      const detail = armWsl && !release.sshServerArm64Version
+        ? `当前发布包未内置与本机原版 ${evaluation.targetAg} 匹配的 Linux arm64 语言服务，无法保留 WSL。请前往发布页手动安装或使用 --linux-server-arm64 构建。`
+        : `当前发布包内置的 Linux 语言服务为 ${(armWsl && release.sshServerArm64Version) || release.sshServerVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`;
+      await dialogs.showManualRequired(release, detail);
       return;
     }
 

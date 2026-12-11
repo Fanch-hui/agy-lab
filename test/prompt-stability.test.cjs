@@ -290,10 +290,46 @@ test('preserves warm tools and opening prefix on checkpoint without mutating ses
     contentsCount: 1, matchedPrefixCount: 0, stabilityResetReason: 'rewind_failed',
   });
 
-  // Cold tool-less checkpoint must not attach persisted connection tools.
+  // Cold tool-less checkpoint must not attach persisted connection tools (even when describeUnavailable is false).
   stability.apply('conn', make(BASE, [readExec], openingContents), { describeUnavailable: true, requestType: 'agent' });
-  const coldToolless = stability.apply('conn', { ...make(BASE, [], [msg('user', 'Cold.')]), sessionId: 'cold' },
-    { describeUnavailable: true, requestType: 'checkpoint' });
-  assert.equal(coldToolless.allowedTools, undefined);
-  assert.equal(coldToolless.request.tools, undefined);
+  for (const describeUnavailable of [true, false]) {
+    const coldToolless = stability.apply('conn', { ...make(BASE, [], [msg('user', 'Cold.')]), sessionId: `cold-${describeUnavailable}` },
+      { describeUnavailable, requestType: 'checkpoint' });
+    assert.equal(coldToolless.allowedTools, undefined);
+    assert.equal(coldToolless.request.tools, undefined);
+  }
+
+  // Disjoint-tool checkpoint on a warm session stays stateless without mutating warm session or persisted tools.
+  const compactOnly = tool('emit_checkpoint_summary');
+  const warmDisjoint = stability.apply('c1', make(BASE, [compactOnly], warmContents),
+    { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
+  assert.equal(warmDisjoint.allowedTools, undefined);
+  assert.deepEqual(warmDisjoint.request.tools[0].functionDeclarations, [compactOnly]);
+  const connDisjoint = stability.apply('conn', make(BASE, [compactOnly], openingContents),
+    { describeUnavailable: false, requestType: 'checkpoint' });
+  assert.equal(connDisjoint.allowedTools, undefined);
+  assert.deepEqual(stability.catalogs.conn.map(item => item.declaration.name), ['read_file']);
+
+  // Cold checkpoint with tools must not seed session history or tools for a subsequent agent turn.
+  const coldWithTools = stability.apply('c1', { ...make(['Checkpoint system.'], [compactOnly], [msg('user', 'Old.')]), sessionId: 'cold-tools' },
+    { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
+  assert.equal(coldWithTools.allowedTools, undefined);
+  const firstRealTurn = stability.apply('c1', { ...make(BASE, [readExec], [msg('user', 'Real start.')]), sessionId: 'cold-tools' },
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  assert.deepEqual(firstRealTurn.request.tools[0].functionDeclarations, [readExec]);
+  assert.equal(firstRealTurn.request.systemInstruction.parts[0].text, BASE.join('\n\n'));
+  assert.deepEqual(firstRealTurn.historyUpdates, []);
+
+  // When both plan and tools lanes exist on one sessionId, checkpoint picks the most recently active lane.
+  const multiLane = new PromptStability();
+  const planSys = ['Plan base.', 'Plan rule.'];
+  const execSys = ['Exec base.', 'Exec rule.'];
+  multiLane.apply('c2', { ...make(planSys, [readExec, enterPlan], [msg('user', 'Plan.')]), sessionId: 'shared' },
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  multiLane.apply('c2', { ...make(execSys, [readExec], warmContents), sessionId: 'shared' },
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  const latestLaneCheckpoint = multiLane.apply('c2', { ...make(execSys, [], warmContents), sessionId: 'shared' },
+    { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
+  assert.equal(latestLaneCheckpoint.request.systemInstruction.parts[0].text, execSys.join('\n\n'));
+  assert.deepEqual(latestLaneCheckpoint.request.tools[0].functionDeclarations, [readExec]);
 });

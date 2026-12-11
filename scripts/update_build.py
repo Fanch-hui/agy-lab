@@ -91,9 +91,8 @@ def update_build(
             resolved[arch] = resolve_linux_server(version, requested[arch], cache_dir, arch=arch)
         if include_wsl and not resolved.get(desktop_arch):
             raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {desktop_arch} 语言服务，无法保留 WSL。")
-        required_arch = desktop_arch if windows and desktop_arch == "arm64" else "x64"
-        if ssh and sys.platform != "linux" and not resolved.get(required_arch):
-            raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {required_arch} 语言服务，无法构建 SSH 版本。")
+        if ssh and sys.platform != "linux" and not any(resolved.values()):
+            raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux 语言服务，无法构建 SSH 版本。")
 
     emit(json_progress, "prepare_deps", "正在准备构建依赖（复用本机缓存）…")
     archive, checksums, build_env = prepare_dependencies(source, cache_dir=cache_dir, persistent_asar=True)

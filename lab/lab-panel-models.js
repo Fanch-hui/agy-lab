@@ -263,7 +263,7 @@
       return tokenControl({
         label: txt('编排执行', 'Orch Exec'),
         title: txt('Orchestrator 执行模型上下文，重启 Lab 后生效', 'Orchestrator executor context window (restart to apply)'),
-        tokens: row.orchestratorContextTokens ?? 353000,
+        tokens: row.orchestratorContextTokens ?? Math.min(row.contextTokens || 512000, 353000),
         onSave: tokens => api.setOrchestratorContext(row.id, tokens),
         statusText: saved => txt(
           `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,

@@ -76,6 +76,8 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(same.orchestratorContextTokens, 353000);
   assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 400000);
   assert.equal(connections.setContextTokens(same.id, 128000).contextTokens, 128000);
+  // An unset Orchestrator executor context caps at the model's own context window instead of jumping to 353K.
+  assert.equal(connections.listConnections().find(row => row.id === same.id).orchestratorContextTokens, 128000);
   assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 128000);
   assert.throws(() => connections.setContextTokens(same.id, 100), /8K/);
   assert.equal(connections.listConnections().find(row => row.id === same.id).contextTokens, 128000);

@@ -142,13 +142,17 @@ test('emits hidden Orchestrator execution companions only when desktop opts in a
     id: 'b'.repeat(36), model: 'o3', baseUrl: 'https://api.example.test/v1',
     effortOverride: ['high'], contextTokens: 400000, orchestratorContextTokens: 400000,
   };
+  const small = {
+    id: 'c'.repeat(36), model: 'deepseek-r1', baseUrl: 'https://api.example.test/v1',
+    effortOverride: ['high'], contextTokens: 128000,
+  };
   // Default (CLI) does not allocate hidden execution companions.
-  const withoutExec = injectCatalogue(officialCatalogue(), [gpt, equal], new SlotTable(file));
+  const withoutExec = injectCatalogue(officialCatalogue(), [gpt, equal, small], new SlotTable(file));
   assert.equal(Object.keys(withoutExec.catalogue.models).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
 
-  // Desktop opts in: GPT (512K vs default 353K) gets hidden companions; equal (400K vs 400K) does not.
+  // Desktop opts in: GPT (512K vs default 353K) gets hidden companions; equal (400K vs 400K) and small (128K capped) do not.
   const { catalogue, variants } = injectCatalogue(
-    officialCatalogue(), [gpt, equal], new SlotTable(file), { includeOrchestratorExec: true },
+    officialCatalogue(), [gpt, equal, small], new SlotTable(file), { includeOrchestratorExec: true },
   );
   const regularId = `${GROUP}-high`;
   const regularFastId = `${GROUP}-fast-high`;
@@ -156,6 +160,8 @@ test('emits hidden Orchestrator execution companions only when desktop opts in a
   const execFastId = `${ORCHESTRATOR_EXEC_PREFIX}${GROUP.slice('agy-ext-'.length)}-fast-high`;
   const equalId = variantsFor(equal)[0].id;
   const equalExecId = `${ORCHESTRATOR_EXEC_PREFIX}${equalId.slice('agy-ext-'.length)}`;
+  const smallId = variantsFor(small)[0].id;
+  const smallExecId = `${ORCHESTRATOR_EXEC_PREFIX}${smallId.slice('agy-ext-'.length)}`;
 
   assert.equal(catalogue.models[regularId].maxTokens, 512000 + 128000);
   assert.equal(catalogue.models[execId].maxTokens, 353000 + 128000);
@@ -163,10 +169,11 @@ test('emits hidden Orchestrator execution companions only when desktop opts in a
   assert.notEqual(catalogue.models[execId].model, catalogue.models[regularId].model);
   assert.ok(catalogue.models[execFastId]);
   assert.equal(catalogue.models[equalExecId], undefined);
+  assert.equal(catalogue.models[smallExecId], undefined);
   // Hidden companions stay out of groupedModels and the first picker group.
   assert.equal(Object.keys(catalogue.groupedModels).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
   assert.deepEqual(catalogue.agentModelSorts[0].groups, [
-    { modelIds: ['gemini-4-neon-low', regularId, regularFastId, equalId] },
+    { modelIds: ['gemini-4-neon-low', regularId, regularFastId, equalId, smallId] },
     { modelIds: [execId, execFastId] },
   ]);
   assert.ok(variants.has(execId));

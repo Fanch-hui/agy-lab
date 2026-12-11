@@ -11,7 +11,7 @@ const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-
 
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-desktop.cjs');
-const { DEFAULT_CONTEXT_TOKENS, DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS, contextTokensOf } = require('./native-models.cjs');
+const { DEFAULT_CONTEXT_TOKENS, contextTokensOf, orchestratorContextTokensOf } = require('./native-models.cjs');
 
 function filename() {
   return path.join(app.getPath('userData'), 'model-connections.json');
@@ -37,7 +37,7 @@ function publicRow(row) {
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
-    orchestratorContextTokens: orchestratorContextTokens || DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS,
+    orchestratorContextTokens: orchestratorContextTokensOf(row),
     ...(wireApi ? { wireApi } : {}),
     ...(orchestratorOnly ? { orchestratorOnly } : {}),
     ...(typeof supportsImages === 'boolean' ? { supportsImages } : {}),

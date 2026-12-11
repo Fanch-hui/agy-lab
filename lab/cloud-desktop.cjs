@@ -13,7 +13,9 @@ let shared;
 let skippedByConnection = new Map();
 
 function skippedModelLabels(connectionId) {
-  return skippedByConnection.get(connectionId)?.map(variant => variant.label);
+  return skippedByConnection.get(connectionId)?.map(
+    variant => (variant.orchestratorExec ? `${variant.label}（编排执行上下文）` : variant.label),
+  );
 }
 
 function inventoryPath() {

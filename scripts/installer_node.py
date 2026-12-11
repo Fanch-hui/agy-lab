@@ -90,7 +90,7 @@ def npm_usable(npm, node, environment):
 
 
 def _runtime_paths(root, target):
-    if target == "win-x64":
+    if target.startswith("win-"):
         return root / "node.exe", root / "npm.cmd", root
     return root / "bin" / "node", root / "bin" / "npm", root / "bin"
 

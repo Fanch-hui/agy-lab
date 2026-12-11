@@ -578,14 +578,24 @@ function evaluateDesktopUpdate({
     sourceSupported && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) && sourceVersion &&
     !release.powertoolsCompatible.includes(sourceVersion),
   );
-  const armWsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
-  const serverVersion = armWsl && release.sshServerArm64Version
-    ? release.sshServerArm64Version
-    : release.sshServerVersion;
+  const hasManifestServers = Boolean(release.sshServerVersion || release.sshServerArm64Version);
+  const needsArm64Wsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
+  const needsX64Wsl = buildInfo.platform === 'win32' && buildInfo.arch !== 'arm64' && buildInfo.wsl;
+  let hasMatchingReleaseServer = true;
+  if (hasManifestServers && sourceVersion) {
+    if (needsArm64Wsl) {
+      hasMatchingReleaseServer = release.sshServerArm64Version === sourceVersion;
+    } else if (needsX64Wsl) {
+      hasMatchingReleaseServer = release.sshServerVersion === sourceVersion;
+    } else if (buildInfo.ssh) {
+      hasMatchingReleaseServer =
+        release.sshServerVersion === sourceVersion || release.sshServerArm64Version === sourceVersion;
+    }
+  }
   const sshServerMismatch = Boolean(
     sourceSupported && (buildInfo.ssh || (buildInfo.platform === 'win32' && buildInfo.wsl)) &&
-    (buildInfo.platform !== 'linux' || needsCompanionLinuxServer) && !hasCachedLinuxServer &&
-    serverVersion && sourceVersion && serverVersion !== sourceVersion,
+    buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
+    hasManifestServers && sourceVersion && !hasMatchingReleaseServer,
   );
   const canUpdateLabOnly = Boolean(sourceSupported && !sshServerMismatch);
   return {

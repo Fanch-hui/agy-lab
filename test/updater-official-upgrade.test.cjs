@@ -370,6 +370,7 @@ async function createTestHarness(t, {
     labVersion: releaseLab,
     supportedAntigravity: { [`${platform}-${process.arch}`]: supportedAg },
     sshServerVersion: supportedAg.at(-1),
+    sshServerArm64Version: supportedAg.at(-1),
     assets: Object.fromEntries([core.DESKTOP_ASSETS.lite, core.DESKTOP_ASSETS.full].map(name => [name, {
       name, size: zipBytes.length, sha256: zipSha, url: `${baseUrl}/${name}`,
     }])),

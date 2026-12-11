@@ -18,7 +18,7 @@ import installer_node  # noqa: E402
 def release_archive(target):
     folder = f"node-v{installer_node.NODE_VERSION}-{target}"
     data = io.BytesIO()
-    if target == "win-x64":
+    if target.startswith("win-"):
         with zipfile.ZipFile(data, "w") as archive:
             archive.writestr(folder + "/node.exe", b"node fixture")
             archive.writestr(folder + "/npm.cmd", b"npm fixture")
@@ -148,6 +148,22 @@ class NodePreparationTest(unittest.TestCase):
             self.assertEqual(installer_node.npm_command(npm, root / "node.exe"), [
                 str(root / "node.exe"), str(cli),
             ])
+
+    def test_windows_arm64_private_node_uses_windows_layout(self):
+        data = release_archive("win-arm64")
+        archives = dict(installer_node.NODE_ARCHIVES)
+        archives["win-arm64"] = ("zip", hashlib.sha256(data).hexdigest())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            with patch.object(installer_node, "node_platform", return_value="win-arm64"), \
+                    patch.object(installer_node, "NODE_ARCHIVES", archives), \
+                    patch.object(installer_node.urllib.request, "urlopen", lambda *_args, **_kwargs: io.BytesIO(data)), \
+                    patch.object(installer_node.subprocess, "check_output", return_value="v22.23.2\n"), \
+                    patch.object(installer_node.subprocess, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0)):
+                bin_dir = installer_node.prepare_project_node(root)
+            self.assertEqual(bin_dir, root / f"node-v{installer_node.NODE_VERSION}-win-arm64")
+            self.assertTrue((bin_dir / "node.exe").is_file())
+            self.assertTrue((bin_dir / "npm.cmd").is_file())
 
 
 if __name__ == "__main__":

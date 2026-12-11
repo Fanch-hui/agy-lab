@@ -322,6 +322,25 @@ test('cleans up spooled Google uploads on interrupted upload, early upstream rej
   await closingProxy.close();
   await pending;
   assert.deepEqual(fs.readdirSync(spoolDir), []);
+
+  // 4. proxy.close() while a large upload is still streaming into its spool.
+  const midUploadProxy = await startCloudProxy({
+    upstream: stalledOrigin, external: { matches: () => false },
+    maxRequestBody: 1024, maxInMemoryRequestBody: 256, spoolDir,
+  });
+  const midUpload = http.request(midUploadProxy.url, {
+    method: 'POST', path: endpoint,
+    headers: { 'content-type': 'application/json', expect: '100-continue', 'content-length': '4096' },
+  });
+  midUpload.on('error', () => {});
+  const midContinued = once(midUpload, 'continue');
+  midUpload.write(`{"request":"${'u'.repeat(512)}`);
+  await midContinued;
+  // Give the proxy one tick to spill past maxInMemoryRequestBody into spoolDir.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  await midUploadProxy.close();
+  midUpload.destroy();
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
 });
 
 for (const streaming of [false, true]) {

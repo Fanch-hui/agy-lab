@@ -142,7 +142,9 @@ function variantsFor(connection) {
 }
 
 function orchestratorContextTokensOf(connection) {
-  return connection?.orchestratorContextTokens || DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS;
+  if (connection?.orchestratorContextTokens) return connection.orchestratorContextTokens;
+  const contextTokens = connection?.contextTokens || DEFAULT_CONTEXT_TOKENS;
+  return Math.min(contextTokens, DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS);
 }
 
 function orchestratorExecVariantFor(connection, variant) {

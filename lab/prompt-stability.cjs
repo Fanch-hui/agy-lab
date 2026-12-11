@@ -41,10 +41,11 @@ function updateTools(catalog, declarations, now, persistSeen = false, { freezeDe
 
 function resolveWarmCheckpointTools(warmTools, offered, allowedTools, calling, toolConfig) {
   if (!offered.length) {
+    const { allowedFunctionNames: _ignored, ...rest } = calling || {};
     return {
       tools: warmTools,
       allowedTools: [],
-      toolConfig: { ...toolConfig, functionCallingConfig: { ...calling, mode: 'NONE' } },
+      toolConfig: { ...toolConfig, functionCallingConfig: { ...rest, mode: 'NONE' } },
     };
   }
   if (calling?.mode === 'NONE') return { tools: warmTools, allowedTools: [], toolConfig };
@@ -111,27 +112,32 @@ class PromptStability {
     // even when they share a host session ID.
     const isCheckpoint = requestType === 'checkpoint';
     const lane = planTools ? 'plan' : offered.length ? 'tools' : 'plain';
-    const warmSession = isCheckpoint ? this.warmSessionFor(connectionId, sessionId, lane) : undefined;
-    const warmTools = warmSession
-      ? (sessionOnly ? warmSession.tools : this.catalogs[connectionId])?.map(item => item.declaration)
-      : undefined;
-    const checkpointTools = isCheckpoint && warmTools?.length
-      ? resolveWarmCheckpointTools(warmTools, offered, allowedTools, calling, toolConfig)
-      : undefined;
-    if (describeUnavailable && !offered.length && !checkpointTools) return { request };
-    const session = warmSession ?? this.sessionFor(connectionId, sessionId, lane);
+    let session;
     let tools;
-    if (checkpointTools) {
+    if (isCheckpoint) {
+      const warmSession = this.warmSessionFor(connectionId, sessionId, lane);
+      const warmTools = warmSession
+        ? (sessionOnly ? warmSession.tools : this.catalogs[connectionId])?.map(item => item.declaration)
+        : undefined;
+      const checkpointTools = warmTools?.length
+        ? resolveWarmCheckpointTools(warmTools, offered, allowedTools, calling, toolConfig)
+        : undefined;
+      if (!checkpointTools) return { request };
+      session = warmSession;
       ({ tools, allowedTools, toolConfig } = checkpointTools);
-    } else if (sessionOnly) {
-      // A subscription must not replay tool definitions from another conversation.
-      // Keep them in the same bounded session state as the matching instructions.
-      const freezeDescription = Boolean(session?.history);
-      const { entries } = updateTools(session.tools || [], offered, Date.now(), false, { freezeDescription });
-      session.tools = entries;
-      tools = entries.map(item => item.declaration);
     } else {
-      tools = this.stableTools(connectionId, offered, Date.now(), { freezeDescription: Boolean(session?.history) });
+      if (describeUnavailable && !offered.length) return { request };
+      session = this.sessionFor(connectionId, sessionId, lane);
+      if (sessionOnly) {
+        // A subscription must not replay tool definitions from another conversation.
+        // Keep them in the same bounded session state as the matching instructions.
+        const freezeDescription = Boolean(session?.history);
+        const { entries } = updateTools(session.tools || [], offered, Date.now(), false, { freezeDescription });
+        session.tools = entries;
+        tools = entries.map(item => item.declaration);
+      } else {
+        tools = this.stableTools(connectionId, offered, Date.now(), { freezeDescription: Boolean(session?.history) });
+      }
     }
     const allowed = new Set(allowedTools);
     const unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
@@ -151,11 +157,12 @@ class PromptStability {
 
   warmSessionFor(connectionId, sessionId, preferredLane) {
     if (!sessionId) return;
-    for (const lane of [preferredLane, 'plan', 'tools']) {
-      const key = JSON.stringify([connectionId, sessionId, lane]);
-      const existing = this.sessions.get(key);
-      if (existing?.history) return existing;
+    const keys = new Set([preferredLane, 'plan', 'tools'].map(lane => JSON.stringify([connectionId, sessionId, lane])));
+    let latest;
+    for (const [key, session] of this.sessions) {
+      if (keys.has(key) && session?.history) latest = session;
     }
+    return latest;
   }
 
   sessionFor(connectionId, sessionId, lane) {

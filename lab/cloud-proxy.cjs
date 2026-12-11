@@ -265,6 +265,10 @@ async function forward({ upstream, transport, inventory }, request, response, { 
     response.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
     response.end(JSON.stringify({ error: { code: 502, message: `Cloud endpoint unreachable: ${error.code || error.message}` } }));
   }
+  if (controller.signal.aborted || response.destroyed || request.aborted) {
+    abortUpload();
+    return;
+  }
   try {
     outgoing = await transport.request(target, { method: request.method, headers, signal: controller.signal }, onResponse);
     outgoing.on('error', onError);
@@ -274,6 +278,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
       fileStream = bodyFile.createReadStream();
       fileStream.on('error', onError);
       fileStream.once('close', releaseBodyFile);
+      outgoing.once('finish', releaseBodyFile);
       outgoing.once('close', releaseBodyFile);
       fileStream.pipe(outgoing);
     } else if (!streaming) {
@@ -323,6 +328,7 @@ async function startCloudProxy({
   const transport = createProxyRequestPool({ resolveProxy, allowLoopback });
   const context = { upstream: upstreamUrl, transport, inventory };
   const externalGenerations = new Map();
+  const activeUploads = new Map();
   const activeSpools = new Set();
 
   function trackSpool(payload) {
@@ -361,10 +367,12 @@ async function startCloudProxy({
       return;
     }
     let payload;
+    const upload = readGenerationBody(request, {
+      external, externalLimit: maxRequestBody, memoryLimit: maxInMemoryRequestBody, spoolDir,
+    });
+    activeUploads.set(request, upload);
     try {
-      payload = trackSpool(await readGenerationBody(request, {
-        external, externalLimit: maxRequestBody, memoryLimit: maxInMemoryRequestBody, spoolDir,
-      }));
+      payload = trackSpool(await upload);
     } catch (error) {
       if (error.code === 'BODY_TOO_LARGE') {
         rejectOversized(request, response, error.message);
@@ -376,6 +384,8 @@ async function startCloudProxy({
         return;
       }
       throw error;
+    } finally {
+      activeUploads.delete(request);
     }
     const sampleLimit = Math.min(MAX_SAMPLE, maxInMemoryRequestBody);
     const needFullParse = payload.size <= sampleLimit ||
@@ -500,9 +510,14 @@ async function startCloudProxy({
       // The socket close aborts generation; wait for its final diagnostic before flushing.
       // Generations from the SSH gate may live on another HTTP server.
       for (const response of externalGenerations.keys()) response.destroy();
+      for (const request of activeUploads.keys()) request.destroy();
       const closingSpools = [...activeSpools].map(spool => spool.close());
+      const settlingUploads = [...activeUploads.values()].map(upload => upload.then(
+        payload => payload.close(),
+        () => {},
+      ));
       try {
-        await Promise.all([...externalGenerations.values(), ...closingSpools]);
+        await Promise.all([...externalGenerations.values(), ...closingSpools, ...settlingUploads]);
       } finally {
         inventory.close();
       }
