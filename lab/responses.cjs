@@ -11,19 +11,14 @@ function isCompatible(connection) {
   return connection.wireApi === 'responses';
 }
 
-function callSignatures(request) {
-  const signatures = new Map();
-  let generatedId = 0;
+// messagesFor emits model calls in order. IDs are only unique within a pending batch.
+function* callSignatures(request) {
   for (const content of request.contents || []) {
     if (content.role !== 'model') continue;
     for (const part of content.parts || []) {
-      if (!part.functionCall) continue;
-      const id = part.functionCall.id || `call_history_${++generatedId}`;
-      const metadata = signatureFrom(part.thoughtSignature);
-      if (metadata) signatures.set(id, metadata);
+      if (part.functionCall && !part.functionResponse) yield signatureFrom(part.thoughtSignature);
     }
   }
-  return signatures;
 }
 
 function inputContent(content) {
@@ -78,21 +73,22 @@ function matchPrefixSuffix(actual, expected, candidates) {
   return -1;
 }
 
-function replayPrefix(input, content, prefix) {
-  const messages = prefix.filter(item => item.type === 'message');
-  function fallback() {
-    if (content) input.push({ role: 'assistant', content: inputContent(content) });
-    input.push(...prefix.filter(item => item.type !== 'message'));
+function originalTextOffset(input, start, offset) {
+  // The match was measured with one extra newline at each host message boundary.
+  let originalOffset = offset;
+  for (let index = start; index < input.length && offset > input[index].content.length; index++) {
+    offset -= input[index].content.length + 1;
+    originalOffset--;
   }
-  if (!messages.length || (content && typeof content !== 'string')) return fallback();
+  return originalOffset;
+}
+
+function consumePrefixText(input, content, messages) {
+  if (!messages.length || (content && typeof content !== 'string')) return false;
   const parts = prefixMessageParts(messages);
-  if (!parts) return fallback();
+  if (!parts) return false;
   const expected = parts.join('');
-  if (!expected.trim()) {
-    if (content?.trim()) return fallback();
-    input.push(...prefix);
-    return;
-  }
+  if (!expected.trim()) return !content?.trim();
 
   const candidates = [...new Set([expected, parts.join(' ')].map(text => collapseWhitespace(text).normalized))];
   let start = input.length;
@@ -105,13 +101,34 @@ function replayPrefix(input, content, prefix) {
     actual = previous + actual;
     spaced = spaced ? `${previous}\n${spaced}` : previous;
     match = matchPrefixSuffix(actual, expected, candidates);
-    if (match < 0 && matchPrefixSuffix(spaced, expected, candidates) === 0) match = 0;
+    if (match < 0) {
+      const spacedMatch = matchPrefixSuffix(spaced, expected, candidates);
+      if (spacedMatch >= 0) match = originalTextOffset(input, start, spacedMatch);
+    }
   }
-  if (match < 0) return fallback();
+  if (match < 0) return false;
   input.length = start;
   const earlier = actual.slice(0, match);
   if (earlier) input.push({ role: 'assistant', content: earlier });
-  input.push(...prefix);
+  return true;
+}
+
+function replayPrefix(input, content, prefix) {
+  if (consumePrefixText(input, content, prefix.filter(item => item.type === 'message'))) {
+    input.push(...prefix);
+    return;
+  }
+  if (content) input.push({ role: 'assistant', content: inputContent(content) });
+  input.push(...prefix.filter(item => item.type !== 'message'));
+}
+
+function consumeMergedPrefix(input, content, signatures) {
+  // The host presents the visible text for a generation before its batch of tool calls.
+  // Match the entire signed text before replaying commentary at each original call boundary.
+  if (signatures.length < 2 || signatures.some(metadata => !metadata)) return false;
+  if (!signatures.slice(1).some(({ prefix }) => prefix.some(item => item.type === 'message'))) return false;
+  const messages = signatures.flatMap(({ prefix }) => prefix.filter(item => item.type === 'message'));
+  return consumePrefixText(input, content, messages);
 }
 
 function subscriptionToolJson(value) {
@@ -130,6 +147,7 @@ function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
         call_id: originalCallIds.get(message.tool_call_id) || message.tool_call_id,
         output: message.content,
       });
+      originalCallIds.delete(message.tool_call_id);
       continue;
     }
     if (message.role !== 'assistant') {
@@ -137,10 +155,14 @@ function inputFor(request, historyUpdates, updateRole, stringifyToolValue) {
       continue;
     }
     let content = message.content;
-    for (const call of message.tool_calls || []) {
-      const metadata = signatures.get(call.id);
+    const calls = message.tool_calls || [];
+    const metadataByCall = calls.map(() => signatures.next().value);
+    const merged = consumeMergedPrefix(input, content, metadataByCall);
+    for (const [index, call] of calls.entries()) {
+      const metadata = metadataByCall[index];
       if (metadata) {
-        replayPrefix(input, content, metadata.prefix);
+        if (merged) input.push(...metadata.prefix);
+        else replayPrefix(input, content, metadata.prefix);
         input.push(metadata.call);
         originalCallIds.set(call.id, metadata.call.call_id);
       } else {

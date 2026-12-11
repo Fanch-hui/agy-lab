@@ -739,6 +739,27 @@ function subscriptionInput(contents) {
   return requestFor({ model: 'gpt-6.2-sol', authType: 'siwc' }, { contents }, 'low').input;
 }
 
+test('isolates tool replay when successive turns reuse a host call ID', () => {
+  const first = providerReadCall(1, '{"path":"a"}');
+  const second = providerReadCall(2, '{"path":"b"}');
+  const stateA = { type: 'reasoning', encrypted_content: 'A' };
+  const stateB = { type: 'reasoning', encrypted_content: 'B' };
+  const turns = [
+    signedReadCall(first, [stateA]),
+    signedReadCall(second, [stateB]),
+    { functionCall: { name: 'read_file', args: { path: 'c' } } },
+  ];
+  const contents = turns.flatMap((part, index) => {
+    part.functionCall.id = 'reused';
+    return [{ role: 'model', parts: [part] }, readResult(['A', 'B', 'C'][index])];
+  });
+  assert.deepEqual(subscriptionInput(contents), [
+    stateA, first, providerResult(1, 'A'), stateB, second, providerResult(2, 'B'),
+    { type: 'function_call', call_id: 'reused', name: 'read_file', arguments: '{"path":"c"}' },
+    { type: 'function_call_output', call_id: 'reused', output: 'C' },
+  ]);
+});
+
 test('replays a reply that continued after a rejected tool call and preserves host text on mismatch', () => {
   const call = providerReadCall(1, '{}');
   const reasoning = { type: 'reasoning', encrypted_content: 'state' };
@@ -771,6 +792,25 @@ test('matches normalized commentary across provider fragments and host message b
   }
 });
 
+test('replays signed commentary across a split sentence and keeps earlier assistant text', () => {
+  const call = providerReadCall(1, '{}');
+  const commentary = providerMessage('Read A and B.', 'msg_1');
+  const earlier = 'I will use two tools.\n';
+  const contents = [
+    { role: 'model', parts: [{ text: earlier }] },
+    { role: 'model', parts: [{ text: 'Read A' }] },
+    { role: 'model', parts: [{ text: 'and B.' }, signedReadCall(call, [commentary])] },
+    readResult('{}'),
+  ];
+  assert.deepEqual(subscriptionInput(contents), [
+    { role: 'assistant', content: earlier }, commentary, call, providerResult(1, '{}'),
+  ]);
+  contents[1].parts[0].text = earlier + 'Read A';
+  assert.deepEqual(subscriptionInput(contents.slice(1)), [
+    { role: 'assistant', content: earlier }, commentary, call, providerResult(1, '{}'),
+  ]);
+});
+
 test('preserves each signed call and result when the host merges calls and omits commentary', () => {
   const first = providerReadCall(1, '{"path":"a.txt"}');
   const second = providerReadCall(2, '{"path":"b.txt"}');
@@ -783,6 +823,39 @@ test('preserves each signed call and result when the host merges calls and omits
   assert.deepEqual(subscriptionInput([{ role: 'model', parts }, readResult('file A'), readResult('file B')]), [
     { role: 'assistant', content: hostText }, reasoning, first, nextReasoning, second,
     providerResult(1, 'file A'), providerResult(2, 'file B'),
+  ]);
+});
+
+test('restores interleaved Responses commentary after the host merges parallel calls', async context => {
+  const first = providerReadCall(1, '{"path":"a.txt"}');
+  const second = providerReadCall(2, '{"path":"b.txt"}');
+  const original = [
+    { type: 'reasoning', encrypted_content: 'first state' },
+    providerMessage('Read A.\n', 'msg_1'), first,
+    { type: 'reasoning', encrypted_content: 'second state' },
+    providerMessage('Read B.', 'msg_2'), second,
+  ];
+  const sent = [];
+  mockUpstream(context, (_url, init) => {
+    sent.push(JSON.parse(init.body));
+    return Response.json({ status: 'completed', output: sent.length === 1
+      ? original
+      : [providerMessage('Done.', 'msg_final')] });
+  });
+  const connection = { baseUrl: 'https://compatible.example/v1', model: 'gpt-6.1-sol', wireApi: 'responses' };
+  const contents = [{ role: 'user', parts: [{ text: 'Read two files.' }] }];
+  const chunks = [];
+  await generateResponses({ connection, request: { contents }, onChunk: chunk => chunks.push(chunk) });
+  const calls = replyParts(chunks).filter(part => part.functionCall);
+  contents.push(
+    { role: 'model', parts: [{ text: 'First, get the files. Read A.\r\nRead B.' }, ...calls] },
+    readResult('File A'), readResult('File B'),
+  );
+  await generateResponses({ connection, request: { contents }, onChunk() {} });
+  assert.deepEqual(sent[1].input, [
+    { role: 'user', content: 'Read two files.' },
+    { role: 'assistant', content: 'First, get the files. ' },
+    ...original, providerResult(1, 'File A'), providerResult(2, 'File B'),
   ]);
 });
 
