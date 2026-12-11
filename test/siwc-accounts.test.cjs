@@ -163,3 +163,19 @@ test('an unreadable account is listed, skipped and removable without affecting t
   assert.equal(fs.existsSync(damaged.storageFile), false);
   assert.deepEqual(result.accounts.map(row => row.id), [other.id]);
 });
+
+test('switching during a refresh keeps the account identity and token together', async t => {
+  const { accounts, instances } = fixture(t);
+  const [first] = await accounts.add({ subject: 'one' });
+  const [, second] = await accounts.add({ subject: 'two' });
+  const gate = Promise.withResolvers();
+  const refreshing = [...instances.values()][0];
+  refreshing.getAccessToken = () => gate.promise;
+  const pending = accounts.getActiveCredentials();
+  accounts.setActive(second.id);
+  gate.resolve('refreshed-one');
+  assert.deepEqual(await pending, { accountId: first.id, email: 'one@example.test', accessToken: 'refreshed-one' });
+  assert.deepEqual(await accounts.getActiveCredentials(), {
+    accountId: second.id, email: 'two@example.test', accessToken: 'token-two',
+  });
+});

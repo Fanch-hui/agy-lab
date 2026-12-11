@@ -85,9 +85,7 @@ function createCliChatgpt(directory, {
     async getActiveCredentials(signal) {
       signal?.throwIfAborted();
       await ready(signal);
-      const active = accounts.getActiveAccount();
-      const accessToken = await accounts.getAccessToken(signal);
-      return { accessToken, accountId: active?.id, email: active?.email };
+      return accounts.getActiveCredentials(signal);
     },
     ready,
     openBrowser,

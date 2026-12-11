@@ -29,11 +29,11 @@ function writeError(response, status, message) {
   response.end(errorBody(status, message));
 }
 
-// The provider caches by prompt prefix and routes requests by this key. AGY's system prompt
-// and tools are largely the same across conversations and subagents, so one key per
-// connection and model lets a new conversation reuse the prefix an earlier one cached.
-function cacheKeyFor(connection) {
-  return `agy-lab-${digest(connection.id, connection.model)}`;
+// Subscription accounts share a public model slot. Keep private reasoning,
+// prompt state and provider routing keys scoped to the account used for this call.
+function connectionScope(connection) {
+  if (connection.authType !== 'siwc' || !connection.siwcAccountId) return connection.id;
+  return `siwc:${connection.id}:${connection.siwcAccountId}`;
 }
 
 function addReportedUsage(result, usage) {
@@ -111,11 +111,12 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
 // The subscription isolates tool definitions per session and uses local tool checks.
-async function cacheFor(connection, request, effort, stability, stabilityId, sessionId, requestType) {
-  const key = cacheKeyFor(connection);
+async function cacheFor(connection, request, effort, stability, scope, requestType) {
+  const { connectionId, stabilityId, sessionId } = scope;
+  const key = `agy-lab-${digest(connectionId, connection.model)}`;
   // Some providers route a conversation's calls to one cache only by a session header
   // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
-  const session = sessionId ? `agy-lab-${digest(connection.id, connection.model, sessionId)}` : undefined;
+  const session = sessionId ? `agy-lab-${digest(connectionId, connection.model, sessionId)}` : undefined;
   const plain = { request, cache: { key, session } };
   if (!stability) return plain;
   const subscription = connection.authType === 'siwc';
@@ -196,15 +197,17 @@ function createNativeRoute({
     const original = structuredClone(envelope.request || {});
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
-    const stabilityId = cliReferences ? `cli:${connection.id}` : connection.id;
+    const connectionId = connectionScope(connection);
+    const stabilityId = cliReferences ? `cli:${connectionId}` : connectionId;
     const retryFingerprint = () => digest(stabilityId, connection.model, variant.effort || '',
       variant.serviceTier || '', sessionId || '', original.contents || []);
     let signatureContext, prepared;
     try {
       signatureContext = await signatures.track({
-        connectionId: connection.id, sessionId: cliReferences ? original.sessionId : sessionId, cliReferences,
+        connectionId, sessionId: cliReferences ? original.sessionId : sessionId, cliReferences,
       }, original.contents);
-      prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId, envelope.requestType);
+      prepared = await cacheFor(connection, original, variant.effort, stability,
+        { connectionId, stabilityId, sessionId }, envelope.requestType);
     } catch (error) {
       if (controller.signal.aborted) return;
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);

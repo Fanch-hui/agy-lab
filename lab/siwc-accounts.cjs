@@ -118,12 +118,22 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
     const info = statusOf(active);
     return { id: active, ...(info.account?.email ? { email: info.account.email } : {}) };
   }
-  async function getAccessToken(signal) {
+  function requireActiveId() {
     const { active } = readIndex();
     if (active === null) throw new Error('请登录 ChatGPT。');
-    return auth(active).getAccessToken(signal);
+    return active;
   }
-  return { list, add, signIn, setActive, remove, getAccessToken, getActiveAccount };
+  async function getAccessToken(signal) {
+    return auth(requireActiveId()).getAccessToken(signal);
+  }
+  async function getActiveCredentials(signal) {
+    // Pin one index snapshot even if another process changes the active account mid-refresh.
+    const accountId = requireActiveId();
+    const email = statusOf(accountId).account?.email;
+    const accessToken = await auth(accountId).getAccessToken(signal);
+    return { accountId, email, accessToken };
+  }
+  return { list, add, signIn, setActive, remove, getAccessToken, getActiveAccount, getActiveCredentials };
 }
 
 module.exports = { createSiwcAccounts };

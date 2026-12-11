@@ -153,7 +153,12 @@ test('keeps SIWC and API key connections separate for the same model', async con
     assert.equal(current, signal);
     return 'test-oauth-token';
   });
+  context.mock.method(accounts, 'getActiveCredentials', async current => {
+    assert.equal(current, signal);
+    return { accountId: 'account-a', accessToken: 'test-oauth-token' };
+  });
   assert.deepEqual(await connections.resolveConnection(subscription.id, signal), {
+    siwcAccountId: 'account-a',
     id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, orchestratorContextTokens: 353000, apiKey: 'test-oauth-token',
   });
   let discoveryWait;

@@ -136,3 +136,61 @@ test('desktop Gemini REST cannot leak its key or malformed requests to Cloud Cod
   await proxy.close();
   assert.equal(fs.readFileSync(inventoryFile, 'utf8').includes(env.AGY_LAB_GM_KEY), false);
 });
+
+test('Gemini key handoff keeps visible history but isolates subscription state after account switches', async t => {
+  const { signatureFor } = require('../lab/responses-output.cjs');
+  const { requestFor } = require('../lab/responses.cjs');
+  const { PromptStability } = require('../lab/prompt-stability.cjs');
+  const connection = { id: 'abc', model: 'gpt-5.4', authType: 'siwc', baseUrl: 'https://api.openai.com/v1' };
+  const listConnections = () => [connection];
+  const slotTable = new SlotTable();
+  const sent = [];
+  let account = 'A';
+  const route = createNativeRoute({
+    listConnections, slotTable, signatures: new SignatureStore(), stability: new PromptStability(),
+    getConnection: async () => ({ ...connection, siwcAccountId: account, apiKey: 'test-' + account }),
+    async generate({ connection, request, cache, onChunk }) {
+      const payload = requestFor(connection, request, 'high', cache);
+      sent.push({ payload, session: cache.session, credential: connection.apiKey });
+      const call = { type: 'function_call', name: 'exit_plan_mode', call_id: 'handoff', arguments: '{}' };
+      const parts = sent.length === 1 ? [{
+        functionCall: { name: call.name, id: call.call_id, args: {} },
+        thoughtSignature: signatureFor(call, [{ type: 'reasoning', encrypted_content: 'private-A' }]),
+      }] : [{ text: 'done' }];
+      await onChunk({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }] });
+    },
+  });
+  const bridge = desktopGemini({ route, slotTable, listConnections });
+  const server = http.createServer(bridge.handler());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const env = bridge.environment('http://127.0.0.1:' + server.address().port);
+  const contents = [{ role: 'user', parts: [{ text: 'shared task' }] }];
+  async function send(name) {
+    const response = await fetch(env.AGY_LAB_GEMINI_API_URL + '/v1beta/models/agy-ext-abc-high:streamGenerateContent', {
+      method: 'POST', headers: { 'x-goog-api-key': env.AGY_LAB_GM_KEY },
+      body: JSON.stringify({ sessionId: '42', contents, tools: [{ functionDeclarations: [{ name }] }] }),
+    });
+    const data = await response.text();
+    assert.equal(response.status, 200, data);
+    return JSON.parse(data.trim().slice(6)).candidates[0].content;
+  }
+  contents.push(await send('exit_plan_mode'));
+  contents.push({ role: 'model', parts: [{ functionResponse: { id: 'handoff', name: 'exit_plan_mode', response: { ok: true } } }] });
+  account = 'B';
+  await send('enter_plan_mode');
+  account = 'A';
+  await send('exit_plan_mode');
+  const [first, switched, resumed] = sent;
+  assert.equal(switched.credential, 'test-B');
+  assert.match(JSON.stringify(switched.payload.input), /shared task/);
+  assert.doesNotMatch(JSON.stringify(switched.payload), /private-A/);
+  assert.deepEqual(switched.payload.tools.map(tool => tool.name), ['enter_plan_mode']);
+  assert.match(JSON.stringify(resumed.payload.input), /private-A/);
+  for (const get of [s => s.session, s => s.payload.prompt_cache_key]) {
+    assert.ok(get(first));
+    assert.notEqual(get(switched), get(first));
+    assert.equal(get(resumed), get(first));
+  }
+});

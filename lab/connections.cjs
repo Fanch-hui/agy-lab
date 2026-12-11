@@ -167,13 +167,10 @@ async function resolveConnection(id, signal) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType !== 'siwc') return getConnection(id);
-  let active = null;
-  try { active = accounts.getActiveAccount?.() || null; } catch { /* Test mocks may stub only getAccessToken. */ }
+  const { accountId, email, accessToken } = await accounts.getActiveCredentials(signal);
   return {
-    ...publicRow(row),
-    apiKey: await accounts.getAccessToken(signal),
-    ...(active?.id ? { siwcAccountId: active.id } : {}),
-    ...(active?.email ? { siwcAccountEmail: active.email } : {}),
+    ...publicRow(row), apiKey: accessToken, siwcAccountId: accountId,
+    ...(email ? { siwcAccountEmail: email } : {}),
   };
 }
 
