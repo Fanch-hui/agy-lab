@@ -70,6 +70,10 @@ jobs:
           test/updater.test.cjs
       - name: Test installation and binary patching
         working-directory: test
+        env:
+          # Match the installer and updater when Windows redirects progress output.
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: utf-8
         run: >-
           ${{ matrix.python }} -m unittest
           test_bundle_arm64 test_cli_arm64 test_installer test_installer_dependencies test_installer_node

@@ -519,11 +519,11 @@ function createZipWithPython(zipPath, files) {
 import json, sys, zipfile
 from pathlib import Path
 out = Path(sys.argv[1])
-entries = json.loads(sys.argv[2])
+entries = json.load(sys.stdin.buffer)
 with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     for name, content in entries:
         zf.writestr(name, content)
-`, zipPath, JSON.stringify(spec)]);
+`, zipPath], { input: JSON.stringify(spec) });
 }
 
 async function startServer(t, handler) {
