@@ -92,6 +92,35 @@ function writeFileBytes(file, content) {
     fs.renameSync(temp, file);
   } finally { fs.rmSync(temp, { force: true }); }
 }
+async function retireLoginFiles(files, action) {
+  const removed = [];
+  try {
+    for (const file of files) {
+      if (!file) continue;
+      const stat = statIfPresent(file);
+      if (!stat) continue;
+      const bytes = readFileRaw(file);
+      if (bytes === undefined) continue;
+      removeFile(file);
+      removed.push({ file, bytes, atime: stat.atimeMs / 1000, mtime: stat.mtimeMs / 1000 });
+    }
+    await action();
+  } catch (error) {
+    const rollbackErrors = [];
+    for (const { file, bytes, atime, mtime } of removed.reverse()) {
+      try {
+        writeFileBytes(file, bytes);
+        fs.utimesSync(file, atime, mtime);
+      } catch (failure) { rollbackErrors.push(failure); }
+    }
+    if (rollbackErrors.length) {
+      throw new Error('Google 账号操作失败，未能恢复原来的登录存储。', {
+        cause: new AggregateError([error, ...rollbackErrors]),
+      });
+    }
+    throw error;
+  }
+}
 function isTokenlessPayload(payload) {
   try {
     const data = JSON.parse(payload);
@@ -127,74 +156,90 @@ function createCompositeCredentialSlot({ keyring, filePath, keyringMarkerPath, u
     let readError;
     try { value = await kr.read(); } catch (error) { readError = error; }
     if (value !== undefined) {
-      let tokenless = false;
-      try { tokenless = isTokenlessPayload(kr.payloadOf(value)); } catch { /* Return malformed values for validation. */ }
-      if (!tokenless) return value;
+      try {
+        const profile = JSON.parse(kr.payloadOf(value));
+        if (profile && typeof profile === 'object' && !Array.isArray(profile) && profile.token !== null) return value;
+      } catch {
+        // The native reader tries its fallback when the keyring JSON cannot be decoded.
+        // Without a fallback, return the malformed value below so its format error is visible.
+      }
     }
     const fallback = fileValue(fp);
     if (fallback !== undefined) return fallback;
     if (readError) throw readError;
     return value;
   }
+  function setUnifiedFlag(enabled) {
+    if (enabled) writeFileBytes(unifiedFlagPath, '');
+    else removeFile(unifiedFlagPath);
+  }
+  async function activateSlot(previous, isUnified, removePreviousKeyring) {
+    // A locked fallback must stop the switch before exposing the replacement.
+    return retireLoginFiles([previous.fp], async () => {
+      setUnifiedFlag(isUnified);
+      try {
+        if (removePreviousKeyring) await previous.kr?.remove();
+      } catch (error) {
+        try { setUnifiedFlag(!isUnified); } catch (rollbackError) {
+          throw new Error('未能恢复原来的 Google 登录模式。', {
+            cause: new AggregateError([error, rollbackError]),
+          });
+        }
+        throw error;
+      }
+    });
+  }
   async function write(value) {
     const payload = keyring.payloadOf(value);
     const isUnified = isUnifiedPayload(payload);
-    const hadUnifiedFlag = Boolean(statIfPresent(unifiedFlagPath));
+    const switchingMode = isUnified !== Boolean(statIfPresent(unifiedFlagPath));
     const target = isUnified ? unified : regular;
     const other = isUnified ? regular : unified;
     if (isForceFileEnv(env)) {
       writeFileBytes(target.fp, payload);
-      if (isUnified !== hadUnifiedFlag) {
-        if (isUnified) writeFileBytes(unifiedFlagPath, '');
-        else removeFile(unifiedFlagPath);
-        removeFile(other.fp);
-      }
+      if (switchingMode) await activateSlot(other, isUnified, false);
       return;
     }
     await requireKeyring(target.kr);
-    if (isUnified !== hadUnifiedFlag && other.kr) await requireKeyring(other.kr);
+    if (switchingMode && other.kr) await requireKeyring(other.kr);
     let writeError;
-    try { await target.kr.write(value); } catch (error) { writeError = error; }
-    if (!writeError) {
-      removeFile(target.fp);
-    } else {
-      const previous = readFileRaw(target.fp);
-      writeFileBytes(target.fp, payload);
-      try {
-        await target.kr.remove();
-      } catch (error) {
-        if (previous !== undefined) writeFileBytes(target.fp, previous);
-        else removeFile(target.fp);
-        throw new Error(error.message || writeError.message, { cause: error });
-      }
-    }
-    if (isUnified !== hadUnifiedFlag) {
-      if (isUnified) writeFileBytes(unifiedFlagPath, '');
-      else removeFile(unifiedFlagPath);
-      if (other.kr) {
-        try {
-          await other.kr.remove();
-        } catch (error) {
-          if (hadUnifiedFlag) writeFileBytes(unifiedFlagPath, '');
-          else removeFile(unifiedFlagPath);
+    try {
+      // Stop on a locked file or marker before making the next keyring login visible.
+      await retireLoginFiles([target.fp, keyringMarkerPath], async () => {
+        try { await target.kr.write(value); } catch (error) {
+          writeError = error;
           throw error;
         }
-      }
-      removeFile(other.fp);
+        if (switchingMode) await activateSlot(other, isUnified, true);
+      });
+      return;
+    } catch (error) {
+      if (error !== writeError) throw error;
     }
-    if (!writeError) removeFile(keyringMarkerPath);
+    const previous = readFileRaw(target.fp);
+    writeFileBytes(target.fp, payload);
+    try {
+      await target.kr.remove();
+    } catch (error) {
+      if (previous !== undefined) writeFileBytes(target.fp, previous);
+      else removeFile(target.fp);
+      throw new Error(error.message || writeError.message, { cause: error });
+    }
+    if (switchingMode) await activateSlot(other, isUnified, true);
   }
   async function remove() {
     const hadUnifiedFlag = Boolean(statIfPresent(unifiedFlagPath));
-    if (!isForceFileEnv(env)) {
+    const fileOnly = isForceFileEnv(env);
+    if (!fileOnly) {
       await requireKeyring(keyring);
       if (hadUnifiedFlag && unifiedKeyring) await requireKeyring(unifiedKeyring);
+    }
+    // Clear the fallback first so a failed removal cannot expose a stale login.
+    await retireLoginFiles([filePath, unifiedFilePath, unifiedFlagPath], async () => {
+      if (fileOnly) return;
       await keyring.remove();
       if (hadUnifiedFlag && unifiedKeyring) await unifiedKeyring.remove();
-    }
-    removeFile(filePath);
-    removeFile(unifiedFilePath);
-    removeFile(unifiedFlagPath);
+    });
   }
   return {
     read, write, remove, payloadOf: keyring.payloadOf, valueFromPayload: keyring.valueFromPayload,
