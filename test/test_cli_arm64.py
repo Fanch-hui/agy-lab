@@ -70,3 +70,20 @@ class Arm64CliTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "不能更换 CLI 架构"):
                     install_cli.install(source, cli, None, None, portable=True, installed_version="1.5.26")
             self.assertEqual(installed.read_bytes(), original)
+
+    def test_macos_update_preserves_an_installed_intel_cli(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "platform", "darwin"):
+            root = Path(directory)
+            cli = root / "cli"
+            (cli / "bin").mkdir(parents=True)
+            source = root / "antigravity"
+            source.write_bytes(bytes.fromhex("cffaedfe0c000001"))
+            installed = cli / "bin" / "agy"
+            intel = bytes.fromhex("cffaedfe07000001")
+            installed.write_bytes(intel)
+            (cli / "install.json").write_text('{"product":"Antigravity Lab CLI"}')
+            self.assertIsNone(bundle_cli.google_login_target(installed, "1.5.27"))
+            with patch.object(install_cli, "check_node"), patch.object(install_cli, "check_cli", return_value="1.5.27"):
+                with self.assertRaisesRegex(RuntimeError, r"不能更换 CLI 架构.*x64"):
+                    install_cli.install(source, cli, None, None, portable=True, installed_version="1.5.27")
+            self.assertEqual(installed.read_bytes(), intel)

@@ -176,14 +176,24 @@ X64_INPUT_SHA256 = {
 }
 
 
-def cli_platform(binary):
+MACHO_CLI_ARCH = {
+    bytes.fromhex("cffaedfe07000001"): "x64",
+    bytes.fromhex("cffaedfe0c000001"): "arm64",
+}
+
+
+def cli_header(binary):
     with binary.open("rb") as stream:
-        header = stream.read(8)
+        return stream.read(8)
+
+
+def cli_platform(binary):
+    header = cli_header(binary)
     if header.startswith(b"MZ"):
         return "win32"
     if header.startswith(b"\x7fELF"):
         return "linux"
-    if header == bytes.fromhex("cffaedfe0c000001"):
+    if header in MACHO_CLI_ARCH:
         return "darwin"
     return None
 
@@ -195,7 +205,7 @@ def cli_arch(binary):
     if target == "linux":
         return elf_arch(binary)
     if target == "darwin":
-        return "arm64"
+        return MACHO_CLI_ARCH.get(cli_header(binary))
     return None
 
 
@@ -231,7 +241,9 @@ def identify_foreign_cli(binary, versions):
 def google_login_target(binary, version):
     target = cli_platform(binary)
     if target == "darwin":
-        return "darwin" if sys.platform == "darwin" and version in MACOS_CLI_LAYOUTS else None
+        if sys.platform == "darwin" and cli_arch(binary) == "arm64" and version in MACOS_CLI_LAYOUTS:
+            return "darwin"
+        return None
     if target in ("win32", "linux") and verified_cli_variant(target, version, sha256_file(binary)):
         return target
     return None
