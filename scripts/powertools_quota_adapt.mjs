@@ -640,51 +640,65 @@ function patchPanels(src, replaceOnce) {
           proxy_conflict:text('分流代理无法自动读取本机 Codex','Split proxy prevents reading local Codex'),
         };
         const bridgeHint=labChatgptData?.bridgeEnabled?bridgeNoteMap[labChatgptData?.bridgeStatus]:'';
-        const quotaCell=(label,win,localWin,isFiveHour,acct)=>{
+        const renderChatgptPill=(lbl,win,isFiveHour,acct)=>{
           const hasPct=Number.isFinite(win?.remainingFraction);
-          const frac=hasPct?win.remainingFraction:null;
-          const resetMs=win?.resetsAt?win.resetsAt*1000:null;
-          const totalTok=(localWin?.inputTokens||0)+(localWin?.outputTokens||0);
-          const reqs=localWin?.requests||0;
-          const rightVal=hasPct?\`\${(frac*100).toFixed(1)}%\`:(isFiveHour&&acct.limitHitAt?text('已触达限额','Limit hit'):'-');
-          const rightStyle=isFiveHour&&acct.limitHitAt&&!hasPct?{color:'var(--error)'}:undefined;
-          const fillBg=frac!=null?(frac<0.1?'var(--error)':frac<0.25?'var(--warning)':undefined):(isFiveHour&&acct.limitHitAt?'var(--error)':undefined);
-          const fillW=frac!=null?Math.max(0,Math.min(1,frac))*100:0;
-          const rightFoot=resetMs?fmtLabReset(resetMs)
-            :(isFiveHour&&acct.codexAccountMismatch?text('本机 Codex 为其他账号','Local Codex: other account')
-              :text(isFiveHour?'本机近 5 小时':'本机近 7 天',isFiveHour?'Local 5h':'Local 7d'));
-          return h('div',{key:label,className:'pt-quota'},
-            h('div',{className:'pt-row'},
-              h('span',null,t(label)),
-              h('span',{className:'font-medium tabular-nums',style:rightStyle},rightVal)),
-            h('div',{className:'pt-bar'},h('div',{className:'pt-fill',style:{width:\`\${fillW}%\`,background:fillBg}})),
-            h('div',{className:'pt-row'},
-              h('span',{className:'pt-estimate'},
-                h('span',{className:'inline-flex items-center gap-1'},icon('token',14),reqs>0?n(totalTok):'-'),
-                reqs>0&&h('span',null,\`\${reqs} \${text('次','req')}\`)),
-              h('span',{className:'pt-muted'},rightFoot)));
+          if(hasPct){
+            const frac=win.remainingFraction;
+            const pct=Math.max(0,Math.min(100,Math.round(frac*100)));
+            const tone=frac<0.1?'critical':frac<0.25?'warning':'ok';
+            const resetMs=win?.resetsAt?win.resetsAt*1000:null;
+            const tip=resetMs?text(\`\${lbl} 剩余 \${pct}% · \${fmtLabReset(resetMs)} 重置\`,\`\${lbl} \${pct}% · resets \${fmtLabReset(resetMs)}\`):'';
+            return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':tone,'data-pt-tip':tip||undefined},
+              h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),
+              h('span',null,\`\${pct}%\`),
+              h('span',{className:'pt-ov-qpill-bar',style:{width:\`\${pct}%\`}}));
+          }
+          if(isFiveHour&&acct.limitHitAt){
+            return h('span',{key:lbl,className:'pt-ov-qpill','data-tone':'critical','data-pt-tip':text('已触达 5 小时限额','5-hour limit reached')},
+              h('span',{className:'pt-muted',style:{fontSize:10.5}},lbl),
+              h('span',null,text('限额','Limit')));
+          }
+          return null;
         };
-        return h('div',{className:'pt-stack','data-testid':'agy-lab-chatgpt-quota-section'},
-          h('div',{className:'pt-row',style:{minHeight:28,padding:'0 2px'}},
-            h('h2',{className:'pt-section-title'},text('ChatGPT 订阅','ChatGPT Subscription')),
-            h('div',{className:'pt-toolbar',style:{gap:8}},
-              bridgeHint&&h('span',{className:'pt-muted',style:{fontSize:11.5}},bridgeHint),
-              h(Uy,{variant:'ghost',size:'sm',type:'button','data-testid':'agy-lab-chatgpt-open-usage',onClick:()=>{env.openCodexUsage?.();}},
-                h('span',null,text('官网用量','Usage')),icon('open_in_new',13)))),
-          ...sorted.map(acct=>{
-            const srcBadge=acct.source==='wham-oauth'?text('实时额度','Live quota')
-              :acct.source==='codex-bridge'?text('本机 Codex','Local Codex')
-                :acct.source==='siwc-header'?'SIWC'
-                  :text('本机统计','Local');
-            const titleNode=h('div',{style:{display:'flex',alignItems:'center',gap:8,flexWrap:'wrap'}},
-              h('h2',null,acct.email||text('ChatGPT 账号','ChatGPT Account')),
-              acct.active&&h('span',{className:'pt-acct-pill','data-tone':'active'},text('当前','Active')),
-              acct.planLabel&&h('span',{className:'pt-acct-pill'},acct.planLabel));
-            const rightNode=h('span',{className:'pt-muted',style:{fontSize:11.5}},srcBadge);
-            return card(titleNode,h('div',{className:'pt-grid2'},
-              quotaCell('周限额',acct.weekly,acct.localUsage?.window7d,false,acct),
-              quotaCell('5 小时限额',acct.fiveHour,acct.localUsage?.window5h,true,acct)),rightNode);
-          }));
+        const renderChatgptQuota=acct=>{
+          const pills=[renderChatgptPill(text('周','7d'),acct.weekly,false,acct),renderChatgptPill('5h',acct.fiveHour,true,acct)].filter(Boolean);
+          return pills.length
+            ?h('span',{className:'pt-ov-quota-pills',style:{flexDirection:'column',alignItems:'flex-start'}},...pills)
+            :h('span',{className:'pt-muted'},'-');
+        };
+        const renderChatgptUsage=acct=>{
+          const w7=acct.localUsage?.window7d,w5=acct.localUsage?.window5h;
+          const req7=w7?.requests||0,req5=w5?.requests||0;
+          if(!req7&&!req5)return h('span',{className:'pt-muted'},'-');
+          const tok7=(w7?.inputTokens||0)+(w7?.outputTokens||0),tok5=(w5?.inputTokens||0)+(w5?.outputTokens||0);
+          return h('div',null,
+            h('div',null,req7>0?\`\${n(tok7)} · \${req7} \${text('次','req')}\`:'-'),
+            req5>0&&h('div',{className:'pt-muted',style:{fontSize:11}},\`5h \${n(tok5)} · \${req5} \${text('次','req')}\`));
+        };
+        const rightActions=h('div',{className:'pt-toolbar',style:{gap:8}},
+          bridgeHint&&h('span',{className:'pt-muted',style:{fontSize:11.5}},bridgeHint),
+          h(Uy,{variant:'ghost',size:'sm',type:'button','data-testid':'agy-lab-chatgpt-open-usage',onClick:()=>{env.openCodexUsage?.();}},
+            h('span',null,text('官网用量','Usage')),icon('open_in_new',13)));
+        return h('div',{'data-testid':'agy-lab-chatgpt-quota-section'},
+          card(text(\`ChatGPT 订阅 (\${sorted.length})\`,\`ChatGPT Subscription (\${sorted.length})\`),
+            h('div',{className:'pt-table-wrap','data-testid':'agy-lab-chatgpt-accounts-quota'},
+              h('table',{className:'pt-table'},
+                h('thead',null,h('tr',null,
+                  h('th',null,text('账号','Account')),
+                  h('th',null,text('额度','Quota')),
+                  h('th',{className:'numeric'},text('近 7 天本机用量','Local 7d usage')))),
+                h('tbody',null,...sorted.map(acct=>h('tr',{key:acct.accountId||acct.email,'data-testid':\`agy-lab-chatgpt-row-\${acct.accountId||acct.email}\`},
+                  h('td',null,
+                    h('div',{style:{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}},
+                      h('span',{style:{fontWeight:'var(--agy-fw-medium,500)'}},acct.email||text('ChatGPT 账号','ChatGPT Account')),
+                      acct.active&&h('span',{className:'pt-acct-pill','data-tone':'active'},text('当前','Active')),
+                      acct.planLabel&&h('span',{className:'pt-acct-pill'},acct.planLabel)),
+                    acct.quotaAuthError
+                      ?h('div',{style:{fontSize:11,marginTop:2,color:'var(--error)'}},acct.quotaAuthError)
+                      :(acct.codexAccountMismatch&&h('div',{className:'pt-muted',style:{fontSize:11,marginTop:2}},text('本机 Codex 为其他账号','Local Codex: other account')))),
+                  h('td',null,renderChatgptQuota(acct)),
+                  h('td',{className:'numeric'},renderChatgptUsage(acct))))))),
+            rightActions));
       };
       const labSectionTitle=globalThis.__agyLabManaged&&!isRemoteSsh&&labGoogleAccounts.length>1
         ?text('当前 Google 账号','Current Google account')

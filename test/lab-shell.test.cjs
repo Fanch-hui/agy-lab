@@ -326,6 +326,50 @@ test('ChatGPT accounts fetch and save subscription models in place without showi
   accounts.destroy();
 });
 
+test('ChatGPT accounts render in the unified Google-style table with compact quota pills', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const api = {
+    siwcAccounts: async () => [
+      { id: 'acct-a', active: true, sharing: true, status: 'connected', account: { email: 'a@example.test' } },
+      { id: 'acct-b', active: false, sharing: true, status: 'connected', account: { email: 'b@example.test' } },
+    ],
+    siwcQuota: async () => ({
+      bridgeEnabled: false,
+      accounts: [
+        {
+          accountId: 'acct-a', planLabel: 'Plus', quotaAuthStatus: 'connected',
+          weekly: { remainingFraction: 0.84, resetsAt: 1797545760 },
+          fiveHour: { remainingFraction: 0.14, resetsAt: 1797017280 },
+          localUsage: { window7d: { inputTokens: 31_000_000, outputTokens: 0, requests: 106 }, window5h: { inputTokens: 5_000_000, outputTokens: 0, requests: 12 } },
+        },
+        {
+          accountId: 'acct-b', planLabel: 'Pro Lite', quotaAuthStatus: 'connected',
+          weekly: { remainingFraction: 0 }, fiveHour: null, limitHitAt: 1797000000000,
+          localUsage: { window7d: { inputTokens: 7_800_000, outputTokens: 0, requests: 44 }, window5h: { inputTokens: 0, outputTokens: 0, requests: 0 } },
+        },
+      ],
+    }),
+  };
+  run('lab-panel-chatgpt.js');
+  const panel = sandbox.__agyLabUi.mountChatgptAccounts(document.body, { api, lang: 'zh-CN', includeModels: false });
+  await new Promise(setImmediate);
+
+  const table = findNode(document.body, node => node.dataset.testid === 'agy-lab-chatgpt-accounts-quota');
+  assert.ok(table, 'renders unified quota table');
+  const rowA = findNode(table, node => node.dataset.testid === 'agy-lab-chatgpt-row-acct-a');
+  const rowB = findNode(table, node => node.dataset.testid === 'agy-lab-chatgpt-row-acct-b');
+  assert.match(rowA.textContent, /a@example\.test/);
+  assert.match(rowA.textContent, /Plus/);
+  assert.match(rowA.textContent, /周84%/);
+  assert.match(rowA.textContent, /5h14%/);
+  assert.match(rowA.textContent, /31M · 106 次/);
+  assert.match(rowB.textContent, /Pro Lite/);
+  assert.match(rowB.textContent, /周0%/);
+  assert.match(rowB.textContent, /5h限额/);
+  assert.equal(findNode(document.body, node => String(node.className || '').includes('agy-lab-qgrid')), undefined);
+  panel.destroy();
+});
+
 test('ChatGPT account changes lock and invalidate the subscription model picker', async () => {
   const { sandbox, run, document } = rendererFixture();
   const accountsFor = active => ['account-a', 'account-b'].map(id => ({
