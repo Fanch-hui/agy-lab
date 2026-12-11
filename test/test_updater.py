@@ -379,6 +379,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             with patch.object(update_build.sys, "platform", "win32"), \
                  patch.object(update_build, "PROJECT_ROOT", lab.parent), \
                  patch.object(update_build, "source_version", return_value="2.38.0"), \
+                 patch.object(update_build, "native_architecture", return_value="x64"), \
                  patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch="x64": server if arch == "x64" else None) as resolve_server, \
                  patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
                  patch.object(update_build.subprocess, "run", side_effect=fake_run):
@@ -388,7 +389,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "未内置 WSL 助手"):
                     update_build.update_build(source, root / "cache", root / "missing", ssh=False, wsl=True)
 
-            self.assertEqual(resolve_server.call_count, 3)
+            self.assertEqual(resolve_server.call_count, 4)
             for command in commands:
                 self.assertEqual(command[command.index("--linux-server") + 1], str(server))
             self.assertIn("--no-ssh", commands[0])
@@ -399,6 +400,42 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual((ssh_only["ssh"], ssh_only["wsl"]), (True, False))
             self.assertTrue((root / "wsl").is_dir())
             self.assertFalse((root / "missing").exists())
+
+    def test_emulated_windows_wsl_update_builds_with_the_native_companion(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            lab = root / "bundle" / "lab"
+            lab.mkdir(parents=True)
+            for name in bundle_base.WSL_HELPER_FILES:
+                (lab / name).touch()
+            servers = {arch: root / f"language_server-linux-{arch}" for arch in ("x64", "arm64")}
+
+            def fake_run(cmd, **_kwargs):
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with patch.object(update_build.sys, "platform", "win32"), \
+                 patch.object(update_build, "PROJECT_ROOT", lab.parent), \
+                 patch.object(update_build, "source_version", return_value="2.39.0"), \
+                 patch("platform_windows.detect_source_arch", return_value="x64"), \
+                 patch.object(update_build, "native_architecture", return_value="arm64") as native_arch, \
+                 patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch: servers.get(arch)), \
+                 patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
+                 patch.object(update_build.subprocess, "run", side_effect=fake_run) as build:
+                info = update_build.update_build(root / "official", root / "cache", root / "wsl",
+                                                 ssh=False, wsl=True, preferred_wsl_arch="arm64")
+                native_arch.assert_not_called()
+                command = build.call_args.args[0]
+                self.assertEqual(info["arch"], "x64")
+                self.assertTrue(info["wsl"])
+                self.assertEqual(command[command.index("--linux-server") + 1], str(servers["x64"]))
+                self.assertEqual(command[command.index("--linux-server-arm64") + 1], str(servers["arm64"]))
+                del servers["arm64"]
+                with self.assertRaisesRegex(RuntimeError, "Linux arm64"):
+                    update_build.update_build(root / "official", root / "cache", root / "missing",
+                                              ssh=True)
+                native_arch.assert_called_once_with("Windows")
+                build.assert_called_once()
 
     def test_windows_arm64_ssh_only_update_accepts_x64_server(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -416,6 +453,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             with patch.object(update_build.sys, "platform", "win32"), \
                  patch.object(update_build, "source_version", return_value="2.39.0"), \
                  patch("platform_windows.detect_source_arch", return_value="arm64"), \
+                 patch.object(update_build, "native_architecture", return_value="arm64"), \
                  patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch="x64": x64_server if arch == "x64" else None), \
                  patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
                  patch.object(update_build.subprocess, "run", side_effect=fake_run):

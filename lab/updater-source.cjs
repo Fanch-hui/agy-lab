@@ -7,7 +7,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { createHash } = require('node:crypto');
 const { downloadVerifiedFile, extractZipSafely, releaseHasLinuxServer } = require('./update-core.cjs');
+const LINUX_SERVER_HASHES = require('./linux-server-hashes.json');
 
 const execFileAsync = promisify(execFile);
 const DISPLAY_NAME = 'Antigravity Lab';
@@ -174,6 +176,11 @@ async function readMacPlistInfo(plistPath) {
   }
 }
 
+function detectWindowsHostArch(systemRoot = process.env.SystemRoot) {
+  // An emulated x64 process sees x64 CPU info, but the installed kernel is native.
+  return systemRoot ? detectBinaryArch(path.join(systemRoot, 'System32', 'ntoskrnl.exe'), 'win32') : null;
+}
+
 function detectBinaryArch(filePath, platform) {
   let fd;
   try {
@@ -217,10 +224,11 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
     const plist = path.join(resolved, 'Contents', 'Info.plist');
     if (!rawFs.existsSync(asar) || !fs.existsSync(plist)) return null;
     const info = await readMacPlistInfo(plist);
-    if (!info || info.bundleId !== 'com.google.antigravity' || !info.version) return null;
+    if (!info || info.bundleId !== 'com.google.antigravity' || !info.version ||
+        readAsarPackageVersion(asar) !== info.version) return null;
     const server = path.join(resolved, 'Contents', 'Resources', 'bin', 'language_server');
     const arch = detectBinaryArch(server, platform);
-    return { path: resolved, version: info.version, ...(arch ? { arch } : {}) };
+    return arch ? { path: resolved, version: info.version, arch } : null;
   }
   const exe = path.join(resolved, platform === 'win32' ? 'Antigravity.exe' : 'antigravity');
   const asar = path.join(resolved, 'resources', 'app.asar');
@@ -229,7 +237,7 @@ async function inspectOfficialSource(candidate, platform = process.platform) {
   const version = readAsarPackageVersion(asar);
   if (!version) return null;
   const arch = detectBinaryArch(server, platform);
-  return { path: resolved, version, ...(arch ? { arch } : {}) };
+  return arch ? { path: resolved, version, arch } : null;
 }
 
 function sourceCandidates({ savedSourcePath, platform = process.platform, env = process.env, homeDir = os.homedir() } = {}) {
@@ -250,7 +258,10 @@ function sourceCandidates({ savedSourcePath, platform = process.platform, env = 
         try { candidates.push(path.dirname(fs.realpathSync(bin))); } catch { candidates.push(dir); }
       }
     }
-    candidates.push('/opt/Antigravity', '/opt/antigravity', path.join(homeDir, '.local', 'opt', 'Antigravity'));
+    candidates.push('/opt/Antigravity', '/opt/antigravity', '/opt/Antigravity-x64', '/opt/Antigravity-arm64');
+    for (const name of ['Antigravity', 'Antigravity-x64', 'Antigravity-arm64']) {
+      candidates.push(path.join(homeDir, '.local', 'opt', name));
+    }
   }
   return [...new Set(candidates.filter(Boolean))];
 }
@@ -261,7 +272,7 @@ async function findLocalSource(options = {}) {
   for (const candidate of sourceCandidates(options)) {
     const inspected = await inspectOfficialSource(candidate, platform);
     if (!inspected) continue;
-    if (!expectedArch || !inspected.arch || inspected.arch === expectedArch) return inspected;
+    if (!expectedArch || inspected.arch === expectedArch) return inspected;
     fallback ||= inspected;
   }
   return fallback;
@@ -319,7 +330,7 @@ async function launchOfficialSource(sourcePath, platform = process.platform, { r
   await run('/usr/bin/open', [inspected.path], { timeout: 15000 });
 }
 
-function requiredLinuxServerArches(buildInfo, labDir, release = null, targetVersion = null) {
+function requiredLinuxServerArches(buildInfo, labDir, release = null, targetVersion = null, wslArch = buildInfo.arch) {
   const metadata = readJsonSafe(path.join(labDir, 'linux-server.json'));
   let installedArches = [];
   if (metadata?.servers && typeof metadata.servers === 'object') installedArches = Object.keys(metadata.servers);
@@ -329,12 +340,9 @@ function requiredLinuxServerArches(buildInfo, labDir, release = null, targetVers
     const other = buildInfo.arch === 'arm64' ? 'x64' : 'arm64';
     return installedArches.includes(other) || releaseHasLinuxServer(release, other, targetVersion) ? [other] : [];
   }
-  if (buildInfo.platform === 'win32' && !buildInfo.ssh && buildInfo.wsl) {
-    return [buildInfo.arch === 'arm64' ? 'arm64' : 'x64'];
-  }
   const arches = new Set();
   if (buildInfo.platform === 'win32' && buildInfo.wsl) {
-    arches.add(buildInfo.arch === 'arm64' ? 'arm64' : 'x64');
+    arches.add(wslArch === 'arm64' ? 'arm64' : 'x64');
   }
   for (const arch of installedArches) {
     if (arch === 'x64' || arch === 'arm64') arches.add(arch);
@@ -350,14 +358,29 @@ function requiredLinuxServerArches(buildInfo, labDir, release = null, targetVers
   return [...arches];
 }
 
-function findCachedLinuxServer(cacheDir, agVersion, arch = 'x64') {
-  if (!cacheDir || !agVersion || !['x64', 'arm64'].includes(arch)) return null;
-  const candidate = path.join(cacheDir, 'linux-server', agVersion, `language_server-linux-${arch}`);
-  try {
-    return fs.statSync(candidate).size > 0 ? candidate : null;
-  } catch {
-    return null;
-  }
+function createCachedLinuxServerFinder(hashes = LINUX_SERVER_HASHES) {
+  const verified = new Map();
+  const token = stat => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  return async function findCachedLinuxServer(cacheDir, agVersion, arch) {
+    const versions = hashes[arch];
+    const expected = versions && Object.hasOwn(versions, agVersion) && versions[agVersion];
+    if (!cacheDir || !expected) return null;
+    const candidate = path.join(cacheDir, 'linux-server', agVersion, `language_server-linux-${arch}`);
+    try {
+      const stat = await fs.promises.stat(candidate, { bigint: true });
+      if (!stat.isFile()) return null;
+      const before = token(stat);
+      if (verified.get(candidate) === before) return candidate;
+      const hash = createHash('sha256');
+      for await (const bytes of fs.createReadStream(candidate)) hash.update(bytes);
+      const after = token(await fs.promises.stat(candidate, { bigint: true }));
+      if (before !== after || hash.digest('hex') !== expected) return null;
+      verified.set(candidate, before);
+      return candidate;
+    } catch {
+      return null;
+    }
+  };
 }
 
 function canWriteTarget(targetPath) {
@@ -508,11 +531,12 @@ function writeUpdaterPrefs(userData, patch) {
 module.exports = {
   DISPLAY_NAME,
   canWriteTarget,
+  createCachedLinuxServerFinder,
   detectBinaryArch,
   detectTargetPath,
+  detectWindowsHostArch,
   ensurePython,
   extractZipSafely,
-  findCachedLinuxServer,
   findLocalSource,
   findPython,
   fingerprintOfficialSource,

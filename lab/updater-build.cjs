@@ -57,7 +57,7 @@ async function buildFromZip({
 
   signal.throwIfAborted();
   onBuilding();
-  const pythonCmd = await pythonEnsurer({ cacheDir, platform, fetchImpl, signal, allowLoopback });
+  const pythonCmd = await pythonEnsurer({ cacheDir, platform, arch: expected.arch, fetchImpl, signal, allowLoopback });
   signal.throwIfAborted();
   const extracted = await zipExtractor(pythonCmd, zipPath, path.join(workDir, 'src'));
   verifyExtractedLabVersion(extracted, expected.labVersion);
@@ -74,6 +74,7 @@ async function buildFromZip({
     ...proxyEnv,
     // Older build scripts ignore this variable, unlike a new command-line flag.
     AGY_LAB_UPDATE_CURRENT_ARCH: expected.arch,
+    AGY_LAB_UPDATE_WSL_ARCH: evaluation.wslArch || '',
     ...(oauthTempFile ? { AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE: oauthTempFile } : {}),
   };
   const buildArgs = [

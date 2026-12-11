@@ -62,12 +62,15 @@ test('ARM64 Python cache and Linux server requirements follow the installed arch
   assert.deepEqual(sourceMod.requiredLinuxServerArches(linux, labDir), ['arm64']);
   assert.deepEqual(sourceMod.requiredLinuxServerArches({ ...linux, ssh: false }, labDir), []);
   const windows = { platform: 'win32', arch: 'arm64', ssh: false, wsl: true };
-  assert.deepEqual(sourceMod.requiredLinuxServerArches(windows, labDir), ['arm64']);
+  assert.deepEqual(sourceMod.requiredLinuxServerArches(windows, labDir), ['arm64', 'x64']);
   const server = path.join(cache, 'linux-server', '2.39.0', 'language_server-linux-arm64');
   fs.mkdirSync(path.dirname(server), { recursive: true });
   fs.writeFileSync(server, 'server');
-  assert.equal(sourceMod.findCachedLinuxServer(cache, '2.39.0', 'arm64'), server);
-  assert.equal(sourceMod.findCachedLinuxServer(cache, '2.39.0', 'x64'), null);
+  const findCached = sourceMod.createCachedLinuxServerFinder({ arm64: { '2.39.0': sha256('server') } });
+  assert.equal(await findCached(cache, '2.39.0', 'arm64'), server);
+  assert.equal(await findCached(cache, '2.39.0', 'x64'), null);
+  fs.writeFileSync(server, 'broken');
+  assert.equal(await findCached(cache, '2.39.0', 'arm64'), null);
   const python = path.join(cache, 'python', 'python-3.11.18-20261026-linux-arm64', 'bin', 'python3');
   fs.mkdirSync(path.dirname(python), { recursive: true });
   fs.writeFileSync(python, '#!/bin/sh\nprintf "True\\n"\n', { mode: 0o755 });
@@ -207,6 +210,61 @@ test('source discovery prefers the installed architecture and retains a mismatch
     { path: arm64, version: '2.39.0', arch: 'arm64' });
 });
 
+test('source discovery skips an incomplete saved source and finds a named ARM64 Linux installation', async t => {
+  const root = makeTempDir(t);
+  const saved = path.join(root, 'saved');
+  const arm64 = path.join(root, '.local', 'opt', 'Antigravity-arm64');
+  makeOfficialSource(saved, 'linux', 'arm64');
+  makeOfficialSource(arm64, 'linux', 'arm64');
+  fs.truncateSync(path.join(saved, 'resources', 'bin', 'language_server'), 4);
+  assert.equal(await sourceMod.inspectOfficialSource(saved, 'linux'), null);
+  const inspected = await sourceMod.findLocalSource({
+    platform: 'linux', homeDir: root, env: {}, savedSourcePath: saved, expectedArch: 'arm64',
+  });
+  assert.deepEqual(inspected, { path: arm64, version: '2.39.0', arch: 'arm64' });
+});
+
+test('Windows WSL updates choose the native kernel architecture with a desktop running under emulation', async t => {
+  const root = makeTempDir(t);
+  const labDir = path.join(root, 'lab');
+  const userData = path.join(root, 'user');
+  const kernel = path.join(root, 'System32', 'ntoskrnl.exe');
+  fs.mkdirSync(labDir);
+  fs.mkdirSync(path.dirname(kernel));
+  fs.writeFileSync(path.join(labDir, 'build-info.json'), JSON.stringify({
+    labVersion: '1.2.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'x64', ssh: false, wsl: true,
+  }));
+  const release = {
+    labVersion: '1.2.1',
+    supportedAntigravity: { 'win32-x64': ['2.39.0'] },
+    sshServerVersion: '2.39.0',
+    assets: { [core.DESKTOP_ASSETS.full]: { sha256: 'a'.repeat(64) } },
+  };
+  let detail;
+  const updater = createDesktopUpdater({
+    labDir, platform: 'win32', getUserData: () => userData, getAppPath: () => root,
+    sourceFinder: async () => ({ path: root, version: '2.39.0', arch: 'x64' }),
+    windowsHostArch: () => sourceMod.detectWindowsHostArch(root),
+    fetchImpl: async () => Response.json(release),
+    targetDetector: () => ({ path: root }),
+    dialogs: { showManualRequired: async (_release, message) => { detail = message; } },
+  });
+  fs.writeFileSync(kernel, binaryHeader('win32', 'arm64'));
+  const emulated = await updater.checkForUpdates();
+  assert.equal(emulated.wslArch, 'arm64');
+  assert.equal(emulated.sshServerMismatch, true);
+  await updater.applyUpdate();
+  assert.match(detail, /Linux arm64.*保留 WSL/);
+  release.sshServerArm64Version = '2.39.0';
+  assert.equal((await updater.checkForUpdates()).sshServerMismatch, false);
+
+  delete release.sshServerArm64Version;
+  fs.writeFileSync(kernel, binaryHeader('win32', 'x64'));
+  const native = await updater.checkForUpdates();
+  assert.equal(native.wslArch, 'x64');
+  assert.equal(native.sshServerMismatch, false);
+});
+
 test('Windows ARM64 SSH-only does not require an unused ARM64 server', t => {
   const labDir = makeTempDir(t);
   fs.writeFileSync(path.join(labDir, 'linux-server.json'), JSON.stringify({ servers: { x64: {} } }));
@@ -278,6 +336,7 @@ test('desktop updater uses cached mandatory servers without downloading unavaila
     fs.writeFileSync(path.join(cache, `language_server-linux-${cached}`), 'fixture');
     const updater = createDesktopUpdater({
       labDir, platform, getUserData: () => userData,
+      cachedServerFinder: sourceMod.createCachedLinuxServerFinder({ [cached]: { '2.39.0': sha256('fixture') } }),
       sourceFinder: async options => {
         assert.equal(options.expectedArch, arch);
         return { path: '/official', version: '2.39.0', arch };
@@ -313,13 +372,17 @@ test('Linux SSH updates obtain a missing companion for the source version', asyn
     fs.writeFileSync(path.join(labDir, 'linux-server.json'), JSON.stringify(linuxMetadata));
     const updater = createDesktopUpdater({
       labDir, platform: 'linux', getUserData: () => userData,
+      cachedServerFinder: sourceMod.createCachedLinuxServerFinder({ [other]: { '2.39.0': sha256('fixture') } }),
       sourceFinder: async () => ({ path: '/official', version: '2.39.0', arch }),
       fetchImpl: async () => Response.json(release),
     });
     assert.equal((await updater.checkForUpdates()).asset.name, core.DESKTOP_ASSETS.full, arch);
     const dir = path.join(userData, 'updater-cache', 'linux-server', '2.39.0');
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `language_server-linux-${other}`), 'fixture');
+    const cached = path.join(dir, `language_server-linux-${other}`);
+    fs.writeFileSync(cached, 'corrupt');
+    assert.equal((await updater.checkForUpdates()).asset.name, core.DESKTOP_ASSETS.full, arch);
+    fs.writeFileSync(cached, 'fixture');
     assert.equal((await updater.checkForUpdates()).asset.name, core.DESKTOP_ASSETS.lite, arch);
   }
 });
@@ -699,7 +762,8 @@ test('updater-source parses ASAR version, official app bundle, and detects trans
   assert.equal(sourceMod.readAsarPackageVersion(asarFile), '2.38.0');
 
   const macApp = path.join(dir, 'Antigravity.app');
-  fs.mkdirSync(path.join(macApp, 'Contents', 'Resources'), { recursive: true });
+  fs.mkdirSync(path.join(macApp, 'Contents', 'Resources', 'bin'), { recursive: true });
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server'), binaryHeader('darwin', 'arm64'));
   fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'app.asar'), fs.readFileSync(asarFile));
   fs.writeFileSync(path.join(macApp, 'Contents', 'Info.plist'), `<?xml version="1.0"?>
 <plist version="1.0"><dict>
@@ -707,7 +771,9 @@ test('updater-source parses ASAR version, official app bundle, and detects trans
   <key>CFBundleShortVersionString</key><string>2.38.0</string>
 </dict></plist>`);
   const inspected = await sourceMod.inspectOfficialSource(macApp, 'darwin');
-  assert.deepEqual(inspected, { path: macApp, version: '2.38.0' });
+  assert.deepEqual(inspected, { path: macApp, version: '2.38.0', arch: 'arm64' });
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'app.asar'), createMinimalAsar({ version: '2.39.0' }));
+  assert.equal(await sourceMod.inspectOfficialSource(macApp, 'darwin'), null);
 
   const translocated = sourceMod.detectTargetPath({
     platform: 'darwin',

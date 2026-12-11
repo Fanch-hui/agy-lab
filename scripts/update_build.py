@@ -15,6 +15,7 @@ from bundle_base import DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, assert_ui_
 from bundled_resources import bundled_server  # noqa: E402
 from install import bundled_powertools, bundled_zh, publish, source_version  # noqa: E402
 from installer_dependencies import cache_linux_server, cached_linux_server, prepare_dependencies  # noqa: E402
+from installer_host import native_architecture  # noqa: E402
 
 
 def emit(enabled, stage, message, **extra):
@@ -31,6 +32,21 @@ def resolve_linux_server(version, requested, cache_dir, arch="x64"):
     if bundled is not None:
         return cache_linux_server(bundled, version, cache_dir, arch=arch) or bundled
     return cached_linux_server(version, cache_dir, arch=arch)
+
+
+def resolve_remote_servers(version, requested, cache_dir, *, desktop_arch, wsl_arch, ssh):
+    if not ssh and not wsl_arch:
+        return {}
+    resolved = {}
+    for arch, server in requested.items():
+        if sys.platform == "linux" and arch == desktop_arch and server is None:
+            continue
+        resolved[arch] = resolve_linux_server(version, server, cache_dir, arch=arch)
+    if wsl_arch and not resolved.get(wsl_arch):
+        raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {wsl_arch} 语言服务，无法保留 WSL。")
+    if ssh and sys.platform != "linux" and not any(resolved.values()):
+        raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux 语言服务，无法构建 SSH 版本。")
+    return resolved
 
 
 def update_source_arch(source, expected_arch):
@@ -66,7 +82,7 @@ def staged_desktop_arch(built):
 
 def update_build(
     source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, wsl=None,
-    linux_server=None, linux_server_arm64=None, json_progress=False, expected_arch=None,
+    linux_server=None, linux_server_arm64=None, json_progress=False, expected_arch=None, preferred_wsl_arch=None,
 ):
     assert_ui_exclusive(zh, powertools)
     source = Path(source).expanduser().resolve()
@@ -105,19 +121,11 @@ def update_build(
     if wsl and not has_wsl_helpers:
         raise RuntimeError("当前更新包未内置 WSL 助手，不能保留已安装版本的 WSL 功能。")
 
-    requested = {"x64": linux_server, "arm64": linux_server_arm64}
-    resolved = {}
-    if ssh or include_wsl:
-        for arch in ("x64", "arm64"):
-            if sys.platform == "linux" and arch == desktop_arch and requested[arch] is None:
-                continue
-            if not ssh and arch != desktop_arch:
-                continue
-            resolved[arch] = resolve_linux_server(version, requested[arch], cache_dir, arch=arch)
-        if include_wsl and not resolved.get(desktop_arch):
-            raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {desktop_arch} 语言服务，无法保留 WSL。")
-        if ssh and sys.platform != "linux" and not any(resolved.values()):
-            raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux 语言服务，无法构建 SSH 版本。")
+    wsl_arch = (preferred_wsl_arch or native_architecture("Windows") or desktop_arch) if include_wsl else None
+    resolved = resolve_remote_servers(
+        version, {"x64": linux_server, "arm64": linux_server_arm64}, cache_dir,
+        desktop_arch=desktop_arch, wsl_arch=wsl_arch, ssh=ssh,
+    )
 
     emit(json_progress, "prepare_deps", "正在准备构建依赖（复用本机缓存）…")
     archive, checksums, build_env = prepare_dependencies(source, cache_dir=cache_dir, persistent_asar=True)
@@ -231,6 +239,7 @@ def main():
             linux_server_arm64=args.linux_server_arm64,
             json_progress=args.json_progress,
             expected_arch=expected_arch,
+            preferred_wsl_arch=os.environ.get("AGY_LAB_UPDATE_WSL_ARCH") or None,
         )
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         if args.json_progress:

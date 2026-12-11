@@ -10,10 +10,11 @@ const {
 } = require('./update-core.cjs');
 const {
   canWriteTarget,
+  createCachedLinuxServerFinder,
   detectTargetPath,
+  detectWindowsHostArch,
   ensurePython,
   extractZipSafely,
-  findCachedLinuxServer,
   findLocalSource,
   fingerprintOfficialSource,
   inspectOfficialSource,
@@ -79,6 +80,8 @@ function createDesktopUpdater(deps) {
     sourceFinder = findLocalSource,
     sourceInspector = inspectOfficialSource,
     sourceFingerprint = fingerprintOfficialSource,
+    cachedServerFinder = createCachedLinuxServerFinder(),
+    windowsHostArch = detectWindowsHostArch,
     officialLauncher = launchOfficialSource,
     watchIntervalMs = OFFICIAL_WATCH_INTERVAL_MS,
     watchTimeoutMs = OFFICIAL_WATCH_TIMEOUT_MS,
@@ -123,12 +126,17 @@ function createDesktopUpdater(deps) {
     syncMenuState(state);
   };
 
-  function evaluateWithSource(release, localSource) {
+  async function evaluateWithSource(release, localSource) {
     const buildInfo = readBuildInfo(labDir);
-    const neededArches = requiredLinuxServerArches(buildInfo, labDir, release, localSource?.version || null);
+    const wslArch = buildInfo.platform === 'win32' && buildInfo.wsl
+      ? windowsHostArch() || buildInfo.arch : null;
+    const neededArches = requiredLinuxServerArches(buildInfo, labDir, release, localSource?.version || null, wslArch);
     const needsCompanionLinuxServer = buildInfo.platform === 'linux' && neededArches.length > 0;
-    const cachedLinuxServerArches = localSource
-      ? ['x64', 'arm64'].filter(arch => findCachedLinuxServer(cacheDirectory(), localSource.version, arch))
+    const targetVersion = localSource?.version;
+    const archesToCheck = buildInfo.platform === 'linux' ? neededArches : ['x64', 'arm64'];
+    const cachedLinuxServerArches = targetVersion && neededArches.length > 0
+      ? (await Promise.all(archesToCheck.map(async arch =>
+        await cachedServerFinder(cacheDirectory(), targetVersion, arch) ? arch : null))).filter(Boolean)
       : [];
     const missingArches = neededArches.filter(arch => !cachedLinuxServerArches.includes(arch));
     const hasManifestServers = Boolean(release?.sshServerVersion || release?.sshServerArm64Version);
@@ -140,7 +148,7 @@ function createDesktopUpdater(deps) {
     const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
     const evaluation = evaluateDesktopUpdate({
       buildInfo, release, localSource, hasCachedLinuxServer, cachedLinuxServerArches,
-      hasLocalGoogleOAuth, needsCompanionLinuxServer,
+      hasLocalGoogleOAuth, needsCompanionLinuxServer, wslArch,
     });
     return { ...evaluation, buildInfo, localSource };
   }
@@ -246,7 +254,7 @@ function createDesktopUpdater(deps) {
   }
 
   async function handleOfficialUpgraded(inspected, prevEvaluation) {
-    const refreshed = evaluateWithSource(prevEvaluation.release, inspected);
+    const refreshed = await evaluateWithSource(prevEvaluation.release, inspected);
     latestEvaluation = refreshed;
     if (refreshed.status === 'update-available') {
       emitAvailable(refreshed);
@@ -302,7 +310,7 @@ function createDesktopUpdater(deps) {
       const localSource = await sourceFinder({
         savedSourcePath: prefs.sourcePath, platform, expectedArch: readBuildInfo(labDir).arch,
       });
-      const evaluation = evaluateWithSource(release, localSource);
+      const evaluation = await evaluateWithSource(release, localSource);
       latestEvaluation = evaluation;
 
       if (evaluation.status === 'update-available') {
@@ -366,8 +374,9 @@ function createDesktopUpdater(deps) {
     if (!forceEnglish && !skipConfirm && latestEvaluation.officialUpdateAvailable) {
       const sourcePath = latestEvaluation.localSource.path;
       const freshSource = await sourceInspector(sourcePath, platform);
-      if (freshSource?.path === sourcePath && freshSource.version !== latestEvaluation.localSource.version) {
-        latestEvaluation = evaluateWithSource(latestEvaluation.release, freshSource);
+      if (freshSource?.path === sourcePath &&
+          (freshSource.version !== latestEvaluation.localSource.version || freshSource.arch !== latestEvaluation.localSource.arch)) {
+        latestEvaluation = await evaluateWithSource(latestEvaluation.release, freshSource);
         if (latestEvaluation.status !== 'update-available') {
           await reportUnavailableEvaluation(latestEvaluation);
           return;
@@ -398,12 +407,9 @@ function createDesktopUpdater(deps) {
       return;
     }
     if (evaluation.sshServerMismatch) {
-      const armWsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
-      const bundledVersion = (armWsl && release.sshServerArm64Version)
-        || release.sshServerVersion
-        || release.sshServerArm64Version;
-      const detail = armWsl && !release.sshServerArm64Version
-        ? `当前发布包未内置与本机原版 ${evaluation.targetAg} 匹配的 Linux arm64 语言服务，无法保留 WSL。请前往发布页手动安装或使用 --linux-server-arm64 构建。`
+      const bundledVersion = release.sshServerVersion || release.sshServerArm64Version;
+      const detail = evaluation.wslArch
+        ? `缺少与本机原版 ${evaluation.targetAg} 匹配的 Linux ${evaluation.wslArch} 语言服务，无法保留 WSL。请前往发布页手动安装。`
         : `当前发布包内置的 Linux 语言服务为 ${bundledVersion}，与本机原版 ${evaluation.targetAg} 不匹配。请先更新原版 Antigravity，或前往发布页手动安装。`;
       await dialogs.showManualRequired(release, detail);
       return;

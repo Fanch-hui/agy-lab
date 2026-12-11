@@ -159,7 +159,8 @@ test('fingerprinting rejects half-copied bundles; launch requires a verified pub
   assert.equal(sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0'), null);
 
   fs.mkdirSync(path.join(macApp, 'Contents', 'Resources', 'bin'), { recursive: true });
-  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server'), 'ls-bin');
+  const server = Buffer.from('cffaedfe0c000001', 'hex');
+  fs.writeFileSync(path.join(macApp, 'Contents', 'Resources', 'bin', 'language_server'), server);
   const fp = sourceMod.fingerprintOfficialSource(macApp, 'darwin', '2.38.0');
   assert.ok(fp && fp.startsWith('2.38.0|'));
 

@@ -509,6 +509,7 @@ function evaluateDesktopUpdate({
   cachedLinuxServerArches = null,
   hasLocalGoogleOAuth = false,
   needsCompanionLinuxServer = false,
+  wslArch = buildInfo.platform === 'win32' && buildInfo.wsl ? (buildInfo.arch === 'arm64' ? 'arm64' : 'x64') : null,
 }) {
   const currentLab = buildInfo?.labVersion || '0.0.0';
   const currentAg = buildInfo?.antigravityVersion || null;
@@ -605,12 +606,9 @@ function evaluateDesktopUpdate({
     releaseHasLinuxServer(release, arch, sourceVersion)
   );
   const hasManifestServers = Boolean(release.sshServerVersion || release.sshServerArm64Version);
-  const needsArm64Wsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
-  const needsX64Wsl = buildInfo.platform === 'win32' && buildInfo.arch !== 'arm64' && buildInfo.wsl;
   let canBuildServer = true;
   if (hasManifestServers && sourceVersion) {
-    if (needsArm64Wsl) canBuildServer = serverAvailable('arm64');
-    else if (needsX64Wsl) canBuildServer = serverAvailable('x64');
+    if (wslArch) canBuildServer = serverAvailable(wslArch);
     else if (buildInfo.ssh) canBuildServer = serverAvailable('x64') || serverAvailable('arm64');
   }
   const sshServerMismatch = Boolean(
@@ -636,6 +634,7 @@ function evaluateDesktopUpdate({
     latestAgZhIncompatible,
     latestAgPowertoolsIncompatible,
     sshServerMismatch,
+    wslArch,
     release,
   };
 }

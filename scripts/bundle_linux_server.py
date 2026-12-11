@@ -25,17 +25,9 @@ LINUX_SERVER_NAME = "language_server"
 BUNDLED_SERVER_NAME = "language_server-linux-x64"
 BUNDLED_SERVER_ARM64_NAME = "language_server-linux-arm64"
 BUNDLED_SERVER_NAMES = {"x64": BUNDLED_SERVER_NAME, "arm64": BUNDLED_SERVER_ARM64_NAME}
-LINUX_X64_SERVER_SHA256 = {
-    "2.36.0": "d76a6d8b8d798799f4e4cf0a99bc6a39352f4e929b649271acb3e3efd76a902d",
-    "2.37.0": "1c572c0fdcf24d5d85d9a9daf97f631ed7265b4b8af3d9702fdf62041cb2369b",
-    "2.38.0": "d1bd1a7b41e6e55a0680a2a4fd967307510a014046456b8ed0d6fe30ffed1607",
-    "2.39.0": "eefcc4027dabe3b080568c72503b76db6fd07fd90dcbbb47955b76dc54227432",
-}
-
-
-LINUX_ARM64_SERVER_SHA256 = {
-    "2.39.0": "12752824b47ad5ea9eb6e02b02b340805a0f8da017d500bd67e7fc591b58d527",
-}
+_LINUX_SERVER_HASHES = json.loads((PROJECT_ROOT / "lab" / "linux-server-hashes.json").read_text(encoding="utf-8"))
+LINUX_X64_SERVER_SHA256 = _LINUX_SERVER_HASHES["x64"]
+LINUX_ARM64_SERVER_SHA256 = _LINUX_SERVER_HASHES["arm64"]
 
 
 def linux_server_sha256(arch):
