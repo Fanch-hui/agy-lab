@@ -20,6 +20,20 @@ function stateDirectory(t) {
   return directory;
 }
 
+function localFixture(t) {
+  // Node runs after hooks in registration order. Flush the inventory before deleting its directory.
+  let runtime;
+  t.after(() => runtime?.close());
+  const state = stateDirectory(t);
+  return {
+    state,
+    async start(connections) {
+      runtime = await startCliRuntime(connections, state);
+      return runtime;
+    },
+  };
+}
+
 async function serve(handler) {
   const server = http.createServer(handler);
   server.listen(0, '127.0.0.1');
@@ -94,7 +108,7 @@ function sessionInstruction(state, id, rule) {
 }
 
 test('local sessions route independently and keep instruction updates checkpointed', async t => {
-  const state = stateDirectory(t);
+  const { state, start } = localFixture(t);
   const calls = [];
   const provider = await serve(async (req, res) => {
     const bytes = [];
@@ -105,8 +119,7 @@ test('local sessions route independently and keep instruction updates checkpoint
   });
   t.after(() => provider.close());
   const connection = { id: '12345678-abcd', model: 'runtime-test', baseUrl: provider.url + '/v1' };
-  const runtime = await startCliRuntime({ listConnections: () => [connection], getConnection: async () => connection }, state);
-  t.after(() => runtime.close());
+  const runtime = await start({ listConnections: () => [connection], getConnection: async () => connection });
   const firstId = '11111111-1111-4111-8111-111111111111';
   const secondId = '22222222-2222-4222-8222-222222222222';
   const defaultContents = [{ role: 'user', parts: [{ text: 'same input' }] }];
@@ -164,7 +177,7 @@ test('local sessions route independently and keep instruction updates checkpoint
 });
 
 test('independent CLI runtime uses its configured provider for tool calls', async t => {
-  const state = stateDirectory(t);
+  const { start } = localFixture(t);
   const calls = [];
   const provider = await serve(async (req, res) => {
     const bytes = [];
@@ -191,14 +204,13 @@ test('independent CLI runtime uses its configured provider for tool calls', asyn
     baseUrl: provider.url + '/v1',
     apiKey: 'fixture-provider-key',
   };
-  const runtime = await startCliRuntime({
+  const runtime = await start({
     listConnections: () => [connection],
     getConnection: async id => {
       assert.equal(id, connection.id);
       return connection;
     },
-  }, state);
-  t.after(() => runtime.close());
+  });
   const endpoint = `http://127.0.0.1:${runtime.port}`;
   const headers = { 'x-goog-api-key': runtime.key };
   assert.equal((await fetch(endpoint + '/models')).status, 401);
@@ -660,7 +672,7 @@ test('existing local reasoning references survive when session routing is introd
 test('official CLI uses the same cache route when continuing or resuming a session', {
   skip: !process.env.AGY_TEST_CLI || process.platform === 'win32', timeout: 90000,
 }, async t => {
-  const state = stateDirectory(t);
+  const { state, start } = localFixture(t);
   const calls = [];
   const provider = await serve(async (req, res) => {
     const bytes = [];
@@ -671,8 +683,7 @@ test('official CLI uses the same cache route when continuing or resuming a sessi
   });
   t.after(() => provider.close());
   const connection = { id: '12345678-abcd', model: 'runtime-test', baseUrl: provider.url + '/v1' };
-  const runtime = await startCliRuntime({ listConnections: () => [connection], getConnection: async () => connection }, state);
-  t.after(() => runtime.close());
+  const runtime = await start({ listConnections: () => [connection], getConnection: async () => connection });
   const id = 'agy-ext-12345678abcd';
   const config = path.join(state, 'settings.json');
   fs.writeFileSync(config, JSON.stringify({
@@ -716,7 +727,7 @@ test('official CLI uses the same cache route when continuing or resuming a sessi
 test('official CLI executes a tool within the independent runtime', {
   skip: !process.env.AGY_TEST_CLI || process.platform === 'win32', timeout: 45000,
 }, async t => {
-  const state = stateDirectory(t);
+  const { state, start } = localFixture(t);
   const fixture = path.join(state, 'fixture.txt');
   fs.writeFileSync(fixture, 'standalone cli file');
   const calls = [];
@@ -739,8 +750,7 @@ test('official CLI executes a tool within the independent runtime', {
   });
   t.after(() => provider.close());
   const connection = { id: '12345678-abcd', model: 'runtime-test', baseUrl: provider.url + '/v1' };
-  const runtime = await startCliRuntime({ listConnections: () => [connection], getConnection: async () => connection }, state);
-  t.after(() => runtime.close());
+  const runtime = await start({ listConnections: () => [connection], getConnection: async () => connection });
   const id = 'agy-ext-12345678abcd';
   const config = path.join(state, 'settings.json');
   fs.writeFileSync(config, JSON.stringify({

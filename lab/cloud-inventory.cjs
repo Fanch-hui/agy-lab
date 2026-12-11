@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { cacheSample } = require('./provider-usage.cjs');
+const { subscriptionHistory } = require('./subscription-diagnostics.cjs');
 
 const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
@@ -159,7 +160,11 @@ class Inventory {
     // Every external call of this run, one JSON line each, so long tasks are not cut to the
     // summary's recent window. Each prefix variant is described once, when first seen.
     this.loggedVariants = new Set();
-    if (typeof file === 'string') this.appendCalls(calls => fs.writeFileSync(calls, '', { mode: 0o600 }));
+    // Desktop resets its detailed per-run trace at startup. CLI already retains separate runs.
+    if (typeof file === 'string') {
+      this.subscriptionHistory = subscriptionHistory(path.dirname(file));
+      this.appendCalls(calls => fs.writeFileSync(calls, '', { mode: 0o600 }));
+    }
   }
 
   resolveFile() {
@@ -255,7 +260,8 @@ class Inventory {
     model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns,
     contentsCount, matchedPrefixCount, stabilityResetReason, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
-    durationMs, transportFailures,
+    durationMs, transportFailures, subscription, systemUpdateBytes, sessionSingleTool,
+    attemptUsage, recoveredTerminal, recoveredToolCalls, hostRetryHint,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
@@ -275,6 +281,11 @@ class Inventory {
       ...(matchedPrefixCount !== undefined ? { matchedPrefixCount } : {}),
       ...(stabilityResetReason ? { stabilityResetReason } : {}),
       system: shape.system, tools: shape.tools, systemUpdate, generations, postAttempts, usageReports,
+      ...(subscription && { subscription, sessionSingleTool, systemUpdateBytes }),
+      ...(postAttempts > 1 && attemptUsage?.length && { attemptUsage }),
+      ...(recoveredTerminal && { recoveredTerminal }),
+      ...(recoveredToolCalls && { recoveredToolCalls }),
+      ...(hostRetryHint && { hostRetryHint }),
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
       ...(unreported ? { unreportedPromptTokens: unreported } : {}),
       outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
@@ -284,6 +295,7 @@ class Inventory {
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
     this.logCall(url, call, shape);
+    if (subscription && this.file) this.subscriptionHistory?.append(call);
     this.scheduleWrite();
   }
 

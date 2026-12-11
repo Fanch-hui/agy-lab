@@ -274,6 +274,8 @@ async function generateResponses({
     onChunk, canRetryStream, streamRetries, streamRetryDelay,
   }, (response, emitChunk) => readResponses(response, emitChunk, {
     openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
+    subscription: isSiwc,
+    callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
   }));
 }
 

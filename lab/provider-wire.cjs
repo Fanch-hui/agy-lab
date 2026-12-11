@@ -136,17 +136,40 @@ function compactContent(parts) {
   return content;
 }
 
+// Plain system parts are adjacent fragments of one string.
+function plainSystemInstructionText(parts) {
+  let text = '';
+  for (const part of parts) {
+    if (typeof part.text !== 'string') return;
+    text += part.text;
+  }
+  return text;
+}
+
+// Callers handle tool calls and results before classifying other model parts.
+function modelThoughtKind(part) {
+  if (part.thought && typeof part.text === 'string') return 'text';
+  if ((part.thought || typeof part.thoughtSignature === 'string') &&
+      Object.keys(part).every(key => key === 'thought' || key === 'thoughtSignature')) return 'standalone';
+}
+
+function systemInstructionText(parts) {
+  const plain = plainSystemInstructionText(parts);
+  if (plain !== undefined) return plain;
+  const parsed = contentParts(parts);
+  if (parsed.some(part => part.type !== 'text' || part.attachment)) {
+    throw new Error('System instructions must contain text');
+  }
+  return compactContent(parsed);
+}
+
 function messagesFor(request, historyUpdates = [], updateRole = 'user', stringifyToolValue = JSON.stringify) {
   const messages = [];
   const pendingCalls = [];
   const pendingUserParts = [];
   let callNumber = 0;
   if (request.systemInstruction?.parts?.length) {
-    const parts = contentParts(request.systemInstruction.parts);
-    if (parts.some(part => part.type !== 'text' || part.attachment)) {
-      throw new Error('System instructions must contain text');
-    }
-    messages.push({ role: 'system', content: compactContent(parts) });
+    messages.push({ role: 'system', content: systemInstructionText(request.systemInstruction.parts) });
   }
 
   function addToolResult(result) {
@@ -201,14 +224,11 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
           const callId = id || `call_history_${++callNumber}`;
           calls.push({ id: callId, type: 'function', function: { name, arguments: stringifyToolValue(args ?? {}) } });
           pendingCalls.push({ id: callId, name });
-        } else if (part.thought && typeof part.text === 'string') {
-          thought.push(part.text);
-        } else if ((part.thought || typeof part.thoughtSignature === 'string') &&
-                   Object.keys(part).every(key => key === 'thought' || key === 'thoughtSignature')) {
-          // Gemini may emit a redacted thought or standalone thoughtSignature part without text.
-        } else {
-          text.push(...contentParts([part]));
+          continue;
         }
+        const kind = modelThoughtKind(part);
+        if (kind === 'text') thought.push(part.text);
+        else if (!kind) text.push(...contentParts([part]));
       }
       const content = compactContent(text);
       if (!content && !calls.length && !thought.length) continue;
@@ -445,5 +465,5 @@ function responseMetadataTracker(fallbackModel) {
 
 module.exports = {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
-  requestProviderStream, clientHeaders, generationSession,
+  requestProviderStream, clientHeaders, generationSession, modelThoughtKind, plainSystemInstructionText,
 };

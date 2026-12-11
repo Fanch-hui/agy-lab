@@ -26,18 +26,47 @@ function sseFrame(block) {
   return frame;
 }
 
-async function* readFrames(body, { format, declaresSse } = {}) {
+function validateUtf8(decoder, bytes, stream) {
+  try {
+    decoder.decode(bytes, { stream });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function terminalAtDisconnect(buffer, validator, recoverTerminalFrame, error) {
+  // Flush the validator so a final partial UTF-8 sequence also prevents recovery.
+  if (!buffer || !validator || !validateUtf8(validator, undefined, false)) return;
+  const frame = sseFrame(buffer);
+  if (frame && recoverTerminalFrame(frame, error)) return { ...frame, recoveredTerminal: true };
+}
+
+async function* readFrames(body, { format, declaresSse, signal, recoverTerminalFrame } = {}) {
   const reader = body.getReader();
   const decoder = new TextDecoder();
+  // Preserve normal decoding and require valid UTF-8 for an unterminated frame recovered on error.
+  let validator = recoverTerminalFrame && new TextDecoder('utf-8', { fatal: true });
   let buffer = '';
   let partialField = '';
   let bytes = 0;
   let ended = false;
   try {
     for (;;) {
-      const { value, done } = await reader.read();
+      let read;
+      try {
+        read = await reader.read();
+      } catch (error) {
+        signal?.throwIfAborted();
+        const terminal = format === 'SSE' && terminalAtDisconnect(buffer, validator, recoverTerminalFrame, error);
+        if (!terminal) throw error;
+        yield terminal;
+        return;
+      }
+      const { value, done } = read;
       ended = done;
       const chunk = decoder.decode(value, { stream: !done });
+      if (validator && !validateUtf8(validator, value, !done)) validator = undefined;
       buffer += chunk;
       if (format !== 'SSE') {
         bytes += value?.byteLength ?? 0;
@@ -83,9 +112,9 @@ async function* sseData(body) {
   for await (const frame of readFrames(body, { format: 'SSE' })) yield frame.data;
 }
 
-function responseFrames(response) {
+function responseFrames(response, { signal, recoverTerminalFrame } = {}) {
   const contentType = response.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-  return readFrames(response.body, { declaresSse: contentType === 'text/event-stream' });
+  return readFrames(response.body, { declaresSse: contentType === 'text/event-stream', signal, recoverTerminalFrame });
 }
 
 module.exports = { sseData, responseFrames };

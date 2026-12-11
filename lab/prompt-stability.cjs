@@ -129,7 +129,7 @@ class PromptStability {
 
     let tools, unavailable;
     const stable = prepareInstructions(session, request, {
-      planTools, normalizeToolJson: sessionOnly, isCheckpoint, hashes,
+      planTools, subscription: sessionOnly, isCheckpoint, hashes,
       unavailableFor: freezeDescription => {
         tools = isCheckpoint ? session.lastTools
           : this.updateSessionTools(connectionId, session, offered, sessionOnly, freezeDescription);
@@ -163,7 +163,7 @@ class PromptStability {
     return tools;
   }
 
-  checkpointHistoryFor(connectionId, sessionId, preferredLane, contents = [], normalizeToolJson, callableTools) {
+  checkpointHistoryFor(connectionId, sessionId, preferredLane, contents = [], subscription, callableTools) {
     if (!sessionId) return;
     // Tool-less auxiliary calls (including title generation) use a separate history.
     const lanes = new Map(['plan', 'tools'].map(lane => [JSON.stringify([connectionId, sessionId, lane]), lane]));
@@ -171,7 +171,7 @@ class PromptStability {
     for (const [key, session] of this.sessions) {
       const lane = lanes.get(key);
       if (!lane || !session.history || !allowsCheckpointTools(session.lastTools, callableTools)) continue;
-      hashes ??= contentHashes(contents, normalizeToolJson);
+      hashes ??= contentHashes(contents, subscription);
       const prefix = commonPrefixLength(session.lastHashes, hashes);
       if (prefix < bestPrefix || (prefix === bestPrefix && bestLane === preferredLane && lane !== preferredLane)) continue;
       best = session;
