@@ -187,8 +187,11 @@ test('composite slot reads fallback files for missing, signed-out, or unreadable
       const activeKeyring = keyring.valueFromPayload(JSON.stringify(accountPayload('keyring@example.test', 'fixture-keyring')));
       keyring.value = activeKeyring;
       assert.equal(await slot.read(), activeKeyring);
-      keyring.value = keyring.valueFromPayload('invalid-json');
-      assert.equal(await slot.read(), keyring.valueFromPayload(profile));
+      const missingIdentity = JSON.stringify({ token: { refresh_token: 'fixture-no-identity' } });
+      for (const unreadable of ['invalid-json', '{}', '{"token":"invalid"}', '{"token":{}}', missingIdentity]) {
+        keyring.value = keyring.valueFromPayload(unreadable);
+        assert.equal(await slot.read(), keyring.valueFromPayload(profile));
+      }
       fs.unlinkSync(filePath);
       assert.equal(await slot.read(), keyring.value);
     });

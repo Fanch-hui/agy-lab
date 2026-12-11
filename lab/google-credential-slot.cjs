@@ -121,6 +121,27 @@ async function retireLoginFiles(files, action) {
     throw error;
   }
 }
+function extractProfileEmail(data) {
+  if (typeof data?.id_token_email === 'string' && data.id_token_email) return data.id_token_email;
+  try {
+    const payload = JSON.parse(Buffer.from(data.id_token.split('.')[1], 'base64url').toString('utf8'));
+    return typeof payload.email === 'string' && payload.email ? payload.email : undefined;
+  } catch { return undefined; }
+}
+function credentialOf(slot, value) {
+  try {
+    const data = JSON.parse(slot.payloadOf(value));
+    const email = extractProfileEmail(data);
+    if (typeof data?.token?.refresh_token !== 'string' || !data.token.refresh_token || !email) throw new Error();
+    const profile = data.id_token_email === email ? data : { ...data, id_token_email: email };
+    return { profile, email, refreshToken: data.token.refresh_token,
+      hasAccess: typeof data.token.access_token === 'string' && data.token.access_token.length > 0,
+      expiry: typeof data.token.expiry === 'string' ? data.token.expiry : undefined };
+  } catch {
+    throw new Error('无法识别 Lab 的 Google 登录格式。');
+  }
+}
+
 function isTokenlessPayload(payload) {
   try {
     const data = JSON.parse(payload);
@@ -157,11 +178,11 @@ function createCompositeCredentialSlot({ keyring, filePath, keyringMarkerPath, u
     try { value = await kr.read(); } catch (error) { readError = error; }
     if (value !== undefined) {
       try {
-        const profile = JSON.parse(kr.payloadOf(value));
-        if (profile && typeof profile === 'object' && !Array.isArray(profile) && profile.token !== null) return value;
+        credentialOf(kr, value);
+        return value;
       } catch {
-        // The native reader tries its fallback when the keyring JSON cannot be decoded.
-        // Without a fallback, return the malformed value below so its format error is visible.
+        // A malformed login must not hide a valid fallback. If neither works,
+        // preserve the original value so the account list can report its error.
       }
     }
     const fallback = fileValue(fp);
@@ -263,4 +284,4 @@ function labSlot() {
     unifiedFlagPath: path.join(directory, 'agy-lab-001-unified-session'),
   });
 }
-module.exports = { createKeychainSlot, createWindowsCredentialSlot, createCompositeCredentialSlot, labSlot };
+module.exports = { credentialOf, createKeychainSlot, createWindowsCredentialSlot, createCompositeCredentialSlot, labSlot };
