@@ -33,12 +33,15 @@ const SUPPORTED_MIME_TYPES = Object.freeze({
 });
 
 const MODEL_PREFIX = 'agy-ext-';
+// Double hyphen avoids colliding with any regular connection group id (which strips hyphens).
+const ORCHESTRATOR_EXEC_PREFIX = 'agy-ext--exec-';
 const SLOT_FIRST = 1200;
 const SLOT_LAST = 1650;
 // A connection's context size is the point where the language server compacts the history.
 // The host compacts at maxTokens - max(maxOutputTokens, HOST_OUTPUT_RESERVE), so the catalogue
 // declares that much more. The macOS build lifts the host's 256K cap (scripts/bundle_context.py).
-const DEFAULT_CONTEXT_TOKENS = 272000;
+const DEFAULT_CONTEXT_TOKENS = 512000;
+const DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS = 353000;
 const MIN_CONTEXT_TOKENS = 8000;
 const MAX_CONTEXT_TOKENS = 10000000;
 const OUTPUT_TOKENS = 32768;
@@ -138,6 +141,21 @@ function variantsFor(connection) {
   return groupsFor(connection).flatMap(group => group.variants);
 }
 
+function orchestratorContextTokensOf(connection) {
+  return connection?.orchestratorContextTokens || DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS;
+}
+
+function orchestratorExecVariantFor(connection, variant) {
+  const contextTokens = orchestratorContextTokensOf(connection);
+  return {
+    ...variant,
+    id: ORCHESTRATOR_EXEC_PREFIX + variant.id.slice(MODEL_PREFIX.length),
+    contextTokens,
+    outputTokens: outputTokensFor(connection, contextTokens),
+    orchestratorExec: true,
+  };
+}
+
 class SlotTable {
   constructor(file) {
     this.file = file;
@@ -212,15 +230,27 @@ function catalogueEntry(variant, slot) {
 
 // Adds the external models to a fetchAvailableModels response. Families whose ids clash
 // with official models are skipped rather than overriding the official entry.
-function injectCatalogue(catalogue, connections, slotTable) {
+function injectCatalogue(catalogue, connections, slotTable, { includeOrchestratorExec = false } = {}) {
   const official = catalogue.models || {};
   const reserved = Object.values(official).map(entry => placeholderNumber(entry.model)).filter(Number.isInteger);
+  const connectionById = new Map(connections.map(item => [item.id, item]));
   const groups = connections.flatMap(groupsFor).filter(group => {
     const clash = group.variants.some(variant => variant.id in official) || group.group in (catalogue.groupedModels || {});
     if (clash) console.error(`外部模型 ${group.label} 与官方模型重名，已跳过。`);
     return !clash;
   });
-  const requested = groups.flatMap(group => group.variants);
+  const regularVariants = groups.flatMap(group => group.variants);
+  // Desktop Orchestrator executor picks can use a separate compaction threshold via hidden
+  // companion slots, allocated after regular variants so visible models always have priority.
+  const execVariants = includeOrchestratorExec
+    ? regularVariants.flatMap(variant => {
+      const connection = connectionById.get(variant.connectionId);
+      if (!connection || orchestratorContextTokensOf(connection) === variant.contextTokens) return [];
+      const execVariant = orchestratorExecVariantFor(connection, variant);
+      return execVariant.id in official ? [] : [execVariant];
+    })
+    : [];
+  const requested = [...regularVariants, ...execVariants];
   const slots = slotTable.assign(requested.map(variant => variant.id), reserved);
   const variants = requested.filter(variant => Object.hasOwn(slots, variant.id));
   const skipped = requested.filter(variant => !Object.hasOwn(slots, variant.id));
@@ -242,10 +272,12 @@ function injectCatalogue(catalogue, connections, slotTable) {
       };
     }
   }
-  // The picker shows only the first group of the Recommended sort. Orchestrator-only models go
-  // into a trailing group: the role menus read the whole model list, not that group.
+  // The picker shows only the first group of the Recommended sort. Orchestrator-only models
+  // and hidden execution-context companions go into a trailing group.
   const orchestratorOnly = new Set(connections.filter(item => item.orchestratorOnly).map(item => item.id));
-  const hiddenIds = variants.filter(item => orchestratorOnly.has(item.connectionId)).map(item => item.id);
+  const hiddenIds = variants
+    .filter(item => item.orchestratorExec || orchestratorOnly.has(item.connectionId))
+    .map(item => item.id);
   const listedIds = ids.filter(id => !hiddenIds.includes(id));
   const hiddenGroups = hiddenIds.length ? [{ modelIds: hiddenIds }] : [];
   const agentModelSorts = (catalogue.agentModelSorts || []).map(sort => {
@@ -261,9 +293,12 @@ function injectCatalogue(catalogue, connections, slotTable) {
 
 function resolveVariant(modelId, connections) {
   if (!modelId?.startsWith(MODEL_PREFIX)) return undefined;
+  const isExec = modelId.startsWith(ORCHESTRATOR_EXEC_PREFIX);
+  const regularId = isExec ? MODEL_PREFIX + modelId.slice(ORCHESTRATOR_EXEC_PREFIX.length) : modelId;
   for (const connection of connections) {
-    const variant = variantsFor(connection).find(item => item.id === modelId);
-    if (variant) return variant;
+    const variant = variantsFor(connection).find(item => item.id === regularId);
+    if (!variant) continue;
+    return isExec ? orchestratorExecVariantFor(connection, variant) : variant;
   }
   return undefined;
 }
@@ -275,6 +310,7 @@ function contextTokensOf(value) {
 }
 
 module.exports = {
-  DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS, SUPPORTED_MIME_TYPES,
-  SlotTable, contextTokensOf, groupsFor, iconDetailsFor, injectCatalogue, resolveVariant, variantsFor,
+  DEFAULT_CONTEXT_TOKENS, DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
+  ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, contextTokensOf, groupsFor, iconDetailsFor,
+  injectCatalogue, orchestratorContextTokensOf, resolveVariant, variantsFor,
 };

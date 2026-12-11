@@ -35,6 +35,7 @@
         test: (id, mode) => call('test', id, mode),
         remove: id => call('remove', id),
         setContext: (id, tokens) => call('set-context', id, tokens),
+        setOrchestratorContext: (id, tokens) => call('set-orchestrator-context', id, tokens),
         setEfforts: (id, efforts) => call('set-efforts', id, efforts),
         setWireApi: (id, value) => call('set-wire-api', id, value),
         setOrchestratorOnly: (id, enabled) => call('set-orchestrator-only', id, enabled),

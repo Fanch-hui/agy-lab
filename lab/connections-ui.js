@@ -116,28 +116,48 @@ async function runBusy(message, operation, status = $('status')) {
   }
 }
 
-// Edits the context size in thousands of tokens; the language server picks it up on restart.
-function contextField(row) {
+// Edits a context size in thousands of tokens; the language server picks it up on restart.
+function tokenField({ label, title, tokens, onSave, statusText }) {
   const field = document.createElement('label');
   const input = document.createElement('input');
   field.className = 'context';
-  field.title = '上下文大小，重启 Lab 后生效';
+  field.title = title;
   input.type = 'number';
   input.min = '8';
   input.max = '10000';
   input.step = 'any';
-  input.value = String(row.contextTokens / 1000);
+  input.value = String(tokens / 1000);
   input.disabled = busy;
   input.onchange = () => runBusy('正在保存…', async () => {
     try {
-      const saved = await api.setContext(row.id, Math.round(Number(input.value) * 1000));
-      $('status').textContent = `${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`;
+      const saved = await onSave(Math.round(Number(input.value) * 1000));
+      $('status').textContent = statusText(saved);
     } finally {
       await renderConnections();
     }
   });
-  field.append('上下文', input, 'K');
+  field.append(label, input, 'K');
   return field;
+}
+
+function contextField(row) {
+  return tokenField({
+    label: '上下文',
+    title: '上下文大小，重启 Lab 后生效',
+    tokens: row.contextTokens,
+    onSave: tokens => api.setContext(row.id, tokens),
+    statusText: saved => `${row.model} 的上下文已设为 ${saved.contextTokens / 1000}K，重启 Lab 后生效。`,
+  });
+}
+
+function orchestratorContextField(row) {
+  return tokenField({
+    label: '编排执行',
+    title: 'Orchestrator 执行模型上下文，重启 Lab 后生效',
+    tokens: row.orchestratorContextTokens ?? 353000,
+    onSave: tokens => api.setOrchestratorContext(row.id, tokens),
+    statusText: saved => `${row.model} 的编排执行上下文已设为 ${saved.orchestratorContextTokens / 1000}K，重启 Lab 后生效。`,
+  });
 }
 
 // Picks the request format of a compatible provider; it applies from the next request.
@@ -353,7 +373,7 @@ async function renderConnections() {
     actions.append(add, chat, tools);
     for (const speed of row.speedOptions || []) controls.append(speedField(row, speed, test));
     if (row.wireApiChoosable) controls.append(wireApiField(row));
-    controls.append(placementField(row), imageField(row), effortsField(row), contextField(row), actions);
+    controls.append(placementField(row), imageField(row), effortsField(row), contextField(row), orchestratorContextField(row), actions);
     item.append(header, controls);
     $('list').append(item);
   }

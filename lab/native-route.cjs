@@ -137,7 +137,8 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
 }
 
 function createNativeRoute({
-  listConnections, getConnection, generate, slotTable, signatures, stability, onCatalogueSkipped, activity, onSiwcGeneration,
+  listConnections, getConnection, generate, slotTable, signatures, stability,
+  onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
 }) {
   const hostStreamRetries = new Map();
   const strippedToolIdSessions = new Set();
@@ -298,7 +299,7 @@ function createNativeRoute({
   }
 
   function rewriteCatalogue(catalogue) {
-    const result = injectCatalogue(catalogue, listConnections(), slotTable);
+    const result = injectCatalogue(catalogue, listConnections(), slotTable, { includeOrchestratorExec });
     onCatalogueSkipped?.(result.skipped);
     return result.catalogue;
   }

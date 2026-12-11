@@ -72,12 +72,17 @@ test('adds discovered models with an existing connection credential', context =>
   assert.equal(connections.getConnection(same.id).apiKey, 'test-provider-key');
 
   // A reported context size fills an unset one; the user's own size survives a refetch.
-  assert.equal(same.contextTokens, 272000);
+  assert.equal(same.contextTokens, 512000);
+  assert.equal(same.orchestratorContextTokens, 353000);
   assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 400000);
   assert.equal(connections.setContextTokens(same.id, 128000).contextTokens, 128000);
   assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].contextTokens, 128000);
   assert.throws(() => connections.setContextTokens(same.id, 100), /8K/);
   assert.equal(connections.listConnections().find(row => row.id === same.id).contextTokens, 128000);
+  assert.equal(connections.setOrchestratorContextTokens(same.id, 300000).orchestratorContextTokens, 300000);
+  assert.equal(connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model', contextTokens: 400000 }] })[0].orchestratorContextTokens, 300000);
+  assert.throws(() => connections.setOrchestratorContextTokens(same.id, 100), /8K/);
+  assert.equal(connections.listConnections().find(row => row.id === same.id).orchestratorContextTokens, 300000);
 
   // The user's own reasoning levels are kept in the standard order and survive a refetch.
   const described = () => connections.describeConnections().find(row => row.id === same.id);
@@ -147,7 +152,7 @@ test('keeps SIWC and API key connections separate for the same model', async con
     return 'test-oauth-token';
   });
   assert.deepEqual(await connections.resolveConnection(subscription.id, signal), {
-    id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 272000, apiKey: 'test-oauth-token',
+    id: subscription.id, model: 'gpt-5.4', authType: 'siwc', baseUrl, contextTokens: 512000, orchestratorContextTokens: 353000, apiKey: 'test-oauth-token',
   });
   let discoveryWait;
   mockUpstream(context, async (url, init) => {

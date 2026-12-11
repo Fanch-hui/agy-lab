@@ -10,7 +10,9 @@ const zlib = require('node:zlib');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { startCloudProxy } = require('../lab/cloud-proxy.cjs');
 const { generate } = require('../lab/provider.cjs');
-const { SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, variantsFor } = require('../lab/native-models.cjs');
+const {
+  ORCHESTRATOR_EXEC_PREFIX, SlotTable, SUPPORTED_MIME_TYPES, injectCatalogue, resolveVariant, variantsFor,
+} = require('../lab/native-models.cjs');
 const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
 const { createNativeRoute } = require('../lab/native-route.cjs');
 const { PromptStability } = require('../lab/prompt-stability.cjs');
@@ -62,7 +64,7 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(again.models[ids[1]].model, 'MODEL_PLACEHOLDER_M1204');
   assert.equal(again.models[ids[2]].model, 'MODEL_PLACEHOLDER_M1203');
   // The host compacts at maxTokens - max(maxOutputTokens, 40000): that is the connection's size.
-  assert.equal(again.models[ids[0]].maxTokens, 272000 + 40000);
+  assert.equal(again.models[ids[0]].maxTokens, 512000 + 40000);
   assert.equal(again.models[ids[0]].maxOutputTokens, 32768);
 
   const small = injectCatalogue(officialCatalogue(), [{ ...connection, contextTokens: 32000 }], new SlotTable(file)).catalogue;
@@ -73,7 +75,7 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   const gptIds = variantsFor(gpt).map(variant => variant.id);
   const gptCatalogue = injectCatalogue(officialCatalogue(), [gpt], new SlotTable(file)).catalogue;
   assert.equal(gptCatalogue.models[gptIds[0]].maxOutputTokens, 128000);
-  assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 272000 + 128000);
+  assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
   // GPT / OpenAI models carry light + dark inline SVG iconDetails for the 2.38+ model picker.
   const gptIcon = gptCatalogue.models[gptIds[0]].iconDetails;
   assert.ok(gptIcon && /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.uri));
@@ -129,6 +131,65 @@ test('keeps Orchestrator-only models out of the group the conversation picker sh
   ]);
   assert.ok(catalogue.models[hiddenId]);
   assert.ok(variants.has(hiddenId));
+});
+
+test('emits hidden Orchestrator execution companions only when desktop opts in and sizes differ', context => {
+  const file = path.join(temporaryDirectory(context), 'slots.json');
+  const gpt = {
+    id: CONNECTION_ID, model: 'gpt-6.2-sol', authType: 'siwc', effortOverride: ['high'], fastMode: true,
+  };
+  const equal = {
+    id: 'b'.repeat(36), model: 'o3', baseUrl: 'https://api.example.test/v1',
+    effortOverride: ['high'], contextTokens: 400000, orchestratorContextTokens: 400000,
+  };
+  // Default (CLI) does not allocate hidden execution companions.
+  const withoutExec = injectCatalogue(officialCatalogue(), [gpt, equal], new SlotTable(file));
+  assert.equal(Object.keys(withoutExec.catalogue.models).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
+
+  // Desktop opts in: GPT (512K vs default 353K) gets hidden companions; equal (400K vs 400K) does not.
+  const { catalogue, variants } = injectCatalogue(
+    officialCatalogue(), [gpt, equal], new SlotTable(file), { includeOrchestratorExec: true },
+  );
+  const regularId = `${GROUP}-high`;
+  const regularFastId = `${GROUP}-fast-high`;
+  const execId = `${ORCHESTRATOR_EXEC_PREFIX}${GROUP.slice('agy-ext-'.length)}-high`;
+  const execFastId = `${ORCHESTRATOR_EXEC_PREFIX}${GROUP.slice('agy-ext-'.length)}-fast-high`;
+  const equalId = variantsFor(equal)[0].id;
+  const equalExecId = `${ORCHESTRATOR_EXEC_PREFIX}${equalId.slice('agy-ext-'.length)}`;
+
+  assert.equal(catalogue.models[regularId].maxTokens, 512000 + 128000);
+  assert.equal(catalogue.models[execId].maxTokens, 353000 + 128000);
+  assert.equal(catalogue.models[execId].displayName, catalogue.models[regularId].displayName);
+  assert.notEqual(catalogue.models[execId].model, catalogue.models[regularId].model);
+  assert.ok(catalogue.models[execFastId]);
+  assert.equal(catalogue.models[equalExecId], undefined);
+  // Hidden companions stay out of groupedModels and the first picker group.
+  assert.equal(Object.keys(catalogue.groupedModels).some(id => id.startsWith(ORCHESTRATOR_EXEC_PREFIX)), false);
+  assert.deepEqual(catalogue.agentModelSorts[0].groups, [
+    { modelIds: ['gemini-4-neon-low', regularId, regularFastId, equalId] },
+    { modelIds: [execId, execFastId] },
+  ]);
+  assert.ok(variants.has(execId));
+
+  // resolveVariant maps hidden execution ids back to the same connection and effort/speed with orchestratorContextTokens.
+  const resolved = resolveVariant(execFastId, [gpt]);
+  assert.equal(resolved.connectionId, gpt.id);
+  assert.equal(resolved.effort, 'high');
+  assert.equal(resolved.serviceTier, 'fast');
+  assert.equal(resolved.contextTokens, 353000);
+  assert.equal(resolved.orchestratorExec, true);
+
+  // Regular visible variants always take slot priority over hidden execution companions when slots run low.
+  const nearlyFull = officialCatalogue();
+  for (let slot = 1200; slot <= 1648; slot++) nearlyFull.models[`g-${slot}`] = { model: `MODEL_PLACEHOLDER_M${slot}` };
+  const tight = injectCatalogue(
+    nearlyFull, [gpt], new SlotTable(path.join(temporaryDirectory(context), 'tight.json')),
+    { includeOrchestratorExec: true },
+  );
+  assert.ok(tight.catalogue.models[regularId]);
+  assert.ok(tight.catalogue.models[regularFastId]);
+  assert.equal(tight.catalogue.models[execId], undefined);
+  assert.equal(tight.skipped.map(v => v.id).includes(execId), true);
 });
 
 test('never reuses a retired Lab placeholder for a new subscription speed or effort', context => {

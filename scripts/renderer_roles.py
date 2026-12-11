@@ -338,9 +338,10 @@ def patch_role_resolution(source):
             f'if((agyPlanner&&!{m["eligible"]}(agyPlanner,y))||(agyExecutor&&!{m["eligible"]}(agyExecutor,z)))return null;'
             '}'
             f'if(agyPick.isDefault)var x={{planner:{m["unspec"]},executor:{m["unspec"]},defaultPlanner:A,defaultExecutor:B}};'
-            f'else{{let agyP={m["eligible"]}(agyPick.planner,y),agyE={m["eligible"]}(agyPick.executor,z);'
+            f'else{{let agyP={m["eligible"]}(agyPick.planner,y),agyE={m["eligible"]}(agyPick.executor,z),'
+            f'agyExec=agyE!=={m["unspec"]}?agyE:{m["eligible"]}(q,z);'
             f'x={{planner:agyP!=={m["unspec"]}?agyP:{m["eligible"]}(p,y),'
-            f'executor:agyE!=={m["unspec"]}?agyE:{m["eligible"]}(q,z),defaultPlanner:A,defaultExecutor:B}}}}'
+            f'executor:agyLabMapExecutor(agyExec,r),defaultPlanner:A,defaultExecutor:agyLabMapExecutor(B,r)}}}}'
             f'}}x={m["pair"]}(d,x);'
             'if(!agyPick.isDefault&&!x&&(agyPick.planner||agyPick.executor||p||q))return null'
         ),
@@ -401,7 +402,9 @@ def patch_sends(source):
 
 
 def patch_source(source):
-    source = replace_one(source, ROLE_FILTER, r"\1", "Orchestrator role filter")
+    source = replace_one(
+        source, ROLE_FILTER, r'\1&&!f.modelId.startsWith("agy-ext--exec-")', "Orchestrator role filter",
+    )
     source = patch_picks(source)
     source = patch_role_provider(source)
     source = patch_role_state(source)

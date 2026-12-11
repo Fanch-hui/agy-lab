@@ -11,7 +11,7 @@ const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-
 
 const siwc = require('./siwc.cjs');
 const accounts = require('./siwc-desktop.cjs');
-const { DEFAULT_CONTEXT_TOKENS, contextTokensOf } = require('./native-models.cjs');
+const { DEFAULT_CONTEXT_TOKENS, DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS, contextTokensOf } = require('./native-models.cjs');
 
 function filename() {
   return path.join(app.getPath('userData'), 'model-connections.json');
@@ -30,10 +30,14 @@ function write(rows) {
 }
 
 function publicRow(row) {
-  const { id, model, baseUrl, reasoningEfforts, effortOverride, authType, contextTokens, wireApi, orchestratorOnly, supportsImages } = row;
+  const {
+    id, model, baseUrl, reasoningEfforts, effortOverride, authType,
+    contextTokens, orchestratorContextTokens, wireApi, orchestratorOnly, supportsImages,
+  } = row;
   const result = {
     id, model, baseUrl: authType === 'siwc' ? siwc.SIWC_RESOURCE_URL : baseUrl,
     contextTokens: contextTokens || DEFAULT_CONTEXT_TOKENS,
+    orchestratorContextTokens: orchestratorContextTokens || DEFAULT_ORCHESTRATOR_CONTEXT_TOKENS,
     ...(wireApi ? { wireApi } : {}),
     ...(orchestratorOnly ? { orchestratorOnly } : {}),
     ...(typeof supportsImages === 'boolean' ? { supportsImages } : {}),
@@ -60,15 +64,23 @@ function getConnection(id) {
 }
 
 // The language server reads the catalogue at startup, so a new size applies after a restart.
-function setContextTokens(id, value) {
-  const contextTokens = contextTokensOf(value);
-  if (!contextTokens) throw new Error('上下文大小需在 8K 到 10M 之间。');
+function updateContextField(id, field, value) {
+  const tokens = contextTokensOf(value);
+  if (!tokens) throw new Error('上下文大小需在 8K 到 10M 之间。');
   const rows = records();
   const row = rows.find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
-  row.contextTokens = contextTokens;
+  row[field] = tokens;
   write(rows);
   return publicRow(row);
+}
+
+function setContextTokens(id, value) {
+  return updateContextField(id, 'contextTokens', value);
+}
+
+function setOrchestratorContextTokens(id, value) {
+  return updateContextField(id, 'orchestratorContextTokens', value);
 }
 
 // What the connections window shows: the levels in effect and whether the user chose them.
@@ -264,7 +276,8 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
 }
 
 module.exports = {
-  listConnections, describeConnections, getConnection, resolveConnection, removeConnection, setContextTokens,
+  listConnections, describeConnections, getConnection, resolveConnection, removeConnection,
+  setContextTokens, setOrchestratorContextTokens,
   setReasoningEfforts, setWireApi, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels, createDiscoveryCoordinator,
 };

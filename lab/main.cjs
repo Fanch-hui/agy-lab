@@ -235,6 +235,7 @@ register('discover', input => discovery.run(input));
 register('save-discovered', connections.saveDiscoveredModels);
 register('remove', connections.removeConnection);
 register('set-context', connections.setContextTokens);
+register('set-orchestrator-context', connections.setOrchestratorContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
 register('set-orchestrator-only', connections.setOrchestratorOnly);
