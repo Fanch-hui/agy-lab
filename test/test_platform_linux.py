@@ -1,6 +1,8 @@
 from contextlib import ExitStack
 import hashlib
 import json
+import posixpath
+import re
 import stat
 import struct
 import subprocess
@@ -10,6 +12,7 @@ import unittest
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
@@ -54,6 +57,20 @@ class BuildDispatchTest(unittest.TestCase):
 
 
 class InstallerPackageTest(unittest.TestCase):
+    def assert_document_links_resolve(self, archive, prefix):
+        names = set(archive.namelist())
+        readmes = ("README.md", "README.en.md")
+        for name in (*readmes, "SECURITY.md"):
+            self.assertIn(prefix + name, names)
+        pages = {prefix + name for name in readmes}
+        pages.update(name for name in names if name.startswith(prefix + "docs/") and name.endswith(".md"))
+        for name in pages:
+            for target in re.findall(r"\[[^\]\n]+\]\(([^)\s]+)\)", archive.read(name).decode("utf-8")):
+                url = urlsplit(target)
+                if url.path and not url.scheme and not url.netloc:
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), url.path))
+                    self.assertIn(resolved, names, f"{name} links to missing file {target}")
+
     def test_packages_the_installer(self):
         client = {"client_id": "fixture-client", "client_secret": "fixture-secret"}
         prefix = "Antigravity-Lab-Installer/"
@@ -63,6 +80,7 @@ class InstallerPackageTest(unittest.TestCase):
             package_installer(default)
             with zipfile.ZipFile(default) as archive:
                 names = set(archive.namelist())
+                self.assert_document_links_resolve(archive, prefix)
             self.assertIn(prefix + "Install.command", names)
             self.assertIn(prefix + "scripts/install.py", names)
             self.assertNotIn(config_name, names)
@@ -74,6 +92,7 @@ class InstallerPackageTest(unittest.TestCase):
             with zipfile.ZipFile(optional) as archive:
                 names = set(archive.namelist())
                 config = json.loads(archive.read(config_name))
+                self.assert_document_links_resolve(archive, prefix)
             self.assertEqual(config, {"installed": client})
             self.assertNotIn(prefix + "lab/google-oauth-client.json", names)
 
@@ -138,6 +157,7 @@ class InstallerPackageTest(unittest.TestCase):
             with zipfile.ZipFile(output) as archive:
                 names = set(archive.namelist())
                 manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+                self.assert_document_links_resolve(archive, prefix)
             self.assertNotIn(prefix + SSH_SERVER.as_posix(), names)
             self.assertNotIn(prefix + "lab/wsl-nat.cjs", names)
             self.assertNotIn(prefix + "lab/wsl-http-peer.py", names)

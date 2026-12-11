@@ -50,18 +50,17 @@ def resolve_ssh_server(path=None):
     return path
 
 
-def resolve_ssh_server_arm64(path=None):
+def resolve_ssh_server_arm64(path=None, *, default_version):
     override = os.environ.get(LINUX_SERVER_ARM64_ENV)
     if path is None and override:
         path = Path(override)
     if path is None:
-        version = max(LINUX_X64_SERVER_SHA256, key=lambda v: tuple(map(int, v.split("."))))
-        if version not in LINUX_ARM64_SERVER_SHA256:
+        if default_version not in LINUX_ARM64_SERVER_SHA256:
             return None
-        path = PROJECT_ROOT / "build" / "source" / f"linux-server-{version}" / BUNDLED_SERVER_ARM64_NAME
+        path = PROJECT_ROOT / "build" / "source" / f"linux-server-{default_version}" / BUNDLED_SERVER_ARM64_NAME
         if not path.is_file():
             return None
-        accepted = (LINUX_ARM64_SERVER_SHA256[version],)
+        accepted = (LINUX_ARM64_SERVER_SHA256[default_version],)
     else:
         path = Path(path)
         accepted = LINUX_ARM64_SERVER_SHA256.values()

@@ -2,6 +2,7 @@ import errno
 import hashlib
 import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -12,11 +13,34 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import bundled_resources
 import install
-from bundled_resources import MANIFEST, SSH_SERVER, ZH_ROOT, bundled_server
+import package_installer
+from bundled_resources import MANIFEST, SSH_SERVER, SSH_SERVER_ARM64, ZH_ROOT, bundled_server
 from package_installer import resolve_bundles
 
 
 class StandaloneInstallTest(unittest.TestCase):
+    def test_linux_auto_discovery_checks_elf_arch_and_explicit_source_still_works(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            x64, arm64 = root / "Antigravity-x64", root / "Antigravity-arm64"
+            for candidate, machine in ((x64, 62), (arm64, 183)):
+                (candidate / "resources/bin").mkdir(parents=True)
+                (candidate / "resources/app.asar").touch()
+                (candidate / "antigravity").touch()
+                header = b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", machine)
+                (candidate / "resources/bin/language_server").write_bytes(header)
+            with patch("sys.platform", "linux"), patch.object(install, "PROJECT_ROOT", root / "installer"), \
+                 patch.object(install.shutil, "which", return_value=str(x64 / "antigravity")):
+                with patch.object(install.platform, "machine", return_value="x86_64"):
+                    self.assertEqual(install.find_source(None), x64.resolve())
+                with patch.object(install.platform, "machine", return_value="aarch64"):
+                    self.assertEqual(install.find_source(None), arm64.resolve())
+                    self.assertEqual(install.find_source(x64), x64.resolve())
+                    (arm64 / "resources/bin/language_server").write_bytes(b"incomplete")
+                    with patch("sys.stdin.isatty", return_value=False):
+                        with self.assertRaisesRegex(RuntimeError, "与本机架构匹配"):
+                            install.find_source(None)
+
     def test_existing_destination_and_original_directory_are_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -110,6 +134,36 @@ class BundledResourcesTest(unittest.TestCase):
             self.assertIsNone(bundled_server("2.35.1"))
             server.unlink()
             self.assertIsNone(bundled_server("2.36.0"))
+
+    def test_installer_packaging_preserves_explicit_arm64_with_another_x64_version(self):
+        x64 = self.root / "x64"
+        x64.write_bytes(b"x64")
+        arm64 = self.root / "build/source/linux-server-2.39.0" / SSH_SERVER_ARM64.name
+        arm64.parent.mkdir(parents=True)
+        arm64.write_bytes(b"arm64")
+        zh = self.root / "zh"
+        for name in bundled_resources.ZH_SUBDIRS:
+            (zh / name).mkdir(parents=True)
+        x64_hash = hashlib.sha256(x64.read_bytes()).hexdigest()
+        arm64_hash = hashlib.sha256(arm64.read_bytes()).hexdigest()
+        common = [
+            "package_installer.py", "--linux-server", str(x64), "--zh-project", str(zh), "--no-powertools",
+            "--output", str(self.root / "installer.zip"),
+        ]
+        with patch.dict(bundled_resources.LINUX_X64_SERVER_SHA256, {"2.38.0": x64_hash}, clear=True), \
+             patch.dict(bundled_resources.LINUX_ARM64_SERVER_SHA256, {"2.39.0": arm64_hash}, clear=True), \
+             patch.object(bundled_resources, "PROJECT_ROOT", self.root):
+            for option, override, expected in (
+                ([], "", None),
+                ([], str(arm64), arm64),
+                (["--linux-server-arm64", str(arm64)], str(self.root / "ignored"), arm64),
+            ):
+                with self.subTest(option=option, override=override), \
+                     patch.object(sys, "argv", common + option), \
+                     patch.dict(os.environ, {bundled_resources.LINUX_SERVER_ARM64_ENV: override}), \
+                     patch("package_installer.package_installer") as pack:
+                    package_installer.main()
+                    self.assertEqual(pack.call_args.kwargs["ssh_server_arm64"], expected)
 
     def test_bundled_server_absent_without_manifest(self):
         with patch.object(bundled_resources, "PROJECT_ROOT", self.root):

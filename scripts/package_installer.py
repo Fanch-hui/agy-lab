@@ -37,8 +37,8 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
         staged = Path(temporary) / "installer.zip"
         subprocess.run([
             "git", "archive", "--format=zip", f"--prefix={prefix}", "-o", str(staged), "HEAD", "--",
-            "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "package.json", "package-lock.json",
-            "lab", "plugins", "scripts", *exclusions,
+            "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "SECURITY.md",
+            "package.json", "package-lock.json", "docs", "lab", "plugins", "scripts", *exclusions,
         ], cwd=PROJECT_ROOT, check=True)
         with zipfile.ZipFile(staged, "a") as archive:
             if client is not None:
@@ -88,7 +88,7 @@ def resolve_powertools_project(powertools_project=None):
     return powertools_project
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=PROJECT_ROOT / "dist/Antigravity-Lab-Installer.zip")
     parser.add_argument("--google-import", action="store_true", help="include the RT import client configuration")
@@ -102,10 +102,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         ssh_server, zh_project = resolve_bundles(args.linux_server, args.zh_project, ssh=not args.no_ssh)
-        ssh_server_arm64 = resolve_ssh_server_arm64(args.linux_server_arm64) if not args.no_ssh else None
-        if (args.linux_server_arm64 is None and ssh_server_arm64 is not None and
-                ssh_server_version(ssh_server_arm64, arch="arm64") != ssh_server_version(ssh_server)):
-            ssh_server_arm64 = None
+        ssh_server_arm64 = None
+        if ssh_server is not None:
+            ssh_server_arm64 = resolve_ssh_server_arm64(
+                args.linux_server_arm64, default_version=ssh_server_version(ssh_server),
+            )
         if zh_project is not None and not all((zh_project / name).is_dir() for name in ZH_SUBDIRS):
             raise RuntimeError(f"汉化项目缺少目录：{', '.join(name for name in ZH_SUBDIRS if not (zh_project / name).is_dir())}")
         powertools_project = None if args.no_powertools else resolve_powertools_project(args.powertools_project)
@@ -117,3 +118,7 @@ if __name__ == "__main__":
     except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
     print(f"已生成安装包：{args.output}")
+
+
+if __name__ == "__main__":
+    main()

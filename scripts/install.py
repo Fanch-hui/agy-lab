@@ -4,6 +4,7 @@
 import argparse
 import errno
 import os
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -38,7 +39,8 @@ def source_candidates():
         machine_apps = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
         return [DEFAULT_SOURCE, Path(machine_apps) / "Antigravity"] if machine_apps else [DEFAULT_SOURCE]
     from platform_linux import DEFAULT_SOURCE
-    entries = [DEFAULT_SOURCE, PROJECT_ROOT.parent / "Antigravity-x64", PROJECT_ROOT.parent / "Antigravity-arm64",
+    entries = [DEFAULT_SOURCE, DEFAULT_SOURCE.with_name("Antigravity-arm64"),
+               PROJECT_ROOT.parent / "Antigravity-x64", PROJECT_ROOT.parent / "Antigravity-arm64",
                Path("/opt/Antigravity"), Path("/opt/antigravity")]
     executable = shutil.which("antigravity")
     if executable:
@@ -52,14 +54,41 @@ def application_file():
     return Path("resources/app.asar")
 
 
-def find_source(requested):
-    candidates = [requested.expanduser()] if requested else source_candidates()
+def find_native_linux_source(candidates):
+    from bundle_binary import elf_arch
+    from bundle_linux_server import LINUX_SERVER_NAME
+
+    machine = platform.machine().lower()
+    host_arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(machine)
+    if host_arch is None:
+        raise RuntimeError(f"不支持自动选择 Linux {machine} 原版。请通过 --source 指定应用目录。")
     for source in candidates:
-        if (source / application_file()).is_file():
+        if not (source / "antigravity").is_file() or not (source / application_file()).is_file():
+            continue
+        try:
+            arch = elf_arch(source / "resources" / "bin" / LINUX_SERVER_NAME)
+        except (OSError, ValueError):
+            continue
+        if arch == host_arch:
             return source.resolve()
+    return None
+
+
+def find_source(requested):
+    if requested is None and sys.platform == "linux":
+        source = find_native_linux_source(source_candidates())
+        if source:
+            return source
+        missing = "未检测到与本机架构匹配的原版 Antigravity。"
+    else:
+        candidates = [requested.expanduser()] if requested else source_candidates()
+        for source in candidates:
+            if (source / application_file()).is_file():
+                return source.resolve()
+        missing = "未检测到原版 Antigravity。"
     if requested or not sys.stdin.isatty():
-        raise RuntimeError("找不到原版 Antigravity。请通过 --source 指定已安装或解压的应用目录。")
-    entered = input("未检测到原版。请输入 Antigravity 应用目录（回车取消）：").strip()
+        raise RuntimeError(f"{missing}请通过 --source 指定已安装或解压的应用目录。")
+    entered = input(f"{missing}请输入 Antigravity 应用目录（回车取消）：").strip()
     if not entered:
         raise SystemExit("已取消安装。")
     if len(entered) > 1 and entered[0] == entered[-1] and entered[0] in {"'", '"'}:
