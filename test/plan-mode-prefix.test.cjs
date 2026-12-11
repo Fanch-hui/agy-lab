@@ -337,14 +337,10 @@ test('subscription checkpoint preserves warm executor tools and shared prefix ac
   assert.equal(exec2.result.contentsCount, 5);
   assert.equal(exec2.result.matchedPrefixCount, 3);
 
-  // Host triggers checkpoint with Planner tools (different read_file description + exit_plan_mode)
-  // and a slightly modified tail after the shared prefix.
+  // The checkpoint changes the read_file description and the tail after the shared prefix.
   const checkpointReq = requestForMode('plan', [...contents.slice(0, 3), message('user', 'Summarize now.')], 'orch-compact');
   checkpointReq.tools[0].functionDeclarations = [
     { name: 'read_file', description: 'Planner read_file description', parameters: { type: 'OBJECT', properties: {} } },
-    { name: 'write_file', parameters: { type: 'OBJECT', properties: {} } },
-    { name: 'enter_plan_mode', parameters: { type: 'OBJECT', properties: {} } },
-    { name: 'exit_plan_mode', parameters: { type: 'OBJECT', properties: {} } },
   ];
   checkpointReq.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
   const compact = await send(checkpointReq, 'checkpoint');
@@ -363,4 +359,49 @@ test('subscription checkpoint preserves warm executor tools and shared prefix ac
   assert.equal(after.result.contentsCount, 1);
   assert.equal(after.result.matchedPrefixCount, 0);
   assert.equal(after.result.stabilityResetReason, 'rewind_failed');
+});
+
+test('a subscription checkpoint forwards new tools and schemas without changing the agent session', async t => {
+  const send = outboundRequests(t, { id: 'subscription', model: 'gpt-6.1-terra', authType: 'siwc' });
+  const contents = [message('user', 'Inspect the project.')];
+  const agentRequest = requestForMode('execute', contents, 'orch-test');
+  const before = await send(agentRequest);
+  const checkpoint = requestForMode('execute', [...contents, message('user', 'Summarize now.')], 'orch-test');
+  const parameters = { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] };
+  checkpoint.tools[0].functionDeclarations = [
+    { name: 'read_file', parametersJsonSchema: parameters },
+    { name: 'emit_checkpoint_summary' },
+    { name: 'write_file' },
+  ];
+  checkpoint.toolConfig.functionCallingConfig = {
+    mode: 'ANY', allowedFunctionNames: ['read_file', 'emit_checkpoint_summary'],
+  };
+
+  const { payload } = await send(checkpoint, 'checkpoint');
+  assert.deepEqual(payload.tools.map(tool => tool.name), ['read_file', 'emit_checkpoint_summary']);
+  assert.equal(payload.tool_choice, 'required');
+  assert.deepEqual(payload.tools[0].parameters, parameters);
+
+  const after = await send(agentRequest);
+  assert.deepEqual(after.payload.tools, before.payload.tools);
+  assert.deepEqual(after.payload.input, before.payload.input);
+});
+
+test('the OpenAI API checkpoint ignores a later title request with the same content prefix', async t => {
+  const send = outboundRequests(t, { id: 'official', model: 'gpt-6.2-sol', baseUrl: 'https://api.openai.com/v1' });
+  const contents = [message('user', 'Inspect the project.'), ...toolTurn('read_file', 1)];
+  const request = requestForMode('execute', contents, 'mixed-history');
+  const agent = await send(request);
+  await send({ ...request, tools: undefined, toolConfig: undefined,
+    systemInstruction: { parts: [{ text: 'Only output a one-line title.' }] } }, 'title');
+
+  const checkpoint = await send({
+    ...request,
+    toolConfig: undefined,
+    tools: undefined,
+    contents: [...contents, message('user', 'Summarize now.')],
+  }, 'checkpoint');
+  assert.deepEqual(checkpoint.payload.input.slice(0, agent.payload.input.length), agent.payload.input);
+  assert.equal(checkpoint.payload.tool_choice, 'none');
+  assert.equal(checkpoint.result.matchedPrefixCount, contents.length);
 });

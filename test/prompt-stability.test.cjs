@@ -218,12 +218,71 @@ test('freezes description-only tool tweaks mid-session while still applying para
   assert.equal(connFresh.request.tools[0].functionDeclarations[0].description, 'Read a file (plan mode note).');
 });
 
+test('uses current tool descriptions when the prompt or conversation history resets', () => {
+  const make = (description, extra) => agyRequest(BASE, [], {
+    tools: [{ functionDeclarations: [{ ...tool('read_file'), description }] }],
+    ...extra,
+  });
+  for (const sessionOnly of [true, false]) {
+    for (const [changes, reason] of [
+      [{ contents: [{ role: 'user', parts: [{ text: 'Compacted summary.' }] }] }, 'rewind_failed'],
+      [{ systemInstruction: { parts: [{ text: 'A different agent.' }] } }, 'large_system_change'],
+    ]) {
+      const stability = new PromptStability();
+      const options = { sessionOnly, describeUnavailable: sessionOnly };
+      stability.apply('c1', make('Use the former workspace.'), options);
+      const result = stability.apply('c1', make('Use the current workspace.', changes), options);
+      assert.equal(result.diagnostics.stabilityResetReason, reason);
+      const wire = requestFor({ model: 'gpt-test' }, result.request, 'low', result);
+      assert.equal(wire.tools[0].description, 'Use the current workspace.');
+    }
+  }
+});
+
+test('a checkpoint sends every currently callable tool with its current schema', () => {
+  const stability = new PromptStability();
+  const original = tool('read_file');
+  const schema = { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] };
+  const changed = { ...original, parametersJsonSchema: schema };
+  const summarize = tool('emit_checkpoint_summary');
+  const make = tools => agyRequest(BASE, [], {
+    tools: [{ functionDeclarations: tools }],
+    toolConfig: { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: tools.map(tool => tool.name) } },
+  });
+  stability.apply('c1', make([original]));
+  for (const [tools, expectedNames] of [
+    [[original, summarize], ['read_file', 'emit_checkpoint_summary']],
+    [[changed], ['read_file']],
+  ]) {
+    const result = stability.apply('c1', make(tools), { requestType: 'checkpoint' });
+    const wire = requestFor({ model: 'gpt-test' }, result.request, 'low', result);
+    assert.deepEqual(wire.tools.map(tool => tool.name), expectedNames);
+    assert.equal(wire.tool_choice, 'required');
+    if (tools.includes(changed)) assert.deepEqual(wire.tools[0].parameters, schema);
+  }
+  assert.deepEqual(stability.catalogs.c1.map(item => item.declaration), [original]);
+});
+
+test('checkpoint NONE ignores allowed function names on the Responses wire', () => {
+  const stability = new PromptStability();
+  stability.apply('c1', agyRequest(BASE, ['read_file']));
+  for (const sessionId of ['s1', 'cold']) {
+    const request = agyRequest(BASE, ['load_other'], {
+      sessionId,
+      toolConfig: { functionCallingConfig: { mode: 'NONE', allowedFunctionNames: ['load_other'] } },
+    });
+    const result = stability.apply('c1', request, { requestType: 'checkpoint' });
+    const wire = requestFor({ model: 'gpt-test' }, result.request, 'low', result);
+    assert.equal(wire.tool_choice, 'none');
+    assert.deepEqual(wire.tools.map(tool => tool.name), [sessionId === 's1' ? 'read_file' : 'load_other']);
+  }
+});
+
 test('preserves warm tools and opening prefix on checkpoint without mutating session state', () => {
   const stability = new PromptStability();
   const readExec = { name: 'read_file', description: 'Read file.', parameters: { type: 'OBJECT', properties: {} } };
-  const readPlan = { name: 'read_file', description: 'Read file in plan mode.', parameters: { type: 'OBJECT', properties: { limit: { type: 'INTEGER' } } } };
+  const readPlan = { ...readExec, description: 'Read file in plan mode.' };
   const enterPlan = tool('enter_plan_mode');
-  const exitPlan = tool('exit_plan_mode');
   const msg = (role, text) => ({ role, parts: [{ text }] });
 
   const openingContents = [msg('user', 'Start.'), msg('model', 'Step 1.'), msg('user', 'Keep going.')];
@@ -241,10 +300,10 @@ test('preserves warm tools and opening prefix on checkpoint without mutating ses
     { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
   assert.deepEqual(turn2.diagnostics, { contentsCount: 5, matchedPrefixCount: 3 });
 
-  // Checkpoint edits message index 2 (before initial.mark.length=3), swaps read_file and adds exit_plan_mode.
+  // Checkpoint edits message index 2 before the opening mark and offers compatible tools.
   const planParagraphs = [...BASE.slice(0, 2), 'Mode: write a plan first.', BASE[3]];
   const checkpointContents = [openingContents[0], openingContents[1], msg('user', 'Trimmed checkpoint prompt.'), msg('user', 'Summarize.')];
-  const checkpoint = stability.apply('c1', make(planParagraphs, [readPlan, enterPlan, exitPlan], checkpointContents),
+  const checkpoint = stability.apply('c1', make(planParagraphs, [readPlan, enterPlan], checkpointContents),
     { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
 
   assert.deepEqual(checkpoint.request.tools[0].functionDeclarations, [readExec, enterPlan]);
@@ -320,16 +379,17 @@ test('preserves warm tools and opening prefix on checkpoint without mutating ses
   assert.equal(firstRealTurn.request.systemInstruction.parts[0].text, BASE.join('\n\n'));
   assert.deepEqual(firstRealTurn.historyUpdates, []);
 
-  // When both plan and tools lanes exist on one sessionId, checkpoint picks the most recently active lane.
+  // A later, shorter plan request shares the same session ID and only its first message.
   const multiLane = new PromptStability();
   const planSys = ['Plan base.', 'Plan rule.'];
   const execSys = ['Exec base.', 'Exec rule.'];
-  multiLane.apply('c2', { ...make(planSys, [readExec, enterPlan], [msg('user', 'Plan.')]), sessionId: 'shared' },
-    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
   multiLane.apply('c2', { ...make(execSys, [readExec], warmContents), sessionId: 'shared' },
     { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
-  const latestLaneCheckpoint = multiLane.apply('c2', { ...make(execSys, [], warmContents), sessionId: 'shared' },
+  multiLane.apply('c2', { ...make(planSys, [readExec, enterPlan], warmContents.slice(0, 1)), sessionId: 'shared' },
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  const matchingCheckpoint = multiLane.apply('c2', { ...make(execSys, [], warmContents), sessionId: 'shared' },
     { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
-  assert.equal(latestLaneCheckpoint.request.systemInstruction.parts[0].text, execSys.join('\n\n'));
-  assert.deepEqual(latestLaneCheckpoint.request.tools[0].functionDeclarations, [readExec]);
+  assert.equal(matchingCheckpoint.request.systemInstruction.parts[0].text, execSys.join('\n\n'));
+  assert.deepEqual(matchingCheckpoint.request.tools[0].functionDeclarations, [readExec]);
+  assert.equal(matchingCheckpoint.diagnostics.matchedPrefixCount, warmContents.length);
 });

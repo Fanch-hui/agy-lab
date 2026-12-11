@@ -207,20 +207,23 @@ function prepareCheckpoint(session, systemInstruction, length, keyAt, current, m
   };
 }
 
-function prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson, isCheckpoint = false }) {
+function prepareInstructions(session, request, {
+  planTools, unavailableFor, normalizeToolJson, isCheckpoint, hashes,
+}) {
   const { systemInstruction, contents = [] } = request;
   const length = contents.length;
   if (!session) {
     return {
-      ...statelessInstructions(systemInstruction, unavailable),
+      ...statelessInstructions(systemInstruction, unavailableFor(false)),
       diagnostics: { contentsCount: length },
     };
   }
-  const hashes = contentHashes(contents, normalizeToolJson);
+  hashes ??= contentHashes(contents, normalizeToolJson);
   const matchedPrefixCount = session.lastHashes ? commonPrefixLength(session.lastHashes, hashes) : undefined;
   const keyAt = size => digest(hashes.slice(0, size));
-  const current = { paragraphs: paragraphs(systemInstruction), unavailable };
+  const current = { paragraphs: paragraphs(systemInstruction) };
   if (isCheckpoint && session.history) {
+    current.unavailable = unavailableFor(true);
     return prepareCheckpoint(session, systemInstruction, length, keyAt, current, matchedPrefixCount);
   }
   let history = session.history;
@@ -235,6 +238,7 @@ function prepareInstructions(session, request, { planTools, unavailable, normali
     history = session.history = undefined;
     stabilityResetReason = 'large_system_change';
   }
+  current.unavailable = unavailableFor(Boolean(history));
   if (!history) {
     history = session.history = {
       opening: planTools ? planOpening(systemInstruction) : systemInstruction,
@@ -256,4 +260,4 @@ function prepareInstructions(session, request, { planTools, unavailable, normali
   };
 }
 
-module.exports = { prepareInstructions };
+module.exports = { contentHashes, commonPrefixLength, prepareInstructions };
