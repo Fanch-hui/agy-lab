@@ -33,9 +33,40 @@ def resolve_linux_server(version, requested, cache_dir, arch="x64"):
     return cached_linux_server(version, cache_dir, arch=arch)
 
 
+def update_source_arch(source, expected_arch):
+    if sys.platform == "win32":
+        from platform_windows import detect_source_arch
+        arch = detect_source_arch(source)
+    elif sys.platform == "linux":
+        from platform_linux import detect_source_arch
+        arch = detect_source_arch(source)
+    elif sys.platform == "darwin" and expected_arch is not None:
+        from platform_macos import macho_arch
+        arch = macho_arch(source / "Contents" / "Resources" / "bin" / "language_server")
+    else:
+        arch = None
+    if expected_arch is not None and arch != expected_arch:
+        raise RuntimeError(
+            f"本机原版 Antigravity 为 {arch}，与当前 Antigravity Lab（{expected_arch}）架构不一致。"
+            "请使用同架构原版更新，或前往发布页手动安装。"
+        )
+    return arch
+
+
+def staged_desktop_arch(built):
+    if sys.platform == "win32":
+        from bundle_login import pe_arch
+        return pe_arch(built / f"{DISPLAY_NAME}.exe")
+    if sys.platform == "linux":
+        from bundle_binary import elf_arch
+        return elf_arch(built / DISPLAY_NAME)
+    from platform_macos import macho_arch
+    return macho_arch(built / "Contents" / "MacOS" / DISPLAY_NAME)
+
+
 def update_build(
     source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, wsl=None,
-    linux_server=None, linux_server_arm64=None, json_progress=False,
+    linux_server=None, linux_server_arm64=None, json_progress=False, expected_arch=None,
 ):
     assert_ui_exclusive(zh, powertools)
     source = Path(source).expanduser().resolve()
@@ -51,6 +82,7 @@ def update_build(
 
     emit(json_progress, "verify_source", "正在核验原版 Antigravity…")
     version = source_version(source)
+    desktop_arch = update_source_arch(source, expected_arch)
 
     zh_dir = None
     if zh:
@@ -75,13 +107,6 @@ def update_build(
 
     requested = {"x64": linux_server, "arm64": linux_server_arm64}
     resolved = {}
-    desktop_arch = "x64"
-    if windows:
-        from platform_windows import detect_source_arch
-        desktop_arch = detect_source_arch(source)
-    elif sys.platform == "linux":
-        from platform_linux import detect_source_arch
-        desktop_arch = detect_source_arch(source)
     if ssh or include_wsl:
         for arch in ("x64", "arm64"):
             if sys.platform == "linux" and arch == desktop_arch and requested[arch] is None:
@@ -139,6 +164,12 @@ def update_build(
             message = lines[-1] if lines else f"构建脚本退出（退出码 {completed.returncode}）。"
             raise RuntimeError(message)
 
+        # The original can update while dependencies are prepared. Older launchers
+        # do not check the staged executable, so verify it before returning it.
+        if expected_arch is not None:
+            desktop_arch = staged_desktop_arch(built)
+            if desktop_arch != expected_arch:
+                raise RuntimeError(f"新构建的 Antigravity Lab（{desktop_arch}）与当前安装（{expected_arch}）架构不一致。")
         emit(json_progress, "stage", "正在校验并暂存新版本…")
         publish(built, output_staged)
 
@@ -151,6 +182,8 @@ def update_build(
         "ssh": ssh,
         "wsl": has_wsl_helpers,
     }
+    if desktop_arch is not None:
+        result["arch"] = desktop_arch
     emit(json_progress, "done", "新版本已就绪。", **result)
     return result
 
@@ -181,6 +214,10 @@ def main():
     parser.add_argument("--linux-server-arm64", type=Path, help="Optional Linux ARM64 language server path")
     parser.add_argument("--json-progress", action="store_true", help="Emit structured JSON lines on stdout")
     args = parser.parse_args()
+    expected_arch = os.environ.get("AGY_LAB_UPDATE_CURRENT_ARCH")
+    # Released Windows/Linux updaters through v1.1.2 only ran in x64 Lab builds.
+    if expected_arch is None and args.json_progress and sys.platform in {"win32", "linux"}:
+        expected_arch = "x64"
     try:
         update_build(
             args.source,
@@ -193,6 +230,7 @@ def main():
             linux_server=args.linux_server,
             linux_server_arm64=args.linux_server_arm64,
             json_progress=args.json_progress,
+            expected_arch=expected_arch,
         )
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         if args.json_progress:

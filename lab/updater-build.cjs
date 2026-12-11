@@ -72,6 +72,8 @@ async function buildFromZip({
     PYTHONUTF8: '1',
     PYTHONIOENCODING: 'utf-8',
     ...proxyEnv,
+    // Older build scripts ignore this variable, unlike a new command-line flag.
+    AGY_LAB_UPDATE_CURRENT_ARCH: expected.arch,
     ...(oauthTempFile ? { AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE: oauthTempFile } : {}),
   };
   const buildArgs = [
@@ -126,7 +128,7 @@ function createDesktopBuildRunner(deps) {
       const expected = {
         labVersion: evaluation.targetLab,
         antigravityVersion: evaluation.targetAg,
-        arch: evaluation.buildInfo.arch,
+        arch: evaluation.buildInfo.arch || process.arch,
         zh: useZh,
         powertools: usePowertools,
         ssh: evaluation.buildInfo.ssh,

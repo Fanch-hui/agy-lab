@@ -755,6 +755,7 @@ module.exports = {
   normalizeManifest,
   normalizeSha256,
   parseVersion,
+  releaseHasLinuxServer,
   sameLabVersion,
   selectDesktopAsset,
   verifyExtractedLabVersion,

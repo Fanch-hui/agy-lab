@@ -6,6 +6,7 @@ const path = require('node:path');
 const {
   evaluateDesktopUpdate,
   fetchLatestRelease,
+  releaseHasLinuxServer,
 } = require('./update-core.cjs');
 const {
   canWriteTarget,
@@ -131,13 +132,10 @@ function createDesktopUpdater(deps) {
       : [];
     const missingArches = neededArches.filter(arch => !cachedLinuxServerArches.includes(arch));
     const hasManifestServers = Boolean(release?.sshServerVersion || release?.sshServerArm64Version);
-    const releaseHasArch = (arch, version) => (
-      arch === 'x64' ? release?.sshServerVersion === version : release?.sshServerArm64Version === version
-    );
     // Lite suffices when the release cannot supply any uncached desired architecture.
     const hasCachedLinuxServer = Boolean(
       localSource && neededArches.length > 0 &&
-      missingArches.every(arch => hasManifestServers && !releaseHasArch(arch, localSource.version)),
+      missingArches.every(arch => hasManifestServers && !releaseHasLinuxServer(release, arch, localSource.version)),
     );
     const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
     const evaluation = evaluateDesktopUpdate({

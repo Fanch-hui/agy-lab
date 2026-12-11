@@ -291,6 +291,39 @@ test('desktop updater uses cached mandatory servers without downloading unavaila
   }
 });
 
+test('Linux SSH updates obtain a missing companion for the source version', async t => {
+  const root = makeTempDir(t);
+  const hash = 'a'.repeat(64);
+  const release = {
+    labVersion: '1.2.1',
+    supportedAntigravity: { 'linux-arm64': ['2.39.0'], 'linux-x64': ['2.39.0'] },
+    sshServerVersion: '2.39.0',
+    sshServerArm64Version: '2.39.0',
+    assets: { [core.DESKTOP_ASSETS.lite]: { sha256: hash }, [core.DESKTOP_ASSETS.full]: { sha256: hash } },
+  };
+  for (const arch of ['x64', 'arm64']) {
+    const other = arch === 'x64' ? 'arm64' : 'x64';
+    const labDir = path.join(root, arch, 'lab');
+    const userData = path.join(root, arch, 'user');
+    fs.mkdirSync(labDir, { recursive: true });
+    fs.writeFileSync(path.join(labDir, 'build-info.json'), JSON.stringify({
+      labVersion: '1.2.0', antigravityVersion: '2.39.0', platform: 'linux', arch, ssh: true,
+    }));
+    const linuxMetadata = arch === 'x64' ? { file: 'language_server-linux-x64' } : { servers: { [arch]: {} } };
+    fs.writeFileSync(path.join(labDir, 'linux-server.json'), JSON.stringify(linuxMetadata));
+    const updater = createDesktopUpdater({
+      labDir, platform: 'linux', getUserData: () => userData,
+      sourceFinder: async () => ({ path: '/official', version: '2.39.0', arch }),
+      fetchImpl: async () => Response.json(release),
+    });
+    assert.equal((await updater.checkForUpdates()).asset.name, core.DESKTOP_ASSETS.full, arch);
+    const dir = path.join(userData, 'updater-cache', 'linux-server', '2.39.0');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `language_server-linux-${other}`), 'fixture');
+    assert.equal((await updater.checkForUpdates()).asset.name, core.DESKTOP_ASSETS.lite, arch);
+  }
+});
+
 test('desktop update rejects a mismatched source architecture', () => {
   const release = core.normalizeManifest({
     labVersion: '1.2.0',
@@ -357,6 +390,12 @@ test('desktop updater rejects a staged application with a different architecture
     assets: { [core.DESKTOP_ASSETS.lite]: { sha256: sha256(zip), url: assetUrl } },
   };
   let buildError;
+  const inheritedArch = process.env.AGY_LAB_UPDATE_CURRENT_ARCH;
+  process.env.AGY_LAB_UPDATE_CURRENT_ARCH = 'x64';
+  t.after(() => {
+    if (inheritedArch === undefined) delete process.env.AGY_LAB_UPDATE_CURRENT_ARCH;
+    else process.env.AGY_LAB_UPDATE_CURRENT_ARCH = inheritedArch;
+  });
   const updater = createDesktopUpdater({
     labDir, platform: 'win32', getUserData: () => userData,
     sourceFinder: async () => ({ path: '/official', version: '2.39.0', arch: 'arm64' }),
@@ -368,7 +407,8 @@ test('desktop updater rejects a staged application with a different architecture
     targetWriteCheck: () => true,
     pythonEnsurer: async () => ({ command: 'python', args: [] }),
     zipExtractor: async () => extracted,
-    buildRunner: async (_python, _script, args) => {
+    buildRunner: async (_python, _script, args, env) => {
+      assert.equal(env.AGY_LAB_UPDATE_CURRENT_ARCH, 'arm64');
       const staged = args[args.indexOf('--output-staged') + 1];
       const resources = path.join(staged, 'resources');
       fs.mkdirSync(resources, { recursive: true });

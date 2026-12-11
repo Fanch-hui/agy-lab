@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { downloadVerifiedFile, extractZipSafely } = require('./update-core.cjs');
+const { downloadVerifiedFile, extractZipSafely, releaseHasLinuxServer } = require('./update-core.cjs');
 
 const execFileAsync = promisify(execFile);
 const DISPLAY_NAME = 'Antigravity Lab';
@@ -327,7 +327,7 @@ function requiredLinuxServerArches(buildInfo, labDir, release = null, targetVers
   if (!buildInfo.ssh && !(buildInfo.platform === 'win32' && buildInfo.wsl)) return [];
   if (buildInfo.platform === 'linux') {
     const other = buildInfo.arch === 'arm64' ? 'x64' : 'arm64';
-    return installedArches.includes(other) ? [other] : [];
+    return installedArches.includes(other) || releaseHasLinuxServer(release, other, targetVersion) ? [other] : [];
   }
   if (buildInfo.platform === 'win32' && !buildInfo.ssh && buildInfo.wsl) {
     return [buildInfo.arch === 'arm64' ? 'arm64' : 'x64'];
@@ -340,10 +340,10 @@ function requiredLinuxServerArches(buildInfo, labDir, release = null, targetVers
     if (arch === 'x64' || arch === 'arm64') arches.add(arch);
   }
   if (buildInfo.platform !== 'win32' || buildInfo.arch !== 'arm64' ||
-      (targetVersion && release?.sshServerVersion === targetVersion)) {
+      releaseHasLinuxServer(release, 'x64', targetVersion)) {
     arches.add('x64');
   }
-  if (targetVersion && release?.sshServerArm64Version === targetVersion) {
+  if (releaseHasLinuxServer(release, 'arm64', targetVersion)) {
     arches.add('arm64');
   }
   if (arches.size === 0) arches.add('x64');

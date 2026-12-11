@@ -1,4 +1,5 @@
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -304,6 +306,58 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual(result["antigravityVersion"], "2.38.0")
             self.assertTrue((staged / "rebuilt").is_file())
             self.assertIn("--no-ssh", commands[0])
+
+    def test_update_build_checks_source_arch_for_old_and_current_updater_calls(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "official"
+            source.mkdir()
+
+            def fake_run(cmd, **_kwargs):
+                Path(cmd[cmd.index("--output") + 1]).mkdir()
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            for host, module in (("win32", "platform_windows"), ("linux", "platform_linux")):
+                for source_arch, current_arch, built_arch in (
+                    ("arm64", None, "arm64"),
+                    ("x64", None, "x64"),
+                    ("arm64", "arm64", "arm64"),
+                    ("x64", "arm64", "x64"),
+                    ("x64", None, "arm64"),
+                ):
+                    with self.subTest(host=host, source=source_arch, current=current_arch, built=built_arch):
+                        expected_arch = current_arch or "x64"
+                        source_matches = source_arch == expected_arch
+                        matches = source_matches and built_arch == expected_arch
+                        staged = root / f"{host}-{source_arch}-{current_arch}-{built_arch}"
+                        output = io.StringIO()
+                        env = {"AGY_LAB_UPDATE_CURRENT_ARCH": current_arch} if current_arch is not None else {}
+                        args = ["update_build.py", "--source", str(source), "--cache-dir", str(root / "cache"),
+                                "--output-staged", str(staged), "--no-zh", "--no-powertools", "--no-ssh",
+                                "--json-progress"]
+                        with patch.object(sys, "platform", host), patch.object(sys, "argv", args), \
+                             patch.dict(os.environ, env, clear=True), redirect_stdout(output), \
+                             patch.object(update_build, "PROJECT_ROOT", root), \
+                             patch.object(update_build, "source_version", return_value="2.39.0"), \
+                             patch(f"{module}.detect_source_arch", return_value=source_arch), \
+                             patch.object(update_build, "staged_desktop_arch", return_value=built_arch) as staged_arch, \
+                             patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})) as prepare, \
+                             patch.object(update_build.subprocess, "run", side_effect=fake_run):
+                            if matches:
+                                update_build.main()
+                            else:
+                                with self.assertRaises(SystemExit) as failure:
+                                    update_build.main()
+                                self.assertEqual(failure.exception.code, 1)
+                            self.assertEqual(prepare.call_count, int(source_matches))
+                            self.assertEqual(staged_arch.call_count, int(source_matches))
+                        last = json.loads(output.getvalue().splitlines()[-1])
+                        self.assertEqual(staged.is_dir(), matches)
+                        if matches:
+                            self.assertEqual(last["arch"], source_arch)
+                        else:
+                            self.assertEqual(last["stage"], "error")
+                            self.assertIn("架构不一致", last["message"])
 
     def test_windows_update_preserves_wsl_helpers_independently_of_ssh(self):
         with tempfile.TemporaryDirectory() as temporary:
