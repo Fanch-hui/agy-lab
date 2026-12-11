@@ -10,7 +10,12 @@ const TOOL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const TOOL_SEEN_WRITE_INTERVAL = 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
-function updateTools(catalog, declarations, now, persistSeen = false) {
+function sameToolSchema(left, right) {
+  return isDeepStrictEqual(left.parameters, right.parameters)
+    && isDeepStrictEqual(left.parametersJsonSchema, right.parametersJsonSchema);
+}
+
+function updateTools(catalog, declarations, now, persistSeen = false, { freezeDescription = false } = {}) {
   let changed = false;
   for (const declaration of declarations) {
     const entry = catalog.find(item => item.declaration.name === declaration.name);
@@ -23,13 +28,33 @@ function updateTools(catalog, declarations, now, persistSeen = false) {
     // terminal expires them, even if their definition has not changed.
     if (persistSeen && now - entry.seenAt >= TOOL_SEEN_WRITE_INTERVAL) changed = true;
     if (!isDeepStrictEqual(entry.declaration, declaration)) {
-      entry.declaration = declaration;
-      changed = true;
+      if (!freezeDescription || !sameToolSchema(entry.declaration, declaration)) {
+        entry.declaration = declaration;
+        changed = true;
+      }
     }
     entry.seenAt = now;
   }
   const entries = catalog.filter(item => now - item.seenAt <= TOOL_TTL_MS);
   return { entries, changed: changed || entries.length !== catalog.length };
+}
+
+function resolveWarmCheckpointTools(warmTools, offered, allowedTools, calling, toolConfig) {
+  if (!offered.length) {
+    return {
+      tools: warmTools,
+      allowedTools: [],
+      toolConfig: { ...toolConfig, functionCallingConfig: { ...calling, mode: 'NONE' } },
+    };
+  }
+  if (calling?.mode === 'NONE') return { tools: warmTools, allowedTools: [], toolConfig };
+  const warmNames = new Set(warmTools.map(tool => tool.name));
+  const requested = calling?.allowedFunctionNames?.length
+    ? allowedTools.filter(name => calling.allowedFunctionNames.includes(name))
+    : allowedTools;
+  const intersection = requested.filter(name => warmNames.has(name));
+  if (!intersection.length) return;
+  return { tools: warmTools, allowedTools: intersection, toolConfig };
 }
 
 class PromptStability {
@@ -45,8 +70,8 @@ class PromptStability {
   }
 
   // Returns the stable tool list for a connection after merging the tools of this request.
-  stableTools(connectionId, declarations, now = Date.now()) {
-    const { entries, changed } = updateTools(this.catalogs[connectionId] || [], declarations, now, this.withLock);
+  stableTools(connectionId, declarations, now = Date.now(), options) {
+    const { entries, changed } = updateTools(this.catalogs[connectionId] || [], declarations, now, this.withLock, options);
     this.catalogs[connectionId] = entries;
     if (changed) this.save();
     return entries.map(item => item.declaration);
@@ -63,7 +88,9 @@ class PromptStability {
     });
   }
 
-  applyRequest(connectionId, request, { describeUnavailable = false, sessionOnly = false, sessionId = request.sessionId }) {
+  applyRequest(connectionId, request, {
+    describeUnavailable = false, sessionOnly = false, sessionId = request.sessionId, requestType,
+  } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
     const planTools = offered.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
@@ -82,21 +109,35 @@ class PromptStability {
     if (describeUnavailable && calling?.mode === 'NONE') allowedTools = [];
     // Isolate plan workflows, regular tool conversations, and tool-less auxiliary calls
     // even when they share a host session ID.
+    const isCheckpoint = requestType === 'checkpoint';
     const lane = planTools ? 'plan' : offered.length ? 'tools' : 'plain';
-    const session = this.sessionFor(connectionId, sessionId, lane);
+    const warmSession = isCheckpoint ? this.warmSessionFor(connectionId, sessionId, lane) : undefined;
+    const warmTools = warmSession
+      ? (sessionOnly ? warmSession.tools : this.catalogs[connectionId])?.map(item => item.declaration)
+      : undefined;
+    const checkpointTools = isCheckpoint && warmTools?.length
+      ? resolveWarmCheckpointTools(warmTools, offered, allowedTools, calling, toolConfig)
+      : undefined;
+    if (describeUnavailable && !offered.length && !checkpointTools) return { request };
+    const session = warmSession ?? this.sessionFor(connectionId, sessionId, lane);
     let tools;
-    if (sessionOnly) {
+    if (checkpointTools) {
+      ({ tools, allowedTools, toolConfig } = checkpointTools);
+    } else if (sessionOnly) {
       // A subscription must not replay tool definitions from another conversation.
       // Keep them in the same bounded session state as the matching instructions.
-      const { entries } = updateTools(session.tools || [], offered, Date.now());
+      const freezeDescription = Boolean(session?.history);
+      const { entries } = updateTools(session.tools || [], offered, Date.now(), false, { freezeDescription });
       session.tools = entries;
       tools = entries.map(item => item.declaration);
     } else {
-      tools = this.stableTools(connectionId, offered);
+      tools = this.stableTools(connectionId, offered, Date.now(), { freezeDescription: Boolean(session?.history) });
     }
     const allowed = new Set(allowedTools);
     const unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
-    const stable = prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson: sessionOnly });
+    const stable = prepareInstructions(session, request, {
+      planTools, unavailable, normalizeToolJson: sessionOnly, isCheckpoint,
+    });
     return {
       request: {
         ...request, systemInstruction: stable.systemInstruction, toolConfig,
@@ -104,7 +145,17 @@ class PromptStability {
       },
       allowedTools, historyUpdates: stable.historyUpdates,
       offered: describeUnavailable && (planTools || unavailable.length) ? allowed : undefined,
+      diagnostics: stable.diagnostics,
     };
+  }
+
+  warmSessionFor(connectionId, sessionId, preferredLane) {
+    if (!sessionId) return;
+    for (const lane of [preferredLane, 'plan', 'tools']) {
+      const key = JSON.stringify([connectionId, sessionId, lane]);
+      const existing = this.sessions.get(key);
+      if (existing?.history) return existing;
+    }
   }
 
   sessionFor(connectionId, sessionId, lane) {

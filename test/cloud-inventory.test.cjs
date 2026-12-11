@@ -191,10 +191,22 @@ test('persists a subscription transport failure followed by a successful retry',
   const [call] = row.recentCalls;
   assert.deepEqual(row.statuses, { 200: 1 });
   assert.deepEqual([call.generations, call.postAttempts, call.usageReports, call.promptTokens], [1, 2, 1, 100]);
+  assert.equal(call.contentsCount, 1);
+  assert.equal(call.matchedPrefixCount, undefined);
+  assert.equal(call.stabilityResetReason, undefined);
   assert.deepEqual(call.transportFailures, [{ attempt: 1, ...failure }]);
   assert.ok(Number.isInteger(call.durationMs) && call.durationMs >= 0);
   assert.deepEqual(JSON.parse(log.trim().split('\n').at(-1)), { path: row.path, ...call });
   assert.doesNotMatch(summary + log, /private-/);
+
+  const diagInventory = new Inventory();
+  diagInventory.externalCall(url, {
+    model, shape: { system: 's1', tools: 't1', systemSections: [], toolList: [] },
+    contentsCount: 12, matchedPrefixCount: 9, stabilityResetReason: 'checkpoint_partial',
+  });
+  const [diagCall] = diagInventory.snapshot()[0].recentCalls;
+  assert.deepEqual([diagCall.contentsCount, diagCall.matchedPrefixCount, diagCall.stabilityResetReason],
+    [12, 9, 'checkpoint_partial']);
 });
 
 test('experiment responses keep Orchestrator and routing diagnostics without extra fields', () => {

@@ -188,3 +188,112 @@ test('limits callable tools with allowed_tools and appends the update last', () 
   assert.equal(none.tool_choice, 'none');
   assert.equal(none.tools.length, 3);
 });
+
+test('freezes description-only tool tweaks mid-session while still applying parameter schema changes', () => {
+  const stability = new PromptStability();
+  const readV1 = { name: 'read_file', description: 'Read a file.', parameters: { type: 'OBJECT', properties: { path: { type: 'STRING' } } } };
+  const readV2 = { name: 'read_file', description: 'Read a file (plan mode note).', parameters: { type: 'OBJECT', properties: { path: { type: 'STRING' } } } };
+  const readV3 = { name: 'read_file', description: 'Read a file.', parameters: { type: 'OBJECT', properties: { path: { type: 'STRING' }, end: { type: 'INTEGER' } } } };
+  const make = (declaration, sessionId = 's1') => ({
+    sessionId,
+    systemInstruction: { parts: [{ text: BASE.join('\n\n') }] },
+    tools: [{ functionDeclarations: [declaration] }],
+    contents: [{ role: 'user', parts: [{ text: 'Inspect.' }] }],
+  });
+
+  const first = stability.apply('c1', make(readV1), { sessionOnly: true, describeUnavailable: true });
+  const tweaked = stability.apply('c1', make(readV2), { sessionOnly: true, describeUnavailable: true });
+  assert.deepEqual(tweaked.request.tools[0].functionDeclarations[0], readV1);
+  assert.deepEqual(tweaked.diagnostics, { contentsCount: 1, matchedPrefixCount: 1 });
+
+  const schemaChanged = stability.apply('c1', make(readV3), { sessionOnly: true, describeUnavailable: true });
+  assert.deepEqual(schemaChanged.request.tools[0].functionDeclarations[0], readV3);
+
+  // A new session on a shared connection catalogue still picks up a permanent description change.
+  const connFirst = stability.apply('shared', make(readV1, 's-a'));
+  assert.equal(connFirst.request.tools[0].functionDeclarations[0].description, 'Read a file.');
+  const connMid = stability.apply('shared', make(readV2, 's-a'));
+  assert.equal(connMid.request.tools[0].functionDeclarations[0].description, 'Read a file.');
+  const connFresh = stability.apply('shared', make(readV2, 's-b'));
+  assert.equal(connFresh.request.tools[0].functionDeclarations[0].description, 'Read a file (plan mode note).');
+});
+
+test('preserves warm tools and opening prefix on checkpoint without mutating session state', () => {
+  const stability = new PromptStability();
+  const readExec = { name: 'read_file', description: 'Read file.', parameters: { type: 'OBJECT', properties: {} } };
+  const readPlan = { name: 'read_file', description: 'Read file in plan mode.', parameters: { type: 'OBJECT', properties: { limit: { type: 'INTEGER' } } } };
+  const enterPlan = tool('enter_plan_mode');
+  const exitPlan = tool('exit_plan_mode');
+  const msg = (role, text) => ({ role, parts: [{ text }] });
+
+  const openingContents = [msg('user', 'Start.'), msg('model', 'Step 1.'), msg('user', 'Keep going.')];
+  const warmContents = [...openingContents, msg('model', 'Step 2.'), msg('user', 'Verify.')];
+  const make = (paragraphs, tools, contents) => ({
+    sessionId: 's1',
+    systemInstruction: { parts: [{ text: paragraphs.join('\n\n') }] },
+    tools: tools.length ? [{ functionDeclarations: tools }] : undefined,
+    contents,
+  });
+
+  const turn1 = stability.apply('c1', make(BASE, [readExec, enterPlan], openingContents),
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  const turn2 = stability.apply('c1', make(BASE, [readExec, enterPlan], warmContents),
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  assert.deepEqual(turn2.diagnostics, { contentsCount: 5, matchedPrefixCount: 3 });
+
+  // Checkpoint edits message index 2 (before initial.mark.length=3), swaps read_file and adds exit_plan_mode.
+  const planParagraphs = [...BASE.slice(0, 2), 'Mode: write a plan first.', BASE[3]];
+  const checkpointContents = [openingContents[0], openingContents[1], msg('user', 'Trimmed checkpoint prompt.'), msg('user', 'Summarize.')];
+  const checkpoint = stability.apply('c1', make(planParagraphs, [readPlan, enterPlan, exitPlan], checkpointContents),
+    { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
+
+  assert.deepEqual(checkpoint.request.tools[0].functionDeclarations, [readExec, enterPlan]);
+  assert.deepEqual(checkpoint.allowedTools, ['read_file', 'enter_plan_mode']);
+  assert.deepEqual(checkpoint.request.systemInstruction, turn1.request.systemInstruction);
+  assert.equal(checkpoint.historyUpdates.length, 1);
+  assert.equal(checkpoint.historyUpdates[0].after, 4);
+  assert.match(checkpoint.historyUpdates[0].text, /Mode: write a plan first\./);
+  assert.deepEqual(checkpoint.diagnostics, {
+    contentsCount: 4, matchedPrefixCount: 2, stabilityResetReason: 'checkpoint_partial',
+  });
+
+  // Tool-less checkpoint on the same warm session reuses the warm tool table with mode NONE.
+  const toolless = stability.apply('c1', make(BASE, [], warmContents),
+    { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
+  assert.deepEqual(toolless.request.tools[0].functionDeclarations, [readExec, enterPlan]);
+  assert.deepEqual(toolless.allowedTools, []);
+  assert.equal(toolless.request.toolConfig.functionCallingConfig.mode, 'NONE');
+  assert.deepEqual(toolless.diagnostics, { contentsCount: 5, matchedPrefixCount: 5 });
+
+  // Completely unrelated checkpoint falls back without mutating warm session state.
+  const unrelated = stability.apply('c1', make(['Unrelated 1.', 'Unrelated 2.', 'Unrelated 3.', 'Unrelated 4.'], [readPlan, enterPlan],
+    [msg('user', 'Totally different.')]), { sessionOnly: true, describeUnavailable: true, requestType: 'checkpoint' });
+  assert.equal(unrelated.request.systemInstruction.parts[0].text, 'Unrelated 1.\n\nUnrelated 2.\n\nUnrelated 3.\n\nUnrelated 4.');
+  assert.deepEqual(unrelated.diagnostics, {
+    contentsCount: 1, matchedPrefixCount: 0, stabilityResetReason: 'checkpoint_reset',
+  });
+
+  // Resuming agent after checkpoint still has unmutated session history & tools.
+  const resumed = stability.apply('c1', make(BASE, [readExec, enterPlan], [...warmContents, msg('model', 'Step 3.')]),
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  assert.deepEqual(resumed.request.tools[0].functionDeclarations, [readExec, enterPlan]);
+  assert.deepEqual(resumed.request.systemInstruction, turn1.request.systemInstruction);
+  assert.deepEqual(resumed.historyUpdates, []);
+  assert.deepEqual(resumed.diagnostics, { contentsCount: 6, matchedPrefixCount: 5 });
+
+  // Post-compaction agent call cleanly resets history and still keeps the clean 2-tool list.
+  const postCompact = stability.apply('c1', make(BASE, [readExec, enterPlan], [msg('user', 'Compacted summary.')]),
+    { sessionOnly: true, describeUnavailable: true, requestType: 'agent' });
+  assert.deepEqual(postCompact.request.tools[0].functionDeclarations, [readExec, enterPlan]);
+  assert.deepEqual(postCompact.historyUpdates, []);
+  assert.deepEqual(postCompact.diagnostics, {
+    contentsCount: 1, matchedPrefixCount: 0, stabilityResetReason: 'rewind_failed',
+  });
+
+  // Cold tool-less checkpoint must not attach persisted connection tools.
+  stability.apply('conn', make(BASE, [readExec], openingContents), { describeUnavailable: true, requestType: 'agent' });
+  const coldToolless = stability.apply('conn', { ...make(BASE, [], [msg('user', 'Cold.')]), sessionId: 'cold' },
+    { describeUnavailable: true, requestType: 'checkpoint' });
+  assert.equal(coldToolless.allowedTools, undefined);
+  assert.equal(coldToolless.request.tools, undefined);
+});

@@ -62,7 +62,7 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   assert.equal(again.models[ids[1]].model, 'MODEL_PLACEHOLDER_M1204');
   assert.equal(again.models[ids[2]].model, 'MODEL_PLACEHOLDER_M1203');
   // The host compacts at maxTokens - max(maxOutputTokens, 40000): that is the connection's size.
-  assert.equal(again.models[ids[0]].maxTokens, 512000 + 40000);
+  assert.equal(again.models[ids[0]].maxTokens, 272000 + 40000);
   assert.equal(again.models[ids[0]].maxOutputTokens, 32768);
 
   const small = injectCatalogue(officialCatalogue(), [{ ...connection, contextTokens: 32000 }], new SlotTable(file)).catalogue;
@@ -73,7 +73,7 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   const gptIds = variantsFor(gpt).map(variant => variant.id);
   const gptCatalogue = injectCatalogue(officialCatalogue(), [gpt], new SlotTable(file)).catalogue;
   assert.equal(gptCatalogue.models[gptIds[0]].maxOutputTokens, 128000);
-  assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 512000 + 128000);
+  assert.equal(gptCatalogue.models[gptIds[0]].maxTokens, 272000 + 128000);
   // GPT / OpenAI models carry light + dark inline SVG iconDetails for the 2.38+ model picker.
   const gptIcon = gptCatalogue.models[gptIds[0]].iconDetails;
   assert.ok(gptIcon && /^data:image\/svg\+xml;base64,[A-Za-z0-9+/=]+$/.test(gptIcon.uri));

@@ -71,15 +71,18 @@ function instructionUpdate({ removed, added }) {
   return sections.join('\n\n');
 }
 
+function exceedsParagraphChange(baseParagraphs, currentParagraphs) {
+  if (!baseParagraphs.length) return false;
+  const change = difference(baseParagraphs, currentParagraphs);
+  return change.removed.length + change.added.length > 0.5 * baseParagraphs.length;
+}
+
 function exceedsStableChange(history, length, currentParagraphs) {
   const last = history.updates.at(-1);
   const before = last?.after === length
     ? (history.updates.at(-2) ?? history.initial)
     : (last ?? history.initial);
-  const baseLength = before.current.paragraphs.length;
-  if (!baseLength) return false;
-  const change = difference(before.current.paragraphs, currentParagraphs);
-  return change.removed.length + change.added.length > 0.5 * baseLength;
+  return exceedsParagraphChange(before.current.paragraphs, currentParagraphs);
 }
 
 function availabilityUpdate(unavailable) {
@@ -107,13 +110,18 @@ function orderedToolPart(part) {
   return part;
 }
 
-// Checkpoint the actual order-dependent parts of the history, matching the subscription
-// formatter's treatment of tool objects. Arrays, plain text and reasoning states keep their order.
-function historyKey(contents, length, normalizeToolJson) {
-  const prefix = contents.slice(0, length);
-  return digest(normalizeToolJson
-    ? prefix.map(item => ({ ...item, parts: item.parts?.map(orderedToolPart) }))
-    : prefix);
+// Hash each content item once using the same canonical tool-object order as the subscription
+// formatter. Prefix keys hash the item-hash slice, and item hashes also show exact prefix match.
+function contentHashes(contents, normalizeToolJson) {
+  return contents.map(item => digest(normalizeToolJson
+    ? { ...item, parts: item.parts?.map(orderedToolPart) }
+    : item));
+}
+
+function commonPrefixLength(previous, current) {
+  let index = 0;
+  while (index < previous.length && index < current.length && previous[index] === current[index]) index++;
+  return index;
 }
 
 function continues(mark, length, keyAt) {
@@ -157,22 +165,75 @@ function recordUpdate(history, length, keyAt, current) {
   history.updates.push({ after: length, text, mark, current });
 }
 
-function prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson }) {
+function statelessInstructions(systemInstruction, unavailable) {
+  if (!unavailable.length) return { systemInstruction };
+  const parts = [...(systemInstruction?.parts || []), { text: '\n\n' + availabilityUpdate(unavailable) }];
+  return { systemInstruction: { ...systemInstruction, parts } };
+}
+
+function prepareCheckpoint(session, systemInstruction, length, keyAt, current, matchedPrefixCount) {
+  // Checkpoint compaction is a one-off call against the warm history. Never mutate session state
+  // so a cancelled or retried checkpoint leaves the active conversation prefix intact.
+  const working = {
+    opening: session.history.opening,
+    initial: session.history.initial,
+    updates: [...session.history.updates],
+  };
+  let stabilityResetReason;
+  if (!continues(working.updates.at(-1)?.mark ?? working.initial.mark, length, keyAt)
+      && !rewind(working, length, keyAt)) {
+    const matched = matchedPrefixCount ?? 0;
+    const kept = working.updates.filter(update => update.after <= matched);
+    const baseline = kept.at(-1) ?? working.initial;
+    if (!matched && exceedsParagraphChange(baseline.current.paragraphs, current.paragraphs)) {
+      return {
+        ...statelessInstructions(systemInstruction, current.unavailable),
+        diagnostics: { contentsCount: length, matchedPrefixCount, stabilityResetReason: 'checkpoint_reset' },
+      };
+    }
+    working.updates = kept;
+    stabilityResetReason = 'checkpoint_partial';
+  }
+  recordUpdate(working, length, keyAt, current);
+  const historyUpdates = working.updates.map(({ after, text }) => ({ after, text }));
+  return {
+    systemInstruction: working.opening,
+    historyUpdates,
+    diagnostics: {
+      contentsCount: length,
+      ...(matchedPrefixCount !== undefined ? { matchedPrefixCount } : {}),
+      ...(stabilityResetReason ? { stabilityResetReason } : {}),
+    },
+  };
+}
+
+function prepareInstructions(session, request, { planTools, unavailable, normalizeToolJson, isCheckpoint = false }) {
   const { systemInstruction, contents = [] } = request;
-  if (!session) {
-    if (!unavailable.length) return { systemInstruction };
-    const parts = [...(systemInstruction?.parts || []), { text: '\n\n' + availabilityUpdate(unavailable) }];
-    return { systemInstruction: { ...systemInstruction, parts } };
-  }
   const length = contents.length;
-  const keyAt = size => historyKey(contents, size, normalizeToolJson);
-  let history = session.history;
-  if (history && !continues(history.updates.at(-1)?.mark ?? history.initial.mark, length, keyAt)) {
-    if (!rewind(history, length, keyAt)) history = session.history = undefined;
+  if (!session) {
+    return {
+      ...statelessInstructions(systemInstruction, unavailable),
+      diagnostics: { contentsCount: length },
+    };
   }
+  const hashes = contentHashes(contents, normalizeToolJson);
+  const matchedPrefixCount = session.lastHashes ? commonPrefixLength(session.lastHashes, hashes) : undefined;
+  const keyAt = size => digest(hashes.slice(0, size));
   const current = { paragraphs: paragraphs(systemInstruction), unavailable };
+  if (isCheckpoint && session.history) {
+    return prepareCheckpoint(session, systemInstruction, length, keyAt, current, matchedPrefixCount);
+  }
+  let history = session.history;
+  let stabilityResetReason;
+  if (history && !continues(history.updates.at(-1)?.mark ?? history.initial.mark, length, keyAt)) {
+    if (!rewind(history, length, keyAt)) {
+      history = session.history = undefined;
+      stabilityResetReason = 'rewind_failed';
+    }
+  }
   if (history && !planTools && exceedsStableChange(history, length, current.paragraphs)) {
     history = session.history = undefined;
+    stabilityResetReason = 'large_system_change';
   }
   if (!history) {
     history = session.history = {
@@ -182,8 +243,17 @@ function prepareInstructions(session, request, { planTools, unavailable, normali
     };
   }
   recordUpdate(history, length, keyAt, current);
+  session.lastHashes = hashes;
   const historyUpdates = history.updates.map(({ after, text }) => ({ after, text }));
-  return { systemInstruction: history.opening, historyUpdates };
+  return {
+    systemInstruction: history.opening,
+    historyUpdates,
+    diagnostics: {
+      contentsCount: length,
+      ...(matchedPrefixCount !== undefined ? { matchedPrefixCount } : {}),
+      ...(stabilityResetReason ? { stabilityResetReason } : {}),
+    },
+  };
 }
 
 module.exports = { prepareInstructions };

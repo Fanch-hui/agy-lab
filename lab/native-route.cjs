@@ -111,7 +111,7 @@ async function generateWithOfferedTools(generate, options, offered, forward, res
 // OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
 // The subscription isolates tool definitions per session and uses local tool checks.
-async function cacheFor(connection, request, effort, stability, stabilityId, sessionId) {
+async function cacheFor(connection, request, effort, stability, stabilityId, sessionId, requestType) {
   const key = cacheKeyFor(connection);
   // Some providers route a conversation's calls to one cache only by a session header
   // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
@@ -120,10 +120,11 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
   if (!stability) return plain;
   const subscription = connection.authType === 'siwc';
   const serverLimitsTools = !subscription && isOfficialOpenAI(connection) && usesResponses(connection, request, effort);
-  // A request without tools would be handed the whole list with nothing to restrict it.
-  if (!serverLimitsTools && !request.tools?.length) return plain;
+  // A request without tools would be handed the whole list with nothing to restrict it,
+  // unless a warm checkpoint reuses the active session's tool table with mode NONE.
+  if (!serverLimitsTools && !request.tools?.length && requestType !== 'checkpoint') return plain;
   const stable = await stability.apply(stabilityId, request, {
-    sessionId, describeUnavailable: !serverLimitsTools, sessionOnly: subscription,
+    sessionId, requestType, describeUnavailable: !serverLimitsTools, sessionOnly: subscription,
   });
   if (!stable.allowedTools) return plain;
   return {
@@ -131,6 +132,7 @@ async function cacheFor(connection, request, effort, stability, stabilityId, ses
     cache: { key, session, allowedTools: serverLimitsTools ? stable.allowedTools : undefined,
       historyUpdates: stable.historyUpdates },
     offered: stable.offered,
+    diagnostics: stable.diagnostics,
   };
 }
 
@@ -198,13 +200,13 @@ function createNativeRoute({
       signatureContext = await signatures.track({
         connectionId: connection.id, sessionId: original.sessionId, cliReferences: geminiRest,
       }, original.contents);
-      prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId);
+      prepared = await cacheFor(connection, original, variant.effort, stability, stabilityId, sessionId, envelope.requestType);
     } catch (error) {
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
       writeError(response, 500, `无法读取本机模型状态：${reason}`);
       return;
     }
-    const { request, offered } = prepared;
+    const { request, offered, diagnostics } = prepared;
     const singleToolCall = tracksStrippedToolIds(sessionId, original);
     const cache = { ...prepared.cache, ...(singleToolCall ? { singleToolCall: true } : {}) };
     const result = {
@@ -216,6 +218,9 @@ function createNativeRoute({
       // User messages that carry text, which maps each call to the user turn it serves.
       userTurns: (request.contents || []).filter(content => content.role === 'user' &&
         (content.parts || []).some(part => typeof part.text === 'string')).length,
+      contentsCount: diagnostics?.contentsCount ?? (original.contents?.length ?? 0),
+      ...(diagnostics?.matchedPrefixCount !== undefined ? { matchedPrefixCount: diagnostics.matchedPrefixCount } : {}),
+      ...(diagnostics?.stabilityResetReason ? { stabilityResetReason: diagnostics.stabilityResetReason } : {}),
       shape: prefixShape(request),
       systemUpdate: Boolean(cache.historyUpdates?.at(-1)?.after === (request.contents?.length ?? 0)),
       requestedServiceTier: requestServiceTier(connection, variant.serviceTier),

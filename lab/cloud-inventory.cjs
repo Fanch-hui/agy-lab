@@ -252,7 +252,8 @@ class Inventory {
   // changes between turns of one conversation means the cacheable prefix is not stable. Each
   // distinct system prompt and tool set is described once, by paragraph and tool hashes.
   externalCall(url, {
-    model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
+    model, providerModel, reasoningEffort, usage, cacheUsage, session, requestType, userTurns,
+    contentsCount, matchedPrefixCount, stabilityResetReason, shape, systemUpdate, cacheWriteTokens, unofferedCalls,
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
     durationMs, transportFailures,
   }) {
@@ -270,6 +271,9 @@ class Inventory {
     entry.toolVariants = withVariant(entry.toolVariants, shape.tools, shape.toolList);
     const call = {
       at: new Date().toISOString(), model, providerModel, reasoningEffort, session, requestType, userTurns,
+      ...(contentsCount !== undefined ? { contentsCount } : {}),
+      ...(matchedPrefixCount !== undefined ? { matchedPrefixCount } : {}),
+      ...(stabilityResetReason ? { stabilityResetReason } : {}),
       system: shape.system, tools: shape.tools, systemUpdate, generations, postAttempts, usageReports,
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
       ...(unreported ? { unreportedPromptTokens: unreported } : {}),

@@ -73,17 +73,17 @@ function outboundRequests(t, connection) {
     signatures: new SignatureStore(),
     stability: new PromptStability(),
   });
-  return async request => {
+  return async (request, requestType = 'agent') => {
     outgoing = undefined;
     const response = new PassThrough().resume();
     response.writeHead = status => {
       response.statusCode = status;
       response.headersSent = true;
     };
-    const result = await route.handle({ model, request, requestType: 'agent' }, response);
+    const result = await route.handle({ model, request, requestType }, response);
     assert.equal(result.failed, undefined, 'native route completed successfully');
     assert.equal(response.statusCode, 200);
-    return outgoing;
+    return { ...outgoing, result };
   };
 }
 
@@ -326,4 +326,41 @@ test('non-plan subscription sessions stabilize prompt updates without plan instr
 
   const { payload: unscoped } = await send(build('Rule: updated.', [regularTools[0]], [message('user', 'One-off.')]));
   assert.deepEqual(unscoped.tools.map(tool => tool.name), ['read_file']);
+});
+
+test('subscription checkpoint preserves warm executor tools and shared prefix across compaction handoff', async t => {
+  const send = outboundRequests(t, { id: 'subscription', model: 'gpt-6.1-terra', authType: 'siwc' });
+  const contents = [message('user', 'Large context:' + ' code'.repeat(5_000)), ...toolTurn('read_file', 1)];
+  const exec1 = await send(requestForMode('execute', contents, 'orch-compact'), 'agent');
+  contents.push(...toolTurn('write_file', 2));
+  const exec2 = await send(requestForMode('execute', contents, 'orch-compact'), 'agent');
+  assert.equal(exec2.result.contentsCount, 5);
+  assert.equal(exec2.result.matchedPrefixCount, 3);
+
+  // Host triggers checkpoint with Planner tools (different read_file description + exit_plan_mode)
+  // and a slightly modified tail after the shared prefix.
+  const checkpointReq = requestForMode('plan', [...contents.slice(0, 3), message('user', 'Summarize now.')], 'orch-compact');
+  checkpointReq.tools[0].functionDeclarations = [
+    { name: 'read_file', description: 'Planner read_file description', parameters: { type: 'OBJECT', properties: {} } },
+    { name: 'write_file', parameters: { type: 'OBJECT', properties: {} } },
+    { name: 'enter_plan_mode', parameters: { type: 'OBJECT', properties: {} } },
+    { name: 'exit_plan_mode', parameters: { type: 'OBJECT', properties: {} } },
+  ];
+  checkpointReq.toolConfig = { functionCallingConfig: { mode: 'AUTO' } };
+  const compact = await send(checkpointReq, 'checkpoint');
+
+  assert.deepEqual(compact.payload.tools, exec2.payload.tools);
+  assert.deepEqual(compact.payload.input[0], exec2.payload.input[0]);
+  // Leading system + shared turns stay byte-identical to the cached executor prefix.
+  assert.deepEqual(compact.payload.input.slice(0, exec1.payload.input.length), exec1.payload.input);
+  assert.equal(compact.result.contentsCount, 4);
+  assert.equal(compact.result.matchedPrefixCount, 3);
+  assert.equal(compact.result.stabilityResetReason, undefined);
+
+  // Post-compaction executor turn starts cleanly without inheriting exit_plan_mode.
+  const after = await send(requestForMode('execute', [message('user', 'Compacted summary.')], 'orch-compact'), 'agent');
+  assert.deepEqual(after.payload.tools, exec2.payload.tools);
+  assert.equal(after.result.contentsCount, 1);
+  assert.equal(after.result.matchedPrefixCount, 0);
+  assert.equal(after.result.stabilityResetReason, 'rewind_failed');
 });
