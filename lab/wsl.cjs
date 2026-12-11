@@ -23,7 +23,8 @@ let warnedUnreachable = false;
 let active = false;
 
 function linuxServer() {
-  const server = bundledLinuxServer();
+  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const server = bundledLinuxServer(arch);
   if (!server) throw new Error(MISSING_SERVER);
   return server;
 }

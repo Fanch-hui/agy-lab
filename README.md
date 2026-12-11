@@ -36,8 +36,8 @@ AGY Lab 提供独立运行的 **Antigravity 桌面版** 与 **终端命令 `agy-
 | 系统 | 启动方式 | 默认安装位置 |
 | --- | --- | --- |
 | **macOS** | 双击 `Install.command`（需 Python 3.9+） | `~/Applications/Antigravity Lab.app` |
-| **Windows x64** | 双击 `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
-| **Linux x64** | 在解压目录运行 `sh Install.command` | `~/.local/opt/Antigravity Lab` |
+| **Windows x64 / ARM64** | 双击 `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
+| **Linux x64 / ARM64** | 在解压目录运行 `sh Install.command` | `~/.local/opt/Antigravity Lab` |
 
 - 安装时可选界面模式：**原版英文（默认）**、**独立汉化（`antigravity-zh`）** 或 **Agy Powertools（带汉化）**。
 - 常用入口：侧边栏 **AGY Lab → 账号与模型 / 环境与工具**（Powertools 模式为 **Powertools → 账号与模型 / 设置 → AGY Lab**）。
@@ -69,9 +69,11 @@ agy-lab mode google               # 切换 Google 登录模式（切回用 mode 
 | **macOS Apple Silicon** | `2.35.1` – `2.39.0` | 已实机验收 |
 | **macOS Intel** | `2.36.0` – `2.39.0` | 已验构建与 Rosetta 启动，登录待实机验收 |
 | **Windows x64** | `2.35.1` – `2.39.0` | 已验构建与未登录启动，登录后待验收 |
-| **Windows WSL 2** | `2.36.0` – `2.39.0` | 实验性（标准版 / Google 导入版） |
-| **Linux x64**（不含 ARM64） | `2.36.0` – `2.39.0` | 实验性（已验构建与无头启动） |
-| **SSH 远程主机**（Linux x64） | `2.36.0` – `2.39.0` | 实验性（待真机验收） |
+| **Windows ARM64** | `2.39.0` | 实验性（待真机验收） |
+| **Windows WSL 2** | x64：`2.36.0` – `2.39.0`；ARM64：`2.39.0` | 实验性（标准版 / Google 导入版，ARM64 待真机验收） |
+| **Linux x64** | `2.36.0` – `2.39.0` | 实验性（已验构建与无头启动） |
+| **Linux ARM64** | `2.39.0` | 实验性（待真机验收） |
+| **SSH 远程主机** | Linux x64：`2.36.0` – `2.39.0`；ARM64：`2.39.0` | 实验性（待真机验收） |
 | **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`、`1.5.26`、`1.5.27` | `local` 全平台；`google` 模式支持 macOS ARM64 / Win x64 / Linux x64 (glibc) |
 
 ---

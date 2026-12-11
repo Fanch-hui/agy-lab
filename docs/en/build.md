@@ -12,9 +12,9 @@ Requires **Python 3.9+**, **Node.js 22.12+**, and `@electron/asar`:
 
 ---
 
-## Official Linux x64 Assets
+## Official Linux Assets
 
-Used for Windows WSL 2, SSH remote hosts, or Linux x64 desktop builds:
+The following x64 assets are used for Windows WSL 2, SSH remote hosts, or Linux x64 desktop builds:
 
 | Version | Linux x64 Language Server (WSL / SSH) | Linux x64 Desktop Archive |
 | --- | --- | --- |
@@ -22,6 +22,8 @@ Used for Windows WSL 2, SSH remote hosts, or Linux x64 desktop builds:
 | `2.38.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.38.0-4725664708952064/linux-x64/Antigravity.tar.gz) |
 | `2.37.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.37.0-6712985268387840/linux-x64/Antigravity.tar.gz) |
 | `2.36.0` | [language_server-linux-x64](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/unsigned/language_server-linux-x64) | [Antigravity.tar.gz](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.36.0-5596661662220288/linux-x64/Antigravity.tar.gz) |
+
+ARM64 currently supports `2.39.0`: [Linux ARM64 language server](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/unsigned/language_server-linux-arm64) · [Linux ARM64 desktop archive](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/linux-arm/Antigravity.tar.gz).
 
 ---
 
@@ -35,15 +37,15 @@ Requires Antigravity with a valid Google signature (Apple Silicon defaults to `/
 # Standard build (outputs to dist/Antigravity Lab.app)
 python3 scripts/build_app.py --source /Applications/Antigravity.app
 
-# With SSH support (requires matching Linux language server)
-python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64
+# With x64 and ARM64 SSH servers (matching the original version)
+python3 scripts/build_app.py --source /Applications/Antigravity.app --linux-server /path/to/language_server-linux-x64 --linux-server-arm64 /path/to/language_server-linux-arm64
 ```
 
 Verifies the original signature and Electron archive, then locally signs the launcher and language server. For Intel builds, point `--source` to `Antigravity.app` from the official Intel dmg and put `electron-v44.9.1-darwin-x64.zip` in `build/source/` (architecture is detected automatically; Apple Silicon and Intel can cross-build each other).
 
-### Windows x64
+### Windows x64 / ARM64
 
-Requires an original Windows x64 Antigravity installation directory; outputs a portable `dist\Antigravity Lab\` folder:
+Requires an original Windows Antigravity installation directory of the target architecture; ARM64 currently supports `2.39.0` only. Outputs a portable `dist\Antigravity Lab\` folder:
 
 ```powershell
 # Standard build
@@ -51,6 +53,9 @@ python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity"
 
 # With WSL / SSH support
 python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server C:\path\to\language_server-linux-x64
+
+# ARM64 WSL / SSH (also pass --linux-server for x64 SSH hosts)
+python scripts\build_app.py --source "$env:LOCALAPPDATA\Programs\antigravity" --linux-server-arm64 C:\path\to\language_server-linux-arm64
 
 # Optional: verify official NSIS installer Google LLC signature & version match
 python scripts\build_app.py --source C:\path\to\antigravity --installer C:\path\to\Antigravity-x64.exe
@@ -60,9 +65,9 @@ python scripts\build_app.py --source C:\path\to\antigravity --installer C:\path\
 - **Certificates & Isolation**: If a trailing PE certificate block becomes invalid after patching, the build strips it and zeroes the PE checksum. Outputs include isolated data storage, Windows credential isolation, `agy-lab://` callback, system tray entry, and `com.local.agy-lab` AppUserModelID.
 - **Cross-Build**: Uses only Python and `asar`, so you can run the same command (without `--installer`) on macOS against an original Windows directory with identical input hashes.
 
-### Linux x64 (Experimental)
+### Linux x64 / ARM64 (Experimental)
 
-Does not require installing or running the original app. Place the downloaded `Antigravity.tar.gz`, `electron-v44.9.1-linux-x64.zip`, and renamed checksum manifest in `build/source/`, then extract and build (uses its own language server for SSH without `--linux-server`; outputs portable `dist/Antigravity Lab/`, no `.deb`/`.rpm`/AppImage):
+Does not require installing or running the original app. Place the downloaded `Antigravity.tar.gz`, the matching `electron-v44.9.1-linux-{x64,arm64}.zip`, and renamed checksum manifest in `build/source/`, then extract and build. The desktop includes its own architecture's server; add `--linux-server` (x64) or `--linux-server-arm64` for SSH hosts of the other architecture. Outputs portable `dist/Antigravity Lab/`, no `.deb`/`.rpm`/AppImage:
 
 ```sh
 tar -xzf build/source/Antigravity.tar.gz -C build/source
@@ -70,10 +75,10 @@ python3 scripts/build_app.py --source build/source/Antigravity-x64
 "dist/Antigravity Lab/Antigravity Lab"
 ```
 
-To cross-build Linux from macOS, invoke `platform_linux.py` directly with `--output`:
+For ARM64, point `--source` to the extracted `Antigravity-arm64` directory. The same entry point can cross-build on macOS with a separate output:
 
 ```sh
-python3 scripts/platform_linux.py --source build/source/Antigravity-x64 --output "dist/linux/Antigravity Lab"
+python3 scripts/build_app.py --source build/source/Antigravity-arm64 --output "dist/linux-arm64/Antigravity Lab"
 ```
 
 - **Launcher, Data & Uninstall**: First launch updates `~/.local/share/applications/com.local.agy-lab.desktop` (or `$XDG_DATA_HOME/applications/`) and registers `agy-lab://` via `xdg-mime` without modifying the original launcher or `antigravity://` (displays a generic icon; re-run once after moving the folder). Right-click the launcher for **Accounts & Model Connections…**, **Show Cloud Request Inventory**, or **Export Error Information…**. Data defaults to `~/.config/AGY Lab/` (or `$XDG_CONFIG_HOME/AGY Lab/`). Uninstall by deleting the output directory, `com.local.agy-lab.desktop`, and optionally the data directory.
@@ -93,7 +98,7 @@ python3 scripts/package_cli_installer.py --output dist/installers/Antigravity-La
 ```
 
 - **Chinese UI & Powertools Assets**: Embedded by default from `agy汉化补丁` next to the repo (or `AGY_LAB_ZH_PROJECT` / `--zh-project`) and `build/source/agy-powertools` (or `agy-powertools` next to the repo, `AGY_LAB_POWERTOOLS_PROJECT` / `--powertools-project`; pass `--no-powertools` to omit). Release packages accept only Powertools sources with a registered digest, and desktop packages in the same release must all include or all omit Powertools; local `--powertools <dir>` builds may still use any checkout. Pass verified host versions to `--zh-compatible` when packaging a release (shared by installer and update manifest).
-- **SSH Language Server**: Standard and Google Import require `build/source/linux-server-2.39.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`), verified against its registered hash. Pass `--no-ssh` for Lite.
+- **SSH Language Server**: Standard and Google Import require `build/source/linux-server-2.39.0/language_server-linux-x64` (or `AGY_LAB_LINUX_SERVER` / `--linux-server`). A matching `language_server-linux-arm64` is also embedded when available; use `AGY_LAB_LINUX_SERVER_ARM64` / `--linux-server-arm64` to specify it. Each is checked against its registered hash. Pass `--no-ssh` for Lite.
 - **Google RT / JSON Import Config**: Disabled in default builds (the UI hides import). To enable, place an authorized Google **installed** client JSON matching the RT issuer and native renewal at `build/source/google-oauth-client.json` (or point `AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE` to it) and pass `--google-import`.
 
 ---

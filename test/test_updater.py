@@ -249,7 +249,9 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_disabled": True}))
             with zipfile.ZipFile(full, "w") as zf:
                 zf.writestr("Antigravity-Lab-Installer/package.json", json.dumps({"version": "0.10.0"}))
-                zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({"ssh_server_version": "2.38.0"}))
+                zf.writestr("Antigravity-Lab-Installer/bundled/manifest.json", json.dumps({
+                    "ssh_server_version": "2.38.0", "ssh_server_arm64_version": "2.38.0",
+                }))
             manifest = release_manifest.build_manifest(
                 [lite, full, cli],
                 lab_version="0.10.0",
@@ -263,6 +265,9 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             self.assertEqual(manifest["cliRecommendedVersion"], "1.5.27")
             self.assertEqual(manifest["assets"][cli.name]["sha256"], hashlib.sha256(cli.read_bytes()).hexdigest())
             self.assertEqual(manifest["sshServerVersion"], "2.38.0")
+            self.assertEqual(manifest["sshServerArm64Version"], "2.38.0")
+            self.assertEqual(manifest["supportedAntigravity"]["win32-arm64"], ["2.39.0"])
+            self.assertEqual(manifest["supportedAntigravity"]["linux-arm64"], ["2.39.0"])
             self.assertEqual(manifest["zhCompatible"], ["2.38.0"])
             self.assertIn("2.38.0", manifest["supportedAntigravity"]["darwin-arm64"])
             self.assertIn("2.39.0", manifest["supportedAntigravity"]["darwin-arm64"])
@@ -320,7 +325,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
             with patch.object(update_build.sys, "platform", "win32"), \
                  patch.object(update_build, "PROJECT_ROOT", lab.parent), \
                  patch.object(update_build, "source_version", return_value="2.38.0"), \
-                 patch.object(update_build, "resolve_linux_server", return_value=server) as resolve_server, \
+                 patch.object(update_build, "resolve_linux_server", side_effect=lambda _v, _r, _c, arch="x64": server if arch == "x64" else None) as resolve_server, \
                  patch.object(update_build, "prepare_dependencies", return_value=(root / "e.zip", root / "sha.txt", {})), \
                  patch.object(update_build.subprocess, "run", side_effect=fake_run):
                 wsl_only = update_build.update_build(source, root / "cache", root / "wsl", ssh=False, wsl=True)
@@ -329,7 +334,7 @@ class ReleaseManifestAndUpdateBuildTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "未内置 WSL 助手"):
                     update_build.update_build(source, root / "cache", root / "missing", ssh=False, wsl=True)
 
-            self.assertEqual(resolve_server.call_count, 2)
+            self.assertEqual(resolve_server.call_count, 3)
             for command in commands:
                 self.assertEqual(command[command.index("--linux-server") + 1], str(server))
             self.assertIn("--no-ssh", commands[0])

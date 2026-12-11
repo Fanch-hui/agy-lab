@@ -24,18 +24,18 @@ def emit(enabled, stage, message, **extra):
         print(message, flush=True)
 
 
-def resolve_linux_server(version, requested, cache_dir):
+def resolve_linux_server(version, requested, cache_dir, arch="x64"):
     if requested is not None:
-        return cache_linux_server(requested, version, cache_dir) or requested
-    bundled = bundled_server(version)
+        return cache_linux_server(requested, version, cache_dir, arch=arch) or requested
+    bundled = bundled_server(version, arch)
     if bundled is not None:
-        return cache_linux_server(bundled, version, cache_dir) or bundled
-    return cached_linux_server(version, cache_dir)
+        return cache_linux_server(bundled, version, cache_dir, arch=arch) or bundled
+    return cached_linux_server(version, cache_dir, arch=arch)
 
 
 def update_build(
     source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, wsl=None,
-    linux_server=None, json_progress=False,
+    linux_server=None, linux_server_arm64=None, json_progress=False,
 ):
     assert_ui_exclusive(zh, powertools)
     source = Path(source).expanduser().resolve()
@@ -73,13 +73,27 @@ def update_build(
     if wsl and not has_wsl_helpers:
         raise RuntimeError("当前更新包未内置 WSL 助手，不能保留已安装版本的 WSL 功能。")
 
-    resolved_server = None
-    if (ssh or include_wsl) and sys.platform != "linux":
-        resolved_server = resolve_linux_server(version, linux_server, cache_dir)
-        if resolved_server is None:
-            raise RuntimeError(
-                f"缺少与 Antigravity {version} 匹配的 Linux x64 语言服务，无法构建 SSH / WSL 版本。"
-            )
+    requested = {"x64": linux_server, "arm64": linux_server_arm64}
+    resolved = {}
+    desktop_arch = "x64"
+    if windows:
+        from platform_windows import detect_source_arch
+        desktop_arch = detect_source_arch(source)
+    elif sys.platform == "linux":
+        from platform_linux import detect_source_arch
+        desktop_arch = detect_source_arch(source)
+    if ssh or include_wsl:
+        for arch in ("x64", "arm64"):
+            if sys.platform == "linux" and arch == desktop_arch and requested[arch] is None:
+                continue
+            if not ssh and arch != desktop_arch:
+                continue
+            resolved[arch] = resolve_linux_server(version, requested[arch], cache_dir, arch=arch)
+        if include_wsl and not resolved.get(desktop_arch):
+            raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {desktop_arch} 语言服务，无法保留 WSL。")
+        required_arch = desktop_arch if windows and desktop_arch == "arm64" else "x64"
+        if ssh and sys.platform != "linux" and not resolved.get(required_arch):
+            raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {required_arch} 语言服务，无法构建 SSH 版本。")
 
     emit(json_progress, "prepare_deps", "正在准备构建依赖（复用本机缓存）…")
     archive, checksums, build_env = prepare_dependencies(source, cache_dir=cache_dir, persistent_asar=True)
@@ -105,11 +119,13 @@ def update_build(
             command.extend(["--zh", str(zh_dir)])
         if powertools_dir is not None:
             command.extend(["--powertools", str(powertools_dir)])
-        if resolved_server is not None:
-            command.extend(["--linux-server", str(resolved_server)])
+        if resolved.get("x64") is not None:
+            command.extend(["--linux-server", str(resolved["x64"])])
+        if resolved.get("arm64") is not None:
+            command.extend(["--linux-server-arm64", str(resolved["arm64"])])
         if not ssh:
             command.append("--no-ssh")
-        if windows and wsl is False and resolved_server is not None:
+        if windows and wsl is False and any(resolved.values()):
             command.append("--no-wsl-helpers")
         completed = subprocess.run(
             command, env=build_env, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -163,6 +179,7 @@ def main():
     parser.add_argument("--no-wsl", dest="wsl", action="store_false", help="Build without Windows WSL helpers")
     parser.set_defaults(ssh=True, wsl=None)
     parser.add_argument("--linux-server", type=Path, help="Optional Linux x64 language server path")
+    parser.add_argument("--linux-server-arm64", type=Path, help="Optional Linux ARM64 language server path")
     parser.add_argument("--json-progress", action="store_true", help="Emit structured JSON lines on stdout")
     args = parser.parse_args()
     try:
@@ -175,6 +192,7 @@ def main():
             ssh=args.ssh,
             wsl=args.wsl,
             linux_server=args.linux_server,
+            linux_server_arm64=args.linux_server_arm64,
             json_progress=args.json_progress,
         )
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:

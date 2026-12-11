@@ -6,7 +6,8 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { LINK_SCRIPT, forwardEnv, installDir, proxyReachable } = require('../lab/wsl.cjs');
+const Module = require('node:module');
+const { LINK_SCRIPT, bundledServer, forwardEnv, installDir, proxyReachable } = require('../lab/wsl.cjs');
 
 const forwarded = 'ANTIGRAVITY_AUTH_SUCCESS_APP/u';
 
@@ -92,6 +93,32 @@ test('installDir explains when the build has no WSL server', () => {
     () => installDir('2.36.0'),
     new Error('此 Lab 构建未包含 WSL 语言服务，请在构建时加上 --linux-server。'),
   );
+});
+
+test('WSL selects the bundled server matching the desktop architecture', t => {
+  const metadata = { servers: {
+    x64: { file: 'server-x64', sha256: 'a'.repeat(64) },
+    arm64: { file: 'server-arm64', sha256: 'b'.repeat(64) },
+  } };
+  const originalLoad = Module._load;
+  const serverModule = require.resolve('../lab/linux-server.cjs');
+  const originalArch = Object.getOwnPropertyDescriptor(process, 'arch');
+  Module._load = function(request, parent, ...args) {
+    if (parent?.filename === serverModule && request === './linux-server.json') return metadata;
+    if (parent?.filename === serverModule && request === 'electron') {
+      return { app: { getAppPath: () => '/fake/resources/app.asar' } };
+    }
+    return originalLoad.call(this, request, parent, ...args);
+  };
+  t.after(() => {
+    Module._load = originalLoad;
+    Object.defineProperty(process, 'arch', originalArch);
+  });
+  for (const arch of ['x64', 'arm64']) {
+    Object.defineProperty(process, 'arch', { ...originalArch, value: arch });
+    assert.equal(path.basename(bundledServer()), `server-${arch}`);
+    assert.match(installDir('2.39.0'), arch === 'x64' ? /-aaaaaaaaaaaa$/ : /-bbbbbbbbbbbb$/);
+  }
 });
 
 

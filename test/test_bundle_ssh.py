@@ -58,6 +58,16 @@ class DisabledSshTest(unittest.TestCase):
             self.assertIn("--no-ssh", result["message"])
 
 
+class SshBootstrapArchitectureTest(unittest.TestCase):
+    def test_install_tag_uses_the_detected_remote_architecture(self):
+        replacement = next(replacement for _, replacement, description in BOOTSTRAP_EDITS
+                           if description == "SSH install directory")
+        self.assertIn("case $agy_arch in arm64)", replacement)
+        self.assertIn(".serverTag('arm64')", replacement)
+        self.assertIn(".serverTag('x64')", replacement)
+        self.assertIn("agy_bindir=$agy_root/bin/$agy_iver-$agy_arch", replacement)
+
+
 class SshSignInPatchTest(unittest.TestCase):
     def test_manager_uses_builtin_callback_success_page(self):
         native = """            createTransport: (socksPort) => (0, transport_1.openTransport)(entry.hostId, socksPort),

@@ -2,6 +2,7 @@ from contextlib import ExitStack
 import hashlib
 import json
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,15 @@ class BuildDispatchTest(unittest.TestCase):
                     ):
                         build_app.main()
                     main.assert_called_once_with()
+
+    def test_macos_dispatches_linux_source_to_linux_builder(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary)
+            (source / "antigravity").touch()
+            with patch("sys.platform", "darwin"), patch("sys.argv", ["build_app.py", "--source", str(source)]), \
+                 patch("platform_linux.main") as main:
+                build_app.main()
+            main.assert_called_once_with()
 
 
 class InstallerPackageTest(unittest.TestCase):
@@ -95,6 +105,23 @@ class InstallerPackageTest(unittest.TestCase):
             self.assertIn((prefix + ZH_ROOT.as_posix()) + "/locales/desktop-0.json", names)
             self.assertEqual(manifest, {"ssh_server_version": "2.36.0", "zh_compatible": ["2.36.0"]})
 
+
+    def test_packages_arm64_server_with_its_own_version(self):
+        prefix = "Antigravity-Lab-Installer/"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            x64 = root / "x64"
+            arm64 = root / "arm64"
+            x64.write_bytes(b"x64 server")
+            arm64.write_bytes(b"arm64 server")
+            output = root / "installer.zip"
+            with patch("package_installer.ssh_server_version", return_value="2.39.0"):
+                package_installer(output, ssh_server=x64, ssh_server_arm64=arm64)
+            with zipfile.ZipFile(output) as archive:
+                manifest = json.loads(archive.read(prefix + MANIFEST.as_posix()))
+                self.assertEqual(manifest["ssh_server_version"], "2.39.0")
+                self.assertEqual(manifest["ssh_server_arm64_version"], "2.39.0")
+                self.assertEqual(archive.read(prefix + "bundled/linux-server/language_server-linux-arm64"), b"arm64 server")
 
     def test_slim_package_omits_ssh_but_keeps_chinese(self):
         prefix = "Antigravity-Lab-Installer/"
@@ -329,7 +356,8 @@ class LinuxSourceTest(unittest.TestCase):
         self.source = Path(contexts.enter_context(tempfile.TemporaryDirectory()))
         (self.source / "antigravity").touch()
         self.archive = self.write("app.asar", b"official archive")
-        self.server = self.write("bin/language_server", b"official server")
+        self.server_header = b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 62)
+        self.server = self.write("bin/language_server", self.server_header + b"official server")
         self.unpacked = self.write("app.asar.unpacked/assets/data.bin", b"official asset")
         contexts.enter_context(patch("platform_linux.LINUX_APP_SHA256", {
             "2.39.0": hashlib.sha256(self.archive.read_bytes()).hexdigest(),
@@ -352,13 +380,20 @@ class LinuxSourceTest(unittest.TestCase):
     def test_accepts_exact_official_inputs(self):
         self.assertEqual(identify_verified_source(self.source), "2.39.0")
 
+    def test_accepts_verified_arm64_inputs(self):
+        arm_header = b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183)
+        self.server.write_bytes(arm_header + b"arm64 server")
+        with patch("platform_linux.LINUX_ARM64_APP_SHA256", {"2.39.0": hashlib.sha256(self.archive.read_bytes()).hexdigest()}), \
+             patch("platform_linux.LINUX_ARM64_SERVER_SHA256", {"2.39.0": hashlib.sha256(self.server.read_bytes()).hexdigest()}):
+            self.assertEqual(identify_verified_source(self.source), "2.39.0")
+
     def test_rejects_changed_asar(self):
         self.archive.write_bytes(b"tampered")
         with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
             identify_verified_source(self.source)
 
     def test_rejects_changed_language_server(self):
-        self.server.write_bytes(b"tampered")
+        self.server.write_bytes(self.server_header + b"tampered")
         with self.assertRaisesRegex(RuntimeError, "language_server SHA-256 mismatch") as failed:
             identify_verified_source(self.source)
         self.assertIn("重新下载受支持的原版 Antigravity", str(failed.exception))

@@ -11,14 +11,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bundle_base import PROJECT_ROOT, read_lab_version, sha256_file  # noqa: E402
-from bundle_linux_server import LINUX_X64_SERVER_SHA256  # noqa: E402
+from bundle_linux_server import LINUX_ARM64_SERVER_SHA256, LINUX_X64_SERVER_SHA256  # noqa: E402
 from bundle_login import MACOS_LAYOUTS  # noqa: E402
 from bundle_macos_x64 import MACOS_X64_LAYOUTS  # noqa: E402
 from bundled_resources import MANIFEST as BUNDLED_MANIFEST, POWERTOOLS_ROOT, verified_powertools_payload  # noqa: E402
 from install_cli import SUPPORTED_CLI_VERSION, SUPPORTED_CLI_VERSIONS  # noqa: E402
 from package_cli_installer import PACKAGE as CLI_PACKAGE  # noqa: E402
 from platform_linux import EXPECTED_ELECTRON_VERSION, LINUX_APP_SHA256  # noqa: E402
-from platform_windows import WINDOWS_INPUT_SHA256  # noqa: E402
+from platform_windows import WINDOWS_ARM64_INPUT_SHA256, WINDOWS_INPUT_SHA256  # noqa: E402
 
 
 REPO_SLUG = "Fanch-hui/agy-lab"
@@ -142,6 +142,8 @@ def build_manifest(
         raise RuntimeError("桌面安装包未包含 Powertools，不能声明兼容版本。")
     ssh_version = next((bundle["ssh_server_version"] for bundle in desktop_bundles
                         if isinstance(bundle.get("ssh_server_version"), str)), None)
+    ssh_arm64_version = next((bundle["ssh_server_arm64_version"] for bundle in desktop_bundles
+                              if isinstance(bundle.get("ssh_server_arm64_version"), str)), None)
     manifest = {
         "schemaVersion": 1,
         "labVersion": version,
@@ -152,7 +154,9 @@ def build_manifest(
             "darwin-arm64": sorted_versions(MACOS_LAYOUTS.keys()),
             "darwin-x64": sorted_versions(MACOS_X64_LAYOUTS.keys()),
             "win32-x64": sorted_versions(WINDOWS_INPUT_SHA256.keys()),
+            "win32-arm64": sorted_versions(WINDOWS_ARM64_INPUT_SHA256.keys()),
             "linux-x64": sorted_versions(LINUX_APP_SHA256.keys()),
+            "linux-arm64": sorted_versions(LINUX_ARM64_SERVER_SHA256.keys()),
         },
         "sshServerVersion": ssh_version or max(LINUX_X64_SERVER_SHA256, key=version_key),
         "cliSupportedVersion": LEGACY_CLI_SUPPORTED_VERSION,
@@ -161,6 +165,8 @@ def build_manifest(
         "notes": notes.strip(),
         "assets": assets,
     }
+    if ssh_arm64_version:
+        manifest["sshServerArm64Version"] = ssh_arm64_version
     if pt_version:
         manifest["powertoolsVersion"] = pt_version
     if zh_compatible is not None:

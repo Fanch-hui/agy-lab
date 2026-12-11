@@ -4,7 +4,7 @@
 
 ## Windows WSL 2 Workspaces (Experimental)
 
-- **Support**: Windows x64 official `2.36.0`, `2.37.0`, `2.38.0`, and `2.39.0`. Use the **Desktop Standard** or **Google Import** installer (Lite is for local workspaces); local builds require bundling the matching official Linux x64 language server via `--linux-server` (download links in the [Local Build Guide](build.md#official-linux-x64-assets)).
+- **Support**: Official Windows x64 `2.36.0`–`2.39.0` and Windows ARM64 `2.39.0`. Use the **Desktop Standard** or **Google Import** installer (Lite is for local workspaces). Local builds require the official Linux language server matching the Windows version and architecture: `--linux-server` for x64 or `--linux-server-arm64` for ARM64 (see the [Local Build Guide](build.md#official-linux-assets)). ARM64 WSL awaits real-device verification.
 - **Connection & NAT Relay**: When opening a WSL workspace, Lab probes the Windows model proxy via the distro's `bash`. If unreachable (e.g., default **Windows 10 NAT networking**), Lab launches a local helper via the distro's `python3` (3.7+) to forward model requests and desktop callbacks over `wsl.exe`—no changes to WSL networking or internet proxies needed. If the helper fails to start, the session uses official Google models only (verify Python version and reopen).
 - **Isolation & Status**: Uses separate `~/.agy-lab-server` and `~/.agy-lab` inside the distro and links global rules and Skills to the distro's `~/.gemini`; conversation, project, and global MCP sync follow desktop Lab's settings (requires Python 3.7+ in the distro). Version 2.36.0 verified language server launch on Windows + Ubuntu, and the NAT relay was tested with local streams, concurrency, cancellation, and callbacks; real Windows 10 sign-in and handoff remain unverified.
 
@@ -17,14 +17,15 @@
 
 ### Host Requirements
 
-- Linux x64 with POSIX `sh` and `gzip` (ARM64 and Windows hosts are not supported).
-- Antigravity `2.36.0`, `2.37.0`, `2.38.0`, or `2.39.0`.
+- Linux x64 or ARM64 with POSIX `sh` and `gzip` (Windows hosts are not supported).
+- Antigravity `2.36.0`–`2.39.0` for Linux x64; `2.39.0` for Linux ARM64.
 - For third-party models, host `sshd` must allow TCP forwarding (`AllowTcpForwarding`) and have `curl` or `wget`.
 
 ### Packages and Build Flags
 
-- **Standard / Google Import**: Bundle the Linux language server and automatically enable SSH on macOS/Windows when versions match; pass `--linux-server` for another supported version (Linux desktop uses its own language server and needs no flag).
-- **Lite / `--no-ssh`**: Lite disables SSH/WSL by default; pass `--no-ssh` with any package on any platform to refuse all SSH connections (new, `--ssh-host`, restored windows, auto-reconnects) at step one with an explanation—no forward is opened and no token is created (the language server's built-in UI entry still renders). On macOS, `--no-ssh` cannot be combined with `--linux-server`; on Windows, `--linux-server` is still used for WSL. Manual builds without `--linux-server` (and without `--no-ssh`) fail at the upload step.
+- **Standard / Google Import**: Can bundle version-matched Linux x64 and ARM64 language servers; the remote host's architecture selects the appropriate server. If an architecture is missing or the version differs, supply the official file with `--linux-server` / `--linux-server-arm64` when building. Linux desktop includes its own architecture's server and needs a companion server for hosts of the other architecture.
+- **Lite / `--no-ssh`**: Lite disables SSH/WSL by default; pass `--no-ssh` with any package on any platform to refuse all SSH connections (new, `--ssh-host`, restored windows, auto-reconnects) at step one with an explanation—no forward is opened and no token is created (the language server's built-in UI entry still renders). On macOS these server flags cannot be combined with `--no-ssh`; on Windows they can still support WSL. Manual builds lacking the remote architecture's server fail at the upload step.
+- **Updates**: If neither the target version's full installer nor the local cache has a companion architecture's server, SSH to that architecture is temporarily unavailable; rebuild with the matching official server.
 
 ### How It Works
 

@@ -12,6 +12,8 @@ import re
 import struct
 
 IMAGE_BASE = 0x100000000
+PE_MACHINE_X64 = 0x8664
+PE_MACHINE_ARM64 = 0xAA64
 # The cave holds these in order; a layout writes them up to the last one it uses, so older
 # layouts keep writing only the first three. Every replacement keeps the native length except
 # the fallback directory, whose length operands go from seven to eight.
@@ -59,6 +61,35 @@ class MacLayout:
     native_byok_offset: int | None = None
     pointers: tuple[MacPointer, ...] = ()
     native_unified_offset: int | None = None
+
+
+@dataclass(frozen=True)
+class Arm64Load:
+    rva: int
+    expected_hex: str
+    register: int
+    literal: str
+    length_register: int | None = None
+    function: str = ""
+
+
+@dataclass(frozen=True)
+class Arm64Pointer:
+    rva: int
+    literal: str
+    function: str = ""
+
+
+@dataclass(frozen=True)
+class Arm64Layout:
+    cave_rva: int
+    native_account_rva: int
+    native_fallback_rva: int
+    native_plugin_rva: int
+    loads: tuple[Arm64Load, ...]
+    pointers: tuple[Arm64Pointer, ...] = ()
+    native_byok_rva: int | None = None
+    native_unified_rva: int | None = None
 
 
 # These instruction sequences load storage names only. The adjacent length
@@ -424,8 +455,39 @@ WINDOWS_X64_LAYOUTS = {
 }
 
 
+# PE ARM64 2.39.0: the literal block uses the file-alignment tail of .rdata.
+WINDOWS_ARM64_LAYOUTS = {
+    "2.39.0": Arm64Layout(
+        cave_rva=0xAB58D60,
+        native_account_rva=0x3B9C020,
+        native_fallback_rva=0x3B3C4DA,
+        native_plugin_rva=0x3C468ED,
+        native_byok_rva=0x3C0EF54,
+        native_unified_rva=0x3C470B8,
+        loads=(
+            Arm64Load(0x2E73634, "406900b000800091610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x2E737F0, "406900b000800091610180d2", 0, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x2E73820, "426900b042800091630180d2", 2, "account", function="authclient.NewAuthClient"),
+            Arm64Load(0x2E73938, "a86e009008e10291690280d2", 8, "unified", function="authclient.NewAuthClient"),
+            Arm64Load(0x114C8F4, "8352019063800091640180d2", 3, "account", function="authstore.pluginFallbackPath"),
+            Arm64Load(0x114CDD4, "8352019063800091640180d2", 3, "account", function="authstore.geminiAPIKeyFallbackPath"),
+            Arm64Load(0x114DE98, "635201f063800091640180d2", 3, "account", function="authstore.scopeFilePath"),
+            Arm64Load(0x1393BA8, "434001b063800091640180d2", 3, "account", function="sandboxproxy.defaultNeedsAuthCachePath"),
+            Arm64Load(0x2945B00, "a58f00f0a5681391e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultKeyringMarkerPath"),
+            Arm64Load(0x297A2EC, "058e00d0a5681391e60b40b2", 5, "fallback", 6, "codeassistclient.DefaultUnifiedSessionFlagPath"),
+            Arm64Load(0x297F554, "e38d00b063681391e40b40b2", 3, "fallback", 4, "codeassistclient.DefaultTokenFilePath"),
+            Arm64Load(0x114C544, "c15701d021b42391620280d2", 1, "plugin", function="authstore.keychainAvailable"),
+        ),
+        pointers=(
+            Arm64Pointer(0x45EAC70, "plugin", "authstore.newUnscopedPluginAuthStore"),
+            Arm64Pointer(0x45EAC80, "byok", "authstore.NewGeminiAPIKeyStore"),
+        ),
+    ),
+}
+
+
 class PE64Image:
-    def __init__(self, stream):
+    def __init__(self, stream, *, expected_machine=PE_MACHINE_X64):
         self.stream = stream
         stream.seek(0)
         if stream.read(2) != b"MZ":
@@ -443,8 +505,10 @@ class PE64Image:
         if len(optional) != optional_size or optional_size < 112:
             raise ValueError("truncated PE32+ optional header")
         magic = struct.unpack_from("<H", optional)[0]
-        if machine != 0x8664 or magic != 0x20B:
-            raise ValueError("expected a PE32+ x86-64 language server")
+        machines = (expected_machine,) if isinstance(expected_machine, int) else expected_machine
+        if machine not in machines or magic != 0x20B:
+            raise ValueError("expected a PE32+ language server of the requested architecture")
+        self.machine = machine
         self.section_count = section_count
         self.section_table_offset = self.optional_offset + optional_size
         self.checksum_offset = self.optional_offset + 64
@@ -479,6 +543,32 @@ class PE64Image:
                 return raw_offset + delta
         raise ValueError(f"RVA {rva:#x} is not mapped by the PE section table")
 
+    def ensure_section_mapped(self, rva, size):
+        """Extend a section over its file-backed tail without crossing a mapping boundary."""
+        if size <= 0:
+            raise ValueError("PE mapped range must be nonempty")
+        for index, (name, va, virtual_size, raw_offset, raw_size) in enumerate(self.sections):
+            if not va <= rva < va + raw_size:
+                continue
+            end = rva + size
+            if end > va + raw_size:
+                raise ValueError("PE mapped range exceeds the file-backed section")
+            if end <= va + virtual_size:
+                return
+            next_sections = [section[1] for section in self.sections if section[1] > va]
+            if end > va + ((virtual_size + 0xFFF) & ~0xFFF) or (
+                next_sections and end >= min(next_sections)
+            ):
+                raise ValueError("PE section extension crosses a mapping boundary")
+            new_size = end - va
+            self.stream.seek(self.section_table_offset + index * 40 + 8)
+            self.stream.write(struct.pack("<I", new_size))
+            self.sections[index] = (name, va, new_size, raw_offset, raw_size)
+            self.executable_sections = [self.sections[index] if section[1] == va else section
+                                        for section in self.executable_sections]
+            return
+        raise ValueError(f"PE range at {rva:#x} is outside file-backed sections")
+
     def read_rva(self, rva, size):
         self.stream.seek(self.rva_to_offset(rva))
         return self.stream.read(size)
@@ -510,6 +600,13 @@ class PE64Image:
             slots += [virtual_address + match.start() for match in key.finditer(data)
                       if (virtual_address + match.start()) % 8 == 0]
         return slots
+
+
+def pe_arch(path):
+    """Identify a supported PE32+ architecture."""
+    with Path(path).open("rb") as stream:
+        image = PE64Image(stream, expected_machine=(PE_MACHINE_X64, PE_MACHINE_ARM64))
+    return "arm64" if image.machine == PE_MACHINE_ARM64 else "x64"
 
 
 def _load_address(instruction_offset, target_offset, register):
@@ -649,6 +746,88 @@ def patch_macos_layout(stream, layout, literals=STORAGE_LITERALS):
         stream.write(struct.pack("<Q", IMAGE_BASE + targets[pointer.literal]))
 
 
+def _arm64_load_address(instruction_rva, target_rva, register):
+    page_delta = (target_rva >> 12) - (instruction_rva >> 12)
+    if not -(1 << 20) <= page_delta < (1 << 20):
+        raise ValueError("credential storage literal is outside ADRP range")
+    immediate = page_delta & 0x1FFFFF
+    adrp = 0x90000000 | ((immediate & 3) << 29) | ((immediate >> 2) << 5) | register
+    add = 0x91000000 | ((target_rva & 0xFFF) << 10) | (register << 5) | register
+    return struct.pack("<II", adrp, add)
+
+
+def _arm64_loads_of(image, target_rva):
+    """RVAs of ADRP+ADD pairs in executable regions which load the target."""
+    adds = {0x91000000 | (target_rva & 0xFFF) << 10 | register << 5 | register
+            for register in range(31)}
+    pattern = re.compile(b"|".join(re.escape(struct.pack("<I", add)) for add in adds))
+    found = []
+    for base, code in image.code_regions():
+        position = 0
+        while match := pattern.search(code, position):
+            position = match.start() + 1
+            offset = match.start() - 4
+            if offset < 0 or (base + offset) % 4:
+                continue
+            adrp, add = struct.unpack_from("<II", code, offset)
+            if (adrp & 0x9F00001F == 0x90000000 | add & 0x1F and
+                    _adrp_add_target(base + offset, adrp, add) == target_rva):
+                found.append(base + offset)
+    return found
+
+
+def _check_arm64_references(image, layout, natives):
+    for name in ("plugin", "byok", "unified"):
+        if name not in natives:
+            continue
+        listed = {load.rva for load in layout.loads if load.literal == name}
+        listed |= {pointer.rva for pointer in layout.pointers if pointer.literal == name}
+        found = set(_arm64_loads_of(image, natives[name])) | set(image.address_slots(natives[name]))
+        if found - listed:
+            raise ValueError(f"{name} storage name is also used at " + ", ".join(map(hex, sorted(found - listed))))
+
+
+def patch_arm64_layout(image, layout, literals=STORAGE_LITERALS, *, empty_byte=0):
+    """Redirect ARM64 credential storage names in an image-backed copy."""
+    natives = {name: getattr(layout, f"native_{name}_rva") for name in
+               ("account", "fallback", "plugin", "byok", "unified")}
+    natives = {name: rva for name, rva in natives.items() if rva is not None}
+    used = {load.literal for load in layout.loads} | {pointer.literal for pointer in layout.pointers}
+    if not used <= set(natives) or any(pointer.literal == "fallback" for pointer in layout.pointers):
+        raise ValueError("internal credential storage layout names an unsupported literal")
+    block, positions = literal_block(literals, used)
+    if image.read_rva(layout.cave_rva - 1, len(block) + 8) != bytes([empty_byte]) * (len(block) + 8):
+        raise ValueError("credential storage literal region is not empty")
+    for name, rva in natives.items():
+        if image.read_rva(rva, len(NATIVE_NAMES[name])) != NATIVE_NAMES[name]:
+            raise ValueError(f"unexpected {NATIVE_DESCRIPTIONS[name]}")
+    for load in layout.loads:
+        expected = bytes.fromhex(load.expected_hex)
+        if len(expected) != 12 or image.read_rva(load.rva, 12) != expected:
+            raise ValueError(f"unsupported credential storage code at {load.rva:#x} in {load.function}")
+        if expected[:8] != _arm64_load_address(load.rva, natives[load.literal], load.register):
+            raise ValueError(f"internal ARM64 patch template has the wrong target at {load.rva:#x}")
+        if (load.length_register is not None and
+                expected[8:] != struct.pack("<I", 0xB2400BE0 | load.length_register)):
+            raise ValueError(f"internal ARM64 patch template has the wrong length at {load.rva:#x}")
+    for pointer in layout.pointers:
+        length = struct.unpack("<Q", image.read_rva(pointer.rva + 8, 8))[0]
+        if image.read_address(pointer.rva) != natives[pointer.literal] or length != len(NATIVE_NAMES[pointer.literal]):
+            raise ValueError(f"unsupported credential storage name header at {pointer.rva:#x} in {pointer.function}")
+    _check_arm64_references(image, layout, natives)
+
+    if hasattr(image, "ensure_section_mapped"):
+        image.ensure_section_mapped(layout.cave_rva, len(block))
+    image.write_rva(layout.cave_rva, block)
+    for load in layout.loads:
+        target = layout.cave_rva + positions[load.literal]
+        image.write_rva(load.rva, _arm64_load_address(load.rva, target, load.register))
+        if load.length_register is not None:
+            image.write_rva(load.rva + 8, struct.pack("<I", 0xD2800100 | load.length_register))
+    for pointer in layout.pointers:
+        image.write_address(pointer.rva, layout.cave_rva + positions[pointer.literal])
+
+
 def _x64_targets(layout):
     targets = {
         "account": layout.account_rva,
@@ -766,6 +945,13 @@ def _patch_windows_x64(binary, version, layout=None):
         patch_x64_layout(PE64Image(stream), layout)
 
 
+def _patch_windows_arm64(binary, version):
+    if version not in WINDOWS_ARM64_LAYOUTS:
+        raise ValueError(f"unsupported language server version: {version!r}")
+    with binary.open("r+b") as stream:
+        patch_arm64_layout(PE64Image(stream, expected_machine=PE_MACHINE_ARM64), WINDOWS_ARM64_LAYOUTS[version])
+
+
 def patch_login(binary_path, platform=None, arch=None, version=None):
     """Patch a copied desktop binary, refusing unknown versions and layouts."""
     binary = Path(binary_path).resolve()
@@ -779,9 +965,12 @@ def patch_login(binary_path, platform=None, arch=None, version=None):
         platform = "windows"
     if arch is None:
         arch = "x64"
-    if (platform, arch) != ("windows", "x64"):
+    if (platform, arch) == ("windows", "x64"):
+        _patch_windows_x64(binary, version)
+    elif (platform, arch) == ("windows", "arm64"):
+        _patch_windows_arm64(binary, version)
+    else:
         raise ValueError(f"unsupported credential isolation target: {(platform, arch)!r}")
-    _patch_windows_x64(binary, version)
 
 
 def strip_pe_signature(binary_path):
@@ -793,7 +982,7 @@ def strip_pe_signature(binary_path):
     if not desktop_copy and not staged_cli:
         raise ValueError("PE signature cleanup only applies to a staged CLI or dist/ language_server.exe copy")
     with binary.open("r+b") as stream:
-        pe = PE64Image(stream)
+        pe = PE64Image(stream, expected_machine=(PE_MACHINE_X64, PE_MACHINE_ARM64))
         if pe.certificate_directory_offset is None:
             return
         stream.seek(0, 2)

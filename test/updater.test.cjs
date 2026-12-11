@@ -47,6 +47,68 @@ test('macOS updater finds standalone Python outside its inherited PATH', {
   assert.deepEqual(await sourceMod.ensurePython({ platform: 'darwin' }), { command: python, args: [] });
 });
 
+test('ARM64 Python cache and Linux server requirements follow the installed architecture', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = makeTempDir(t);
+  const labDir = path.join(root, 'lab');
+  const cache = path.join(root, 'cache');
+  fs.mkdirSync(labDir);
+  fs.writeFileSync(path.join(labDir, 'linux-server.json'), JSON.stringify({ servers: {
+    x64: { file: 'x64', sha256: 'a'.repeat(64) },
+    arm64: { file: 'arm64', sha256: 'b'.repeat(64) },
+  } }));
+  const linux = { platform: 'linux', arch: 'x64', ssh: true, wsl: false };
+  assert.deepEqual(sourceMod.requiredLinuxServerArches(linux, labDir), ['arm64']);
+  assert.deepEqual(sourceMod.requiredLinuxServerArches({ ...linux, ssh: false }, labDir), []);
+  const windows = { platform: 'win32', arch: 'arm64', ssh: false, wsl: true };
+  assert.deepEqual(sourceMod.requiredLinuxServerArches(windows, labDir), ['arm64']);
+  const server = path.join(cache, 'linux-server', '2.39.0', 'language_server-linux-arm64');
+  fs.mkdirSync(path.dirname(server), { recursive: true });
+  fs.writeFileSync(server, 'server');
+  assert.equal(sourceMod.findCachedLinuxServer(cache, '2.39.0', 'arm64'), server);
+  assert.equal(sourceMod.findCachedLinuxServer(cache, '2.39.0', 'x64'), null);
+  const python = path.join(cache, 'python', 'python-3.11.18-20261026-linux-arm64', 'bin', 'python3');
+  fs.mkdirSync(path.dirname(python), { recursive: true });
+  fs.writeFileSync(python, '#!/bin/sh\nprintf "True\\n"\n', { mode: 0o755 });
+  assert.deepEqual(await sourceMod.ensurePython({ cacheDir: cache, platform: 'linux', arch: 'arm64' }), {
+    command: python, args: [],
+  });
+});
+
+test('ARM64 updates choose full packages for uncached companion servers', () => {
+  const hash = 'a'.repeat(64);
+  const release = core.normalizeManifest({
+    labVersion: '1.2.0',
+    supportedAntigravity: { 'linux-arm64': ['2.39.0'], 'win32-arm64': ['2.39.0'] },
+    sshServerVersion: '2.39.0',
+    sshServerArm64Version: '2.39.0',
+    assets: {
+      [core.DESKTOP_ASSETS.lite]: { sha256: hash },
+      [core.DESKTOP_ASSETS.full]: { sha256: hash },
+    },
+  });
+  const localSource = { path: '/official', version: '2.39.0' };
+  const linux = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'linux', arch: 'arm64', ssh: true },
+    release, localSource, needsCompanionLinuxServer: true,
+  });
+  assert.equal(linux.status, 'update-available');
+  assert.equal(linux.asset.name, core.DESKTOP_ASSETS.full);
+  const windows = core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.39.0', platform: 'win32', arch: 'arm64', ssh: false, wsl: true },
+    release, localSource,
+  });
+  assert.equal(windows.sshServerMismatch, false);
+  const earlierRelease = {
+    ...release, supportedAntigravity: { ...release.supportedAntigravity, 'win32-arm64': ['2.38.0', '2.39.0'] },
+  };
+  assert.equal(core.evaluateDesktopUpdate({
+    buildInfo: { labVersion: '1.1.0', antigravityVersion: '2.38.0', platform: 'win32', arch: 'arm64', ssh: false, wsl: true },
+    release: earlierRelease, localSource: { path: '/official', version: '2.38.0' },
+  }).sshServerMismatch, true);
+});
+
 function createMinimalAsar(json, internalPath = 'package.json') {
   const payload = Buffer.from(JSON.stringify(json), 'utf8');
   let entry = { size: payload.length, offset: '0' };

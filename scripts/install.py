@@ -38,7 +38,8 @@ def source_candidates():
         machine_apps = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
         return [DEFAULT_SOURCE, Path(machine_apps) / "Antigravity"] if machine_apps else [DEFAULT_SOURCE]
     from platform_linux import DEFAULT_SOURCE
-    entries = [DEFAULT_SOURCE, PROJECT_ROOT.parent / "Antigravity-x64", Path("/opt/Antigravity"), Path("/opt/antigravity")]
+    entries = [DEFAULT_SOURCE, PROJECT_ROOT.parent / "Antigravity-x64", PROJECT_ROOT.parent / "Antigravity-arm64",
+               Path("/opt/Antigravity"), Path("/opt/antigravity")]
     executable = shutil.which("antigravity")
     if executable:
         entries.insert(0, Path(executable).resolve().parent)
@@ -130,7 +131,8 @@ def publish(built, target):
         staged.rename(target)
 
 
-def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, powertools=None, *, version=None):
+def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, powertools=None, *,
+                       version=None, linux_server_arm64=None):
     assert_ui_exclusive(zh is not None, powertools is not None)
     if PROJECT_ROOT.is_relative_to(source):
         raise RuntimeError("请将安装器解压到原版 Antigravity 应用目录之外。")
@@ -138,10 +140,20 @@ def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, pow
     if version is None:
         version = source_version(source)
     print(f"原版：Antigravity {version}（{source}）\n安装位置：{target}", flush=True)
-    if ssh and linux_server is None and read_manifest().get("ssh_disabled"):
+    if ssh and linux_server is None and linux_server_arm64 is None and read_manifest().get("ssh_disabled"):
         ssh = False
-    if ssh and linux_server is None and sys.platform != "linux":
-        linux_server = bundled_server(version)
+    if ssh and sys.platform != "linux":
+        if linux_server is None:
+            linux_server = bundled_server(version, "x64")
+        if linux_server_arm64 is None:
+            linux_server_arm64 = bundled_server(version, "arm64")
+    elif ssh:
+        from platform_linux import detect_source_arch
+        arch = detect_source_arch(source)
+        if arch == "arm64" and linux_server is None:
+            linux_server = bundled_server(version, "x64")
+        elif arch == "x64" and linux_server_arm64 is None:
+            linux_server_arm64 = bundled_server(version, "arm64")
     archive, checksums, build_env = prepare_dependencies(source)
     dist = PROJECT_ROOT / "dist"
     dist.mkdir(exist_ok=True)
@@ -155,6 +167,8 @@ def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, pow
             command.extend(["--powertools", powertools])
         if linux_server:
             command.extend(["--linux-server", linux_server])
+        if linux_server_arm64:
+            command.extend(["--linux-server-arm64", linux_server_arm64])
         if not ssh:
             command.append("--no-ssh")
         subprocess.run(command, check=True, env=build_env)
@@ -279,15 +293,14 @@ def main():
         help="可选：启用 Agy Powertools 增强界面（可附带项目目录，与 --zh 互斥）",
     )
     parser.add_argument("--no-powertools", action="store_true", help="不启用 Agy Powertools，即使安装包已内置")
-    parser.add_argument("--linux-server", type=Path, help="可选：同版本 Linux x64 语言服务（macOS / Windows）")
+    parser.add_argument("--linux-server", type=Path, help="可选：同版本 Linux x64 语言服务")
+    parser.add_argument("--linux-server-arm64", type=Path, help="可选：同版本 Linux ARM64 语言服务")
     parser.add_argument("--no-ssh", action="store_true", help="构建不支持 SSH 远程主机的版本")
     args = parser.parse_args()
     if sys.version_info < (3, 9):
         parser.exit(1, "安装器需要 Python 3.9 或更高版本。请使用安装包内的启动脚本。\n")
     if sys.platform not in {"darwin", "win32", "linux"}:
         parser.exit(1, f"不支持的平台：{sys.platform}\n")
-    if args.linux_server and sys.platform == "linux":
-        parser.error("Linux 桌面版已经包含语言服务。")
     source = find_source(args.source)
     version = source_version(source)
     try:
@@ -299,6 +312,7 @@ def main():
         parent = Path("/Applications")
     executable = install_standalone(
         source, parent, zh, args.linux_server, not args.no_ssh, powertools=powertools, version=version,
+        linux_server_arm64=args.linux_server_arm64,
     )
     if sys.stdin.isatty():
         reveal_installed(executable)

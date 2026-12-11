@@ -13,10 +13,26 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-class ElfX64Image:
-    """Maps addresses of a position-independent x86-64 ELF whose first PT_LOAD starts at zero."""
+def elf_arch(path):
+    """Identify a supported 64-bit little-endian ELF architecture."""
+    with path.open("rb") as stream:
+        header = stream.read(20)
+    if len(header) != 20 or header[:4] != b"\x7fELF" or header[4:6] != b"\x02\x01":
+        raise ValueError("expected a 64-bit little-endian ELF")
+    machine = struct.unpack_from("<H", header, 18)[0]
+    if machine == 62:
+        return "x64"
+    if machine == 183:
+        return "arm64"
+    raise ValueError(f"unsupported ELF machine: {machine:#x}")
 
-    R_X86_64_RELATIVE = 8
+
+class Elf64Image:
+    """Map a position-independent ELF whose first PT_LOAD starts at zero."""
+
+    MACHINE = None
+    RELATIVE_RELOC = None
+    ARCH_DESCRIPTION = "unknown"
 
     def __init__(self, stream):
         self.stream = stream
@@ -24,8 +40,8 @@ class ElfX64Image:
         header = stream.read(64)
         if len(header) != 64 or header[:4] != b"\x7fELF" or header[4] != 2 or header[5] != 1:
             raise ValueError("expected a 64-bit little-endian ELF language server")
-        if struct.unpack_from("<H", header, 18)[0] != 62:
-            raise ValueError("expected an x86-64 ELF language server")
+        if struct.unpack_from("<H", header, 18)[0] != self.MACHINE:
+            raise ValueError(f"expected an {self.ARCH_DESCRIPTION} ELF language server")
         program_offset = struct.unpack_from("<Q", header, 32)[0]
         entry_size, program_count = struct.unpack_from("<HH", header, 54)
         if entry_size < 56 or program_count == 0:
@@ -76,7 +92,7 @@ class ElfX64Image:
     def address_slots(self, target_rva):
         """Addresses of the pointers the loader fills with `target_rva`."""
         _, table = self._rela_table()
-        key = re.escape(struct.pack("<Qq", self.R_X86_64_RELATIVE, target_rva))
+        key = re.escape(struct.pack("<Qq", self.RELATIVE_RELOC, target_rva))
         return [struct.unpack_from("<Q", table, match.start() - 8)[0]
                 for match in re.finditer(key, table) if match.start() % 24 == 8]
 
@@ -97,11 +113,11 @@ class ElfX64Image:
         return table_offset, self.stream.read(tags[8])
 
     def _relative_relocation(self, rva):
-        """File offset of the one R_X86_64_RELATIVE entry that fills the pointer at `rva`."""
+        """File offset of the one relative relocation that fills the pointer at `rva`."""
         table_offset, table = self._rela_table()
         key = re.escape(struct.pack("<Q", rva))
         found = [match.start() for match in re.finditer(key, table) if match.start() % 24 == 0]
-        if len(found) != 1 or struct.unpack_from("<Q", table, found[0] + 8)[0] != self.R_X86_64_RELATIVE:
+        if len(found) != 1 or struct.unpack_from("<Q", table, found[0] + 8)[0] != self.RELATIVE_RELOC:
             raise ValueError(f"expected one relative relocation for ELF address {rva:#x}")
         return table_offset + found[0]
 
@@ -113,3 +129,17 @@ class ElfX64Image:
     def write_address(self, rva, target_rva):
         self.stream.seek(self._relative_relocation(rva) + 16)
         self.stream.write(struct.pack("<q", target_rva))
+
+
+class ElfX64Image(Elf64Image):
+    MACHINE = 62
+    R_X86_64_RELATIVE = 8
+    RELATIVE_RELOC = R_X86_64_RELATIVE
+    ARCH_DESCRIPTION = "x86-64"
+
+
+class ElfArm64Image(Elf64Image):
+    MACHINE = 183
+    R_AARCH64_RELATIVE = 1027
+    RELATIVE_RELOC = R_AARCH64_RELATIVE
+    ARCH_DESCRIPTION = "AArch64"

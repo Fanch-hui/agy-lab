@@ -15,7 +15,7 @@ from bundle_base import (
     verified_electron_archive, write_build_info,
 )
 from bundle_context import patch_context_cap
-from bundle_linux_server import bundle_linux_server
+from bundle_linux_server import bundle_linux_servers
 from bundle_login import MACOS_LAYOUTS, patch_login
 from bundle_macos_x64 import MACOS_X64_LAYOUTS, patch_macos_x64_server
 from renderer_patch import patch_renderer
@@ -100,13 +100,13 @@ def brand_app(staged, source_info, version, original_resources):
     return brand_helpers(contents / "Frameworks", version)
 
 
-def build(source, archive, checksums, output, zh_project=None, linux_server=None, ssh=True, powertools_project=None):
+def build(source, archive, checksums, output, zh_project=None, linux_server=None, ssh=True, powertools_project=None,
+          *, linux_server_arm64=None):
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
-    if linux_server is not None and not ssh:
-        raise RuntimeError("--linux-server is only used for SSH hosts on macOS; drop it or --no-ssh")
+    if not ssh and (linux_server is not None or linux_server_arm64 is not None):
+        raise RuntimeError("Linux servers are only used for SSH hosts on macOS; drop them or --no-ssh")
     source = source.resolve(strict=True)
-    if linux_server is not None:
-        linux_server = linux_server.resolve(strict=True)
+    linux_servers = [Path(server).resolve(strict=True) for server in (linux_server, linux_server_arm64) if server]
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
     if zh_project is not None:
@@ -154,9 +154,9 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         app_root = scratch / "app"
         run(*asar, "extract", original_resources / "app.asar", app_root)
         install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh)
-        if linux_server is not None:
-            bundle_linux_server(linux_server, version, resources, app_root,
-                                powertools_scope_bridge=powertools_project is not None)
+        if linux_servers:
+            bundle_linux_servers(linux_servers, version, resources, app_root,
+                                 powertools_scope_bridge=powertools_project is not None)
         server = resources / "bin" / "language_server"
         if arch == "x64":
             patch_macos_x64_server(server, version)
@@ -210,11 +210,14 @@ def main():
         "--linux-server", type=Path,
         help="official Linux x64 language server of the same version; enables SSH hosts",
     )
+    parser.add_argument("--linux-server-arm64", type=Path,
+                        help="official Linux ARM64 language server of the same version for SSH hosts")
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
     arguments = parser.parse_args()
     build(
         arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output,
         arguments.zh, arguments.linux_server, arguments.ssh, arguments.powertools,
+        linux_server_arm64=arguments.linux_server_arm64,
     )
 
 

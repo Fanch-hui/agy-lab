@@ -4,7 +4,7 @@
 
 ## Windows WSL 2 工作区（实验性）
 
-- **支持版本**：Windows x64 原版 `2.36.0`、`2.37.0`、`2.38.0`、`2.39.0`。一键安装包请选**桌面标准版**或 **Google 导入版**（纯本机工作区选 Lite）；本地构建需通过 `--linux-server` 附带同版本官方 Linux x64 语言服务（下载链接见[本地构建指南](build.md#官方-linux-x64-配套下载)）。
+- **支持版本**：Windows x64 原版 `2.36.0`–`2.39.0`；Windows ARM64 原版 `2.39.0`。一键安装包请选**桌面标准版**或 **Google 导入版**（纯本机工作区选 Lite）；本地构建需附带与 Windows 架构及版本匹配的官方 Linux 语言服务：x64 用 `--linux-server`，ARM64 用 `--linux-server-arm64`（见[本地构建指南](build.md#官方-linux-配套下载)）。ARM64 WSL 尚待真机验收。
 - **连接与 NAT 穿透**：打开 WSL 工作区时，Lab 先用发行版内的 `bash` 探测能否直连 Windows 模型代理；连不上时（例如 **Windows 10 默认 NAT 网络**），Lab 自动用发行版内 `python3`（3.7+）启动本地助手，经 `wsl.exe` 转发模型请求与桌面回调，无需改动现有 WSL 网络或上网代理设置。若助手无法启动，本次会话仅可使用 Google 官方模型（确认发行版 Python 版本后重新打开工作区）。
 - **隔离与状态**：发行版内使用独立目录 `~/.agy-lab-server` 和 `~/.agy-lab`，全局规则与 Skills 链接到发行版内原版的 `~/.gemini`；对话、项目与全局 MCP 同样遵循桌面 Lab 的同步开关（需发行版有 Python 3.7+）。2.36.0 已在 Windows + Ubuntu 上验证语言服务安装与启动，NAT 通道已用临时模型服务验证流式、并发、取消与回调；真实 Win10 登录与模型交接待验收。
 
@@ -17,14 +17,15 @@
 
 ### 主机要求
 
-- Linux x64，具备 POSIX `sh` 和 `gzip`（不支持 ARM64 和 Windows 主机）。
-- 支持 Antigravity `2.36.0`、`2.37.0`、`2.38.0`、`2.39.0`。
+- Linux x64 或 ARM64，具备 POSIX `sh` 和 `gzip`；不支持 Windows 主机。
+- Linux x64 支持 Antigravity `2.36.0`–`2.39.0`，Linux ARM64 支持 `2.39.0`。
 - 使用第三方模型时，主机 `sshd` 须允许 TCP 转发（`AllowTcpForwarding`），且装有 `curl` 或 `wget`。
 
 ### 安装包与构建开关
 
-- **标准版 / Google 导入版**：已内嵌 Linux 语言服务，macOS / Windows 上原版版本匹配即自动启用 SSH；版本不一致时可用 `--linux-server` 指定匹配的官方服务（Linux 桌面版直接使用自带服务，无需此参数）。
-- **精简版 Lite / `--no-ssh`**：Lite 默认不含 SSH；任意包在三个平台上均可传 `--no-ssh` 彻底禁用 SSH——所有连接（新建、`--ssh-host`、恢复窗口、自动重连）均在第一步被拒绝并提示，不开启转发也不生成令牌（语言服务自带的界面入口仍会显示）。macOS 上 `--no-ssh` 与 `--linux-server` 互斥；Windows 上 `--linux-server` 仍用于 WSL。手动构建不带 `--linux-server` 且未传 `--no-ssh` 时，会在上传语言服务阶段报错。
+- **标准版 / Google 导入版**：可内嵌同版本 Linux x64 和 ARM64 语言服务，连接时按远端架构选择。缺少对应架构或版本不匹配时，构建可通过 `--linux-server` / `--linux-server-arm64` 指定官方原件。Linux 桌面版自带本机架构的服务，连接另一架构主机需要额外附带对应服务。
+- **精简版 Lite / `--no-ssh`**：Lite 默认不含 SSH；任意包在三个平台上均可传 `--no-ssh` 彻底禁用 SSH——所有连接（新建、`--ssh-host`、恢复窗口、自动重连）均在第一步被拒绝并提示，不开启转发也不生成令牌（语言服务自带的界面入口仍会显示）。macOS 上这两个服务参数与 `--no-ssh` 互斥；Windows 上仍可用来支持 WSL。手动构建缺少目标架构服务时会在上传阶段报错。
+- **更新**：如果目标版本的完整安装包和本机缓存都没有另一架构的服务，该架构的 SSH 将暂不可用；需用匹配版本的官方服务重新构建。
 
 ### 工作方式
 

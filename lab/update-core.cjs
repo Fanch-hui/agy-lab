@@ -176,6 +176,7 @@ function normalizeRedirectTag(tagName) {
     zhCompatible: null,
     powertoolsCompatible: null,
     sshServerVersion: null,
+    sshServerArm64Version: null,
     cliSupportedVersion: null,
     cliSupportedVersions: null,
     cliRecommendedVersion: null,
@@ -270,6 +271,7 @@ function normalizeManifest(raw, origin = 'https://github.com') {
     powertoolsCompatible: Array.isArray(raw.powertoolsCompatible)
       ? raw.powertoolsCompatible.filter(v => typeof v === 'string') : null,
     sshServerVersion: typeof raw.sshServerVersion === 'string' ? raw.sshServerVersion.trim() : null,
+    sshServerArm64Version: typeof raw.sshServerArm64Version === 'string' ? raw.sshServerArm64Version.trim() : null,
     cliSupportedVersion: typeof raw.cliSupportedVersion === 'string' ? raw.cliSupportedVersion.trim() : null,
     cliSupportedVersions: Array.isArray(raw.cliSupportedVersions)
       ? raw.cliSupportedVersions.filter(v => typeof v === 'string').map(v => v.trim()).filter(Boolean)
@@ -300,6 +302,7 @@ function normalizeGithubRelease(raw) {
     zhCompatible: null,
     powertoolsCompatible: null,
     sshServerVersion: null,
+    sshServerArm64Version: null,
     cliSupportedVersion: null,
     cliSupportedVersions: null,
     cliRecommendedVersion: null,
@@ -463,11 +466,13 @@ async function downloadVerifiedFile(url, destination, {
   }
 }
 
-function selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer = false, hasLocalGoogleOAuth = false } = {}) {
+function selectDesktopAsset(buildInfo, release, {
+  hasCachedLinuxServer = false, hasLocalGoogleOAuth = false, needsCompanionLinuxServer = false,
+} = {}) {
   const needsGoogleImport = Boolean(buildInfo.googleImport && !hasLocalGoogleOAuth);
   const needsWslHelpers = Boolean(buildInfo.wsl && buildInfo.platform === 'win32');
   const needsBundledLinuxServer = Boolean(
-    buildInfo.ssh && buildInfo.platform !== 'linux' && !hasCachedLinuxServer,
+    buildInfo.ssh && (buildInfo.platform !== 'linux' || needsCompanionLinuxServer) && !hasCachedLinuxServer,
   );
   let assetName = DESKTOP_ASSETS.lite;
   if (needsGoogleImport) assetName = DESKTOP_ASSETS.googleImport;
@@ -495,6 +500,7 @@ function evaluateDesktopUpdate({
   localSource = null,
   hasCachedLinuxServer = false,
   hasLocalGoogleOAuth = false,
+  needsCompanionLinuxServer = false,
 }) {
   const currentLab = buildInfo?.labVersion || '0.0.0';
   const currentAg = buildInfo?.antigravityVersion || null;
@@ -520,7 +526,7 @@ function evaluateDesktopUpdate({
   if (labOlder || (!labNewer && !sourceNewer)) {
     const minOk = !release.minUpdaterVersion || compareVersions(release.minUpdaterVersion, currentLab) <= 0;
     const upgradeAsset = officialUpdateAvailable && localSource?.path && minOk
-      ? selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer: false, hasLocalGoogleOAuth })
+      ? selectDesktopAsset(buildInfo, release, { hasCachedLinuxServer: false, hasLocalGoogleOAuth, needsCompanionLinuxServer })
       : null;
     return {
       status: 'up-to-date',
@@ -559,6 +565,7 @@ function evaluateDesktopUpdate({
   const asset = selectDesktopAsset(buildInfo, release, {
     hasCachedLinuxServer: sourceSupported ? hasCachedLinuxServer : false,
     hasLocalGoogleOAuth,
+    needsCompanionLinuxServer,
   });
   if (!asset || !asset.sha256) {
     return { status: 'asset-missing', currentLab, currentAg, release };
@@ -571,10 +578,14 @@ function evaluateDesktopUpdate({
     sourceSupported && buildInfo.powertools && Array.isArray(release.powertoolsCompatible) && sourceVersion &&
     !release.powertoolsCompatible.includes(sourceVersion),
   );
+  const armWsl = buildInfo.platform === 'win32' && buildInfo.arch === 'arm64' && buildInfo.wsl;
+  const serverVersion = armWsl && release.sshServerArm64Version
+    ? release.sshServerArm64Version
+    : release.sshServerVersion;
   const sshServerMismatch = Boolean(
     sourceSupported && (buildInfo.ssh || (buildInfo.platform === 'win32' && buildInfo.wsl)) &&
-    buildInfo.platform !== 'linux' && !hasCachedLinuxServer &&
-    release.sshServerVersion && sourceVersion && release.sshServerVersion !== sourceVersion,
+    (buildInfo.platform !== 'linux' || needsCompanionLinuxServer) && !hasCachedLinuxServer &&
+    serverVersion && sourceVersion && serverVersion !== sourceVersion,
   );
   const canUpdateLabOnly = Boolean(sourceSupported && !sshServerMismatch);
   return {

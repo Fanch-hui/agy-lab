@@ -6,10 +6,13 @@ import os
 from pathlib import Path
 
 from bundle_base import PROJECT_ROOT, sha256_file
-from bundle_linux_server import BUNDLED_SERVER_NAME, LINUX_X64_SERVER_SHA256
+from bundle_linux_server import (
+    BUNDLED_SERVER_ARM64_NAME, BUNDLED_SERVER_NAME, LINUX_ARM64_SERVER_SHA256, LINUX_X64_SERVER_SHA256,
+)
 
 BUNDLED_ROOT = Path("bundled")
 SSH_SERVER = BUNDLED_ROOT / "linux-server" / BUNDLED_SERVER_NAME
+SSH_SERVER_ARM64 = BUNDLED_ROOT / "linux-server" / BUNDLED_SERVER_ARM64_NAME
 ZH_ROOT = BUNDLED_ROOT / "zh"
 POWERTOOLS_ROOT = BUNDLED_ROOT / "powertools"
 MANIFEST = BUNDLED_ROOT / "manifest.json"
@@ -25,6 +28,7 @@ POWERTOOLS_RELEASE_SHA256 = {
     ),
 }
 LINUX_SERVER_ENV = "AGY_LAB_LINUX_SERVER"
+LINUX_SERVER_ARM64_ENV = "AGY_LAB_LINUX_SERVER_ARM64"
 ZH_PROJECT_ENV = "AGY_LAB_ZH_PROJECT"
 POWERTOOLS_PROJECT_ENV = "AGY_LAB_POWERTOOLS_PROJECT"
 
@@ -46,9 +50,32 @@ def resolve_ssh_server(path=None):
     return path
 
 
-def ssh_server_version(path):
+def resolve_ssh_server_arm64(path=None):
+    override = os.environ.get(LINUX_SERVER_ARM64_ENV)
+    if path is None and override:
+        path = Path(override)
+    if path is None:
+        version = max(LINUX_X64_SERVER_SHA256, key=lambda v: tuple(map(int, v.split("."))))
+        if version not in LINUX_ARM64_SERVER_SHA256:
+            return None
+        path = PROJECT_ROOT / "build" / "source" / f"linux-server-{version}" / BUNDLED_SERVER_ARM64_NAME
+        if not path.is_file():
+            return None
+        accepted = (LINUX_ARM64_SERVER_SHA256[version],)
+    else:
+        path = Path(path)
+        accepted = LINUX_ARM64_SERVER_SHA256.values()
+    if not path.is_file():
+        raise RuntimeError(f"找不到 Linux ARM64 语言服务：{path}。请用 --linux-server-arm64 指定官方原件。")
+    if sha256_file(path) not in accepted:
+        raise RuntimeError(f"Linux ARM64 语言服务哈希与登记值不符：{path}。请确认文件版本与来源。")
+    return path
+
+
+def ssh_server_version(path, arch="x64"):
     checksum = sha256_file(path)
-    for version, expected in LINUX_X64_SERVER_SHA256.items():
+    versions = LINUX_X64_SERVER_SHA256 if arch == "x64" else LINUX_ARM64_SERVER_SHA256
+    for version, expected in versions.items():
         if checksum == expected:
             return version
     return None
@@ -159,9 +186,15 @@ def read_manifest():
     return value if isinstance(value, dict) else {}
 
 
-def bundled_server(version):
-    """Return the bundled server when it matches the original app's version."""
-    if read_manifest().get("ssh_server_version") != version:
+def bundled_server(version, arch="x64"):
+    """Return the bundled server when its architecture and version match."""
+    if arch == "x64":
+        key, relative = "ssh_server_version", SSH_SERVER
+    elif arch == "arm64":
+        key, relative = "ssh_server_arm64_version", SSH_SERVER_ARM64
+    else:
+        raise ValueError(f"unsupported Linux server architecture: {arch!r}")
+    if read_manifest().get(key) != version:
         return None
-    path = PROJECT_ROOT / SSH_SERVER
+    path = PROJECT_ROOT / relative
     return path if path.is_file() else None

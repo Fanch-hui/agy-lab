@@ -268,7 +268,9 @@ def patch_upload(remote):
 BOOTSTRAP_EDITS = (
     (
         "  agy_bindir=$agy_root/bin/$agy_version-$agy_arch",
-        f"  agy_iver=$agy_version-${{{SSH}.serverTag()}}\n"
+        f"  case $agy_arch in arm64) agy_tag=${{{SSH}.serverTag('arm64')}} ;; "
+        f"*) agy_tag=${{{SSH}.serverTag('x64')}} ;; esac\n"
+        "  agy_iver=$agy_version-$agy_tag\n"
         "  agy_bindir=$agy_root/bin/$agy_iver-$agy_arch",
         "SSH install directory",
     ),

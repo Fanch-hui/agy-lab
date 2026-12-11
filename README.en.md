@@ -36,8 +36,8 @@ Start with a supported official Antigravity version, **extract the entire deskto
 | System | Launch Installer | Default Install Location |
 | --- | --- | --- |
 | **macOS** | Double-click `Install.command` (requires Python 3.9+) | `~/Applications/Antigravity Lab.app` |
-| **Windows x64** | Double-click `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
-| **Linux x64** | Run `sh Install.command` in extracted folder | `~/.local/opt/Antigravity Lab` |
+| **Windows x64 / ARM64** | Double-click `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
+| **Linux x64 / ARM64** | Run `sh Install.command` in extracted folder | `~/.local/opt/Antigravity Lab` |
 
 - Choose a UI mode during install: **English (default)**, **Standalone Chinese (`antigravity-zh`)**, or **Agy Powertools (includes Chinese localization)**.
 - Settings entry: Sidebar **AGY Lab → Accounts & Models / Environment & Tools** (in Powertools: **Powertools → Accounts & Models / Settings → AGY Lab**).
@@ -69,9 +69,11 @@ Update with `agy-lab update --check` / `agy-lab update`. For ChatGPT subscriptio
 | **macOS Apple Silicon** | `2.35.1` – `2.39.0` | Verified on real hardware |
 | **macOS Intel** | `2.36.0` – `2.39.0` | Build & Rosetta launch verified; post-login unverified |
 | **Windows x64** | `2.35.1` – `2.39.0` | Build & signed-out launch verified; post-login unverified |
-| **Windows WSL 2** | `2.36.0` – `2.39.0` | Experimental (Standard / Google Import) |
-| **Linux x64** (no ARM64) | `2.36.0` – `2.39.0` | Experimental (build & Xvfb launch verified) |
-| **SSH Remote Hosts** (Linux x64) | `2.36.0` – `2.39.0` | Experimental (unverified on real hosts) |
+| **Windows ARM64** | `2.39.0` | Experimental (real-device verification pending) |
+| **Windows WSL 2** | x64: `2.36.0` – `2.39.0`; ARM64: `2.39.0` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
+| **Linux x64** | `2.36.0` – `2.39.0` | Experimental (build & Xvfb launch verified) |
+| **Linux ARM64** | `2.39.0` | Experimental (real-device verification pending) |
+| **SSH Remote Hosts** | Linux x64: `2.36.0` – `2.39.0`; ARM64: `2.39.0` | Experimental (unverified on real hosts) |
 | **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`, `1.5.26`, `1.5.27` | `local` everywhere; `google` mode on macOS ARM64 / Win x64 / Linux x64 (glibc) |
 
 ---

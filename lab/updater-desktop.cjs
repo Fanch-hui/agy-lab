@@ -19,6 +19,7 @@ const {
   launchOfficialSource,
   readBuildInfo,
   readUpdaterPrefs,
+  requiredLinuxServerArches,
   writeUpdaterPrefs,
 } = require('./updater-source.cjs');
 const {
@@ -123,10 +124,13 @@ function createDesktopUpdater(deps) {
 
   function evaluateWithSource(release, localSource) {
     const buildInfo = readBuildInfo(labDir);
-    const hasCachedLinuxServer = Boolean(localSource && findCachedLinuxServer(cacheDirectory(), localSource.version));
+    const neededArches = requiredLinuxServerArches(buildInfo, labDir, release, localSource?.version || null);
+    const needsCompanionLinuxServer = buildInfo.platform === 'linux' && neededArches.length > 0;
+    const hasCachedLinuxServer = Boolean(localSource && neededArches.length > 0 &&
+      neededArches.every(arch => findCachedLinuxServer(cacheDirectory(), localSource.version, arch)));
     const hasLocalGoogleOAuth = fs.existsSync(path.join(labDir, 'google-oauth-client.json'));
     const evaluation = evaluateDesktopUpdate({
-      buildInfo, release, localSource, hasCachedLinuxServer, hasLocalGoogleOAuth,
+      buildInfo, release, localSource, hasCachedLinuxServer, hasLocalGoogleOAuth, needsCompanionLinuxServer,
     });
     return { ...evaluation, buildInfo, localSource };
   }
