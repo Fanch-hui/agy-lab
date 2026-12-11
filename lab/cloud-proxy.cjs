@@ -8,6 +8,7 @@ const http = require('node:http');
 const { createProxyRequestPool } = require('./proxy-transport.cjs');
 const { Inventory, MAX_SAMPLE, decodeBody, modelOf } = require('./cloud-inventory.cjs');
 const { readBody, MAX_BODY, MAX_REQUEST_BODY } = require('./http-body.cjs');
+const { DEFAULT_SPOOL_THRESHOLD, readGenerationBody } = require('./generation-body.cjs');
 
 const GENERATE_PATH = '/v1internal:streamGenerateContent';
 const CATALOGUE_PATH = '/v1internal:fetchAvailableModels';
@@ -41,11 +42,9 @@ function jsonBody(body, contentType) {
   }
 }
 
-function canSkipExternalParse(body, external) {
-  const prefix = external?.modelPrefix;
-  // Only a Unicode escape can spell one of these ASCII characters without its literal byte.
-  return body.length > MAX_SAMPLE && typeof prefix === 'string' && prefix.length > 0 &&
-    !/[^A-Za-z0-9_.:-]/.test(prefix) && !body.includes(prefix) && !body.includes('\\u');
+function hasContentEncoding(request) {
+  const encoding = request.headers['content-encoding'];
+  return typeof encoding === 'string' && encoding.trim() !== '' && encoding.trim().toLowerCase() !== 'identity';
 }
 
 function collectResponse(incoming, inventory, request) {
@@ -197,21 +196,31 @@ function trackForward(inventory, request, streaming, { model, jsonParsingSkipped
   return { sample, finish, record };
 }
 
-async function forward({ upstream, transport, inventory }, request, response, { body, model, jsonParsingSkipped, rewrite }) {
+async function forward({ upstream, transport, inventory }, request, response, { body, bodyFile, model, jsonParsingSkipped, rewrite }) {
   // Only origin-form paths are accepted, so a request can never redirect the proxy to another host.
   const target = new URL(upstream.origin + request.url);
-  const streaming = body === undefined;
+  const streaming = body === undefined && bodyFile === undefined;
   const { record, sample, finish } = trackForward(inventory, request, streaming, { model, jsonParsingSkipped });
   // The local HTTP server has already handled Expect: 100-continue.
-  const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders, streaming ? ['expect'] : [])];
+  const headers = ['Host', target.host, ...forwardedHeaders(request.rawHeaders, streaming || bodyFile ? ['expect'] : [])];
   if (streaming && request.headers['transfer-encoding']) headers.push('Transfer-Encoding', 'chunked');
-  if (body?.length && request.headers['content-length'] === undefined) headers.push('Content-Length', String(body.length));
+  const contentLength = body?.length ?? bodyFile?.size;
+  if (contentLength && request.headers['content-length'] === undefined) headers.push('Content-Length', String(contentLength));
   const controller = new AbortController();
   let outgoing;
+  let fileStream;
   let replied = false;
 
+  function releaseBodyFile() {
+    if (fileStream && outgoing) fileStream.unpipe(outgoing);
+    if (!bodyFile) return;
+    const handle = bodyFile;
+    bodyFile = undefined;
+    void handle.close();
+  }
   function abortUpload() {
     if (streaming && outgoing) request.unpipe(outgoing);
+    releaseBodyFile();
     finish('aborted');
     controller.abort();
     outgoing?.destroy();
@@ -227,6 +236,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
   const onResponse = incoming => {
     replied = true;
     incoming.on('error', () => {
+      releaseBodyFile();
       finish('upstream-error');
       if (!response.destroyed && !response.writableEnded) response.destroy();
     });
@@ -242,8 +252,9 @@ async function forward({ upstream, transport, inventory }, request, response, { 
   };
   function onError(error) {
     if (streaming && outgoing) request.unpipe(outgoing);
+    releaseBodyFile();
     // The upstream response stream owns errors after its headers arrive.
-    if (streaming && replied) return;
+    if ((streaming || fileStream) && replied) return;
     finish(controller.signal.aborted ? 'aborted' : 'upstream-error');
     if (response.writableEnded || response.destroyed) return;
     if (response.headersSent) {
@@ -259,6 +270,12 @@ async function forward({ upstream, transport, inventory }, request, response, { 
     outgoing.on('error', onError);
     if (controller.signal.aborted || response.destroyed || request.aborted) {
       abortUpload();
+    } else if (bodyFile) {
+      fileStream = bodyFile.createReadStream();
+      fileStream.on('error', onError);
+      fileStream.once('close', releaseBodyFile);
+      outgoing.once('close', releaseBodyFile);
+      fileStream.pipe(outgoing);
     } else if (!streaming) {
       outgoing.end(body);
     } else if (request.readableEnded) {
@@ -294,9 +311,11 @@ function expectProbe() {
 // `external` optionally serves generations for external models and extends the catalogue:
 // { matches(model), handle(envelope, response), rewriteCatalogue(catalogue),
 //   rewriteExperiments?(document, fetchCatalogue), modelPrefix? }.
-// `modelPrefix` must match a mandatory, literal ASCII prefix for every intercepted model.
 async function startCloudProxy({
-  upstream, inventoryFile, external, resolveProxy, allowLoopback, maxRequestBody = MAX_REQUEST_BODY,
+  upstream, inventoryFile, external, resolveProxy, allowLoopback,
+  maxRequestBody = MAX_REQUEST_BODY,
+  maxInMemoryRequestBody = Math.min(DEFAULT_SPOOL_THRESHOLD, maxRequestBody),
+  spoolDir,
 }) {
   const upstreamUrl = new URL(upstream);
   if (upstreamUrl.pathname !== '/' || upstreamUrl.search) throw new Error('Cloud endpoint must be an origin');
@@ -304,6 +323,27 @@ async function startCloudProxy({
   const transport = createProxyRequestPool({ resolveProxy, allowLoopback });
   const context = { upstream: upstreamUrl, transport, inventory };
   const externalGenerations = new Map();
+  const activeSpools = new Set();
+
+  function trackSpool(payload) {
+    if (payload.kind !== 'file') return payload;
+    const rawClose = payload.close;
+    const tracked = {
+      ...payload,
+      close() {
+        activeSpools.delete(tracked);
+        return rawClose();
+      },
+    };
+    activeSpools.add(tracked);
+    return tracked;
+  }
+
+  function rejectOversized(request, response, message) {
+    inventory.record({ method: request.method, url: request.url, status: 'rejected' });
+    response.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
+    response.end(JSON.stringify({ error: { code: 413, message } }));
+  }
 
   async function serveExternal(method, url, model, value, response) {
     inventory.outline(url, value.request?.contents);
@@ -311,6 +351,64 @@ async function startCloudProxy({
     if (result) inventory.externalCall(url, { ...result, model });
     const aborted = result?.cancelled || (response.destroyed && !response.writableFinished);
     inventory.record({ method, url, model, status: aborted ? 'aborted' : response.statusCode });
+  }
+
+  async function routeGeneration(request, response, pathname) {
+    const contentType = request.headers['content-type'];
+    // Non-JSON or compressed requests cannot match an external JSON generation envelope.
+    if (!isJson(contentType) || hasContentEncoding(request)) {
+      await forward(context, request, response, {});
+      return;
+    }
+    let payload;
+    try {
+      payload = trackSpool(await readGenerationBody(request, {
+        external, externalLimit: maxRequestBody, memoryLimit: maxInMemoryRequestBody, spoolDir,
+      }));
+    } catch (error) {
+      if (error.code === 'BODY_TOO_LARGE') {
+        rejectOversized(request, response, error.message);
+        return;
+      }
+      if (error.code === 'REQUEST_ABORTED' || request.aborted || request.destroyed || response.destroyed || response.writableEnded) {
+        inventory.record({ method: request.method, url: request.url, status: 'aborted' });
+        if (!response.destroyed && !response.writableEnded) response.destroy();
+        return;
+      }
+      throw error;
+    }
+    const sampleLimit = Math.min(MAX_SAMPLE, maxInMemoryRequestBody);
+    const needFullParse = payload.size <= sampleLimit ||
+      (payload.valid && (external.matches(payload.model) || (payload.overflowed && payload.size <= maxRequestBody)));
+    if (!needFullParse) {
+      if (payload.kind === 'file') {
+        await forward(context, request, response, { bodyFile: payload, model: payload.model, jsonParsingSkipped: true });
+      } else {
+        await forward(context, request, response, { body: payload.body, model: payload.model, jsonParsingSkipped: true });
+      }
+      return;
+    }
+    let body;
+    try {
+      body = payload.kind === 'file' ? await payload.readBuffer() : payload.body;
+    } finally {
+      await payload.close();
+    }
+    const value = jsonBody(body, contentType);
+    const model = modelOf(value);
+    if (external.matches(model)) {
+      // External generations never reach Google and are listed apart from Google traffic.
+      const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, value, response);
+      externalGenerations.set(response, generation);
+      try {
+        await generation;
+      } finally {
+        externalGenerations.delete(response);
+      }
+      return;
+    }
+    if (body.length && body.length <= MAX_SAMPLE) inventory.sampleRequest(request.method, request.url, value);
+    await forward(context, request, response, { body, model });
   }
 
   const handle = async (request, response) => {
@@ -328,9 +426,12 @@ async function startCloudProxy({
       return;
     }
     const pathname = new URL(request.url, 'http://localhost').pathname;
-    const routesGeneration = Boolean(external && pathname === GENERATE_PATH);
+    if (external && pathname === GENERATE_PATH) {
+      await routeGeneration(request, response, pathname);
+      return;
+    }
     const rewritesExperiments = pathname === EXPERIMENTS_PATH && external?.rewriteExperiments;
-    if (!routesGeneration && !rewritesExperiments) {
+    if (!rewritesExperiments) {
       const rewrite = pathname === CATALOGUE_PATH ? external?.rewriteCatalogue : undefined;
       await forward(context, request, response, { rewrite });
       return;
@@ -340,9 +441,7 @@ async function startCloudProxy({
       body = await readBody(request, maxRequestBody);
     } catch (error) {
       if (error.code === 'BODY_TOO_LARGE') {
-        inventory.record({ method: request.method, url: request.url, status: 'rejected' });
-        response.writeHead(413, { 'content-type': 'application/json; charset=utf-8', connection: 'close' });
-        response.end(JSON.stringify({ error: { code: 413, message: error.message } }));
+        rejectOversized(request, response, error.message);
         return;
       }
       if (request.aborted || response.destroyed || response.writableEnded) {
@@ -351,26 +450,11 @@ async function startCloudProxy({
       }
       throw error;
     }
-    const skipLargeParse = routesGeneration && canSkipExternalParse(body, external);
-    const contentType = request.headers['content-type'];
-    const value = skipLargeParse ? undefined : jsonBody(body, contentType);
+    const value = jsonBody(body, request.headers['content-type']);
     const model = modelOf(value);
-    if (routesGeneration && !skipLargeParse && external.matches(model)) {
-      // External generations never reach Google and are listed apart from Google traffic.
-      const generation = serveExternal(request.method, '/agy-lab-external' + pathname, model, value, response);
-      externalGenerations.set(response, generation);
-      try {
-        await generation;
-      } finally {
-        externalGenerations.delete(response);
-      }
-      return;
-    }
     if (body.length && body.length <= MAX_SAMPLE) inventory.sampleRequest(request.method, request.url, value);
-    const rewrite = rewritesExperiments
-      ? document => external.rewriteExperiments(document, () => fetchExperimentCatalogue(context, request, response, value))
-      : undefined;
-    await forward(context, request, response, { body, model, jsonParsingSkipped: skipLargeParse && isJson(contentType), rewrite });
+    const rewrite = document => external.rewriteExperiments(document, () => fetchExperimentCatalogue(context, request, response, value));
+    await forward(context, request, response, { body, model, rewrite });
   };
   let host;
   const server = http.createServer((request, response) => {
@@ -416,8 +500,9 @@ async function startCloudProxy({
       // The socket close aborts generation; wait for its final diagnostic before flushing.
       // Generations from the SSH gate may live on another HTTP server.
       for (const response of externalGenerations.keys()) response.destroy();
+      const closingSpools = [...activeSpools].map(spool => spool.close());
       try {
-        await Promise.all(externalGenerations.values());
+        await Promise.all([...externalGenerations.values(), ...closingSpools]);
       } finally {
         inventory.close();
       }

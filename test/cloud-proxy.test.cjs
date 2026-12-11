@@ -96,13 +96,13 @@ test('forwards a generation larger than 64 MiB without changing its body', async
   assert.equal(row.requestShape, undefined);
 });
 
-test('rejects oversized buffered uploads from the headers or as chunks arrive', { timeout: 5000 }, async context => {
+test('rejects oversized buffered experiment uploads from the headers or as chunks arrive', { timeout: 5000 }, async context => {
   const limit = 1024;
   const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'),
-    { matches: () => false }, { maxRequestBody: limit });
-  const path = '/v1internal:streamGenerateContent';
-  const fixed = http.request(proxy.url, { method: 'POST', path, headers: { 'content-length': String(limit + 1) } });
-  const chunked = http.request(proxy.url, { method: 'POST', path, headers: { 'transfer-encoding': 'chunked' } });
+    { matches: () => false, rewriteExperiments: document => document }, { maxRequestBody: limit });
+  const endpoint = '/v1internal:listExperiments';
+  const fixed = http.request(proxy.url, { method: 'POST', path: endpoint, headers: { 'content-length': String(limit + 1) } });
+  const chunked = http.request(proxy.url, { method: 'POST', path: endpoint, headers: { 'transfer-encoding': 'chunked' } });
   context.after(() => { fixed.destroy(); chunked.destroy(); });
 
   const fixedResponse = once(fixed, 'response');
@@ -119,7 +119,209 @@ test('rejects oversized buffered uploads from the headers or as chunks arrive', 
     assert.deepEqual(JSON.parse(Buffer.concat(chunks)), { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
   }
   assert.equal(received.length, 0);
-  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === path).statuses, { rejected: 2 });
+  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === endpoint).statuses, { rejected: 2 });
+});
+
+test('forwards Google generations above maxRequestBody via spool without parsing JSON', async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-spool-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const external = { matches: model => model?.startsWith('agy-ext-'), handle };
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), external, {
+    maxRequestBody: 1024, maxInMemoryRequestBody: 256, spoolDir,
+  });
+  const original = JSON.parse;
+  let largeParses = 0;
+  context.mock.method(JSON, 'parse', (value, reviver) => {
+    if (typeof value === 'string' && value.length > 256) largeParses++;
+    return original(value, reviver);
+  });
+
+  const endpoint = '/v1internal:streamGenerateContent';
+  const modelLast = Buffer.from(
+    `{"request":{"contents":[{"parts":[{"text":"\\u003cvideo\\u003e agy-ext-fake ${'v'.repeat(4096)}"}]}]},"model":"gemini-2.5-flash"}`,
+  );
+  const fixed = await fetch(proxy.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: modelLast,
+  });
+  assert.equal(fixed.status, 200);
+  assert.equal(await fixed.text(), 'upstream');
+
+  const modelFirst = Buffer.from(`{"model":"gemini-2.5-pro","request":{"data":"${'m'.repeat(4096)}"}}`);
+  const chunked = http.request(proxy.url, {
+    method: 'POST', path: endpoint, headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+  });
+  const ready = once(chunked, 'response');
+  chunked.write(modelFirst.subarray(0, 100));
+  chunked.end(modelFirst.subarray(100));
+  const [chunkedResponse] = await ready;
+  for await (const _ of chunkedResponse) { /* Drain the response. */ }
+  assert.equal(chunkedResponse.statusCode, 200);
+
+  assert.equal(handle.mock.callCount(), 0);
+  assert.equal(largeParses, 0);
+  assert.equal(received.length, 2);
+  assert.deepEqual(received[0].body, modelLast);
+  assert.equal(received[0].headers['content-length'], String(modelLast.length));
+  assert.deepEqual(received[1].body, modelFirst);
+  assert.equal(received[1].headers['content-length'], String(modelFirst.length));
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+  const [row] = proxy.inventory.snapshot();
+  assert.deepEqual(row.statuses, { 200: 2 });
+  assert.deepEqual(row.models, { 'gemini-2.5-flash': 1, 'gemini-2.5-pro': 1 });
+  assert.equal(row.unparsedJsonRequests, 2);
+});
+
+test('spools external generations up to maxRequestBody and rejects oversized ones', { timeout: 5000 }, async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-spool-ext-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const handle = context.mock.fn((value, response) => { response.end(`served:${value.model}`); });
+  const external = { matches: model => model?.startsWith('agy-ext-'), handle };
+  const limit = 2048;
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), external, {
+    maxRequestBody: limit, maxInMemoryRequestBody: 256, spoolDir,
+  });
+  const endpoint = '/v1internal:streamGenerateContent';
+
+  // Between maxInMemoryRequestBody and maxRequestBody: spools, reads back, serves locally.
+  const withinLimit = Buffer.from(`{"request":{"data":"${'a'.repeat(512)}"},"model":"agy-ext-ok"}`);
+  const ok = await fetch(proxy.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: withinLimit,
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(await ok.text(), 'served:agy-ext-ok');
+  assert.equal(handle.mock.callCount(), 1);
+  assert.equal(received.length, 0);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+
+  // Oversized external model before request: rejects immediately once model is parsed.
+  const early = http.request(proxy.url, {
+    method: 'POST', path: endpoint,
+    headers: { 'content-type': 'application/json', 'content-length': String(limit + 1024) },
+  });
+  context.after(() => early.destroy());
+  const earlyReady = once(early, 'response');
+  early.write('{"model":"agy-ext-too-big","request":"');
+  const [earlyResponse] = await earlyReady;
+  const earlyChunks = [];
+  for await (const chunk of earlyResponse) earlyChunks.push(chunk);
+  assert.equal(earlyResponse.statusCode, 413);
+  assert.equal(earlyResponse.headers.connection, 'close');
+  assert.deepEqual(JSON.parse(Buffer.concat(earlyChunks)), { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
+
+  // Oversized external model after request (Go protojson field order): rejects at EOF.
+  const lateBody = Buffer.from(`{"request":{"data":"${'b'.repeat(limit + 512)}"},"model":"agy-ext-late"}`);
+  const late = await fetch(proxy.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: lateBody,
+  });
+  assert.equal(late.status, 413);
+  assert.deepEqual(await late.json(), { error: { code: 413, message: 'Request body exceeds the proxy limit' } });
+
+  assert.equal(handle.mock.callCount(), 1);
+  assert.equal(received.length, 0);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === endpoint).statuses, { rejected: 2 });
+  assert.deepEqual(proxy.inventory.snapshot().find(row => row.path === '/agy-lab-external' + endpoint).statuses, { 200: 1 });
+});
+
+test('streams non-JSON and compressed generation requests directly to Google without spooling', async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-direct-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const handle = context.mock.fn((_value, response) => response.end('external'));
+  const { proxy, received } = await fixture(context, (_request, response) => response.end('upstream'), {
+    matches: () => true, handle,
+  }, { maxRequestBody: 512, maxInMemoryRequestBody: 128, spoolDir });
+  const endpoint = '/v1internal:streamGenerateContent';
+
+  const rawBody = Buffer.alloc(2048, 0x5a);
+  const nonJson = await fetch(proxy.url + endpoint, { method: 'POST', body: rawBody });
+  assert.equal(nonJson.status, 200);
+  assert.deepEqual(received[0].body, rawBody);
+
+  const gzBody = Buffer.alloc(2048, 0x1f);
+  const compressed = await fetch(proxy.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'content-encoding': 'gzip' }, body: gzBody,
+  });
+  assert.equal(compressed.status, 200);
+  assert.deepEqual(received[1].body, gzBody);
+  assert.equal(handle.mock.callCount(), 0);
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+});
+
+test('cleans up spooled Google uploads on interrupted upload, early upstream rejection, and proxy close', { timeout: 5000 }, async context => {
+  const spoolDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cloud-spool-cleanup-'));
+  context.after(() => fs.rmSync(spoolDir, { recursive: true, force: true }));
+  const endpoint = '/v1internal:streamGenerateContent';
+
+  // 1. Interrupted upload mid-spool.
+  const { proxy: abortProxy } = await fixture(context, (_request, response) => response.end('upstream'),
+    { matches: () => false }, { maxRequestBody: 512, maxInMemoryRequestBody: 128, spoolDir });
+  const recorded = Promise.withResolvers();
+  const originalRecord = abortProxy.inventory.record.bind(abortProxy.inventory);
+  context.mock.method(abortProxy.inventory, 'record', event => {
+    originalRecord(event);
+    recorded.resolve(event);
+  });
+  const aborted = http.request(abortProxy.url, {
+    method: 'POST', path: endpoint,
+    headers: { 'content-type': 'application/json', expect: '100-continue', 'content-length': '4096' },
+  });
+  const continued = once(aborted, 'continue');
+  aborted.write(`{"request":"${'x'.repeat(256)}`);
+  await continued;
+  aborted.on('error', () => {});
+  aborted.destroy();
+  assert.equal((await recorded.promise).status, 'aborted');
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+
+  // 2. Early upstream 413 while streaming a spooled Google upload.
+  const upstream = http.createServer((request, response) => {
+    request.once('data', () => {
+      response.writeHead(413);
+      response.write('upstream rejected ');
+      setImmediate(() => response.end('spooled upload'));
+    });
+  });
+  const origin = await listen(upstream);
+  const rejectProxy = await startCloudProxy({
+    upstream: origin, external: { matches: () => false },
+    maxRequestBody: 1024, maxInMemoryRequestBody: 256, spoolDir,
+  });
+  context.after(async () => {
+    await rejectProxy.close();
+    upstream.closeAllConnections();
+    await new Promise(resolve => upstream.close(resolve));
+  });
+  const payload = Buffer.from(`{"request":{"data":"${'r'.repeat(65536)}"},"model":"gemini-big"}`);
+  const rejected = await fetch(rejectProxy.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: payload,
+  });
+  assert.equal(rejected.status, 413);
+  assert.equal(await rejected.text(), 'upstream rejected spooled upload');
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
+
+  // 3. proxy.close() while a spooled forward is waiting on a stalled upstream.
+  const arrived = Promise.withResolvers();
+  const stalled = http.createServer(request => {
+    request.once('data', () => arrived.resolve());
+  });
+  const stalledOrigin = await listen(stalled);
+  const closingProxy = await startCloudProxy({
+    upstream: stalledOrigin, external: { matches: () => false },
+    maxRequestBody: 1024, maxInMemoryRequestBody: 256, spoolDir,
+  });
+  context.after(async () => {
+    stalled.closeAllConnections();
+    await new Promise(resolve => stalled.close(resolve));
+  });
+  const pending = fetch(closingProxy.url + endpoint, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: Buffer.from(`{"request":{"data":"${'s'.repeat(4096)}"},"model":"gemini-stalled"}`),
+  }).catch(() => {});
+  await arrived.promise;
+  await closingProxy.close();
+  await pending;
+  assert.deepEqual(fs.readdirSync(spoolDir), []);
 });
 
 for (const streaming of [false, true]) {
@@ -146,7 +348,7 @@ async function interruptedUpload(context, streaming) {
   });
   const path = '/v1internal:streamGenerateContent';
   const request = http.request(proxy.url, {
-    method: 'POST', path, headers: { expect: '100-continue', 'content-length': '1024' },
+    method: 'POST', path, headers: { 'content-type': 'application/json', expect: '100-continue', 'content-length': '1024' },
   });
   const continued = once(request, 'continue');
   request.write('{}');
@@ -215,11 +417,11 @@ test('delivers a complete early upstream rejection before the upload finishes', 
   assert.deepEqual(proxy.inventory.snapshot()[0].statuses, { 413: 1 });
 });
 
-for (const { name, model, prompt, local, skipsParse, streaming } of [
-  { name: 'ordinary Google model', model: 'gemini-large', skipsParse: true },
+for (const { name, model, prompt, local, skipsParse, streaming, recordedModel } of [
+  { name: 'ordinary Google model', model: 'gemini-large', skipsParse: true, recordedModel: 'gemini-large' },
   { name: 'ordinary Google model without an external route', model: 'gemini-large', skipsParse: true, streaming: true },
   { name: 'escaped external model', model: String.raw`\u0061gy-ext-demo`, local: true },
-  { name: 'Google prompt with a Lab prefix', model: 'gemini-large', prompt: 'agy-ext-' },
+  { name: 'Google prompt with a Lab prefix and unicode escape', model: 'gemini-large', prompt: String.raw`\u003c agy-ext-`, skipsParse: true, recordedModel: 'gemini-large' },
 ]) {
   test(`routes a large request with ${name} safely`, async context => {
     const handle = context.mock.fn((_value, response) => response.writeHead(204).end());
@@ -249,7 +451,7 @@ for (const { name, model, prompt, local, skipsParse, streaming } of [
     assert.deepEqual(received[0].body, body);
     const [row] = proxy.inventory.snapshot();
     assert.deepEqual(row.statuses, { 204: 1 });
-    assert.deepEqual(row.models, skipsParse ? {} : { 'gemini-large': 1 });
+    assert.deepEqual(row.models, recordedModel ? { [recordedModel]: 1 } : {});
     assert.equal(row.unparsedJsonRequests, skipsParse ? 1 : undefined);
   });
 }

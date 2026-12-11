@@ -23,4 +23,4 @@ async function readBody(request, limit = MAX_BODY) {
   return Buffer.concat(chunks, size);
 }
 
-module.exports = { readBody, MAX_BODY, MAX_REQUEST_BODY };
+module.exports = { bodyTooLargeError, readBody, MAX_BODY, MAX_REQUEST_BODY };
