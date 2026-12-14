@@ -3,7 +3,7 @@
 import re
 from pathlib import Path
 
-from renderer_roles import IDENT, replace_one
+from renderer_roles import IDENT, compact_helper_js, replace_one
 
 
 def patch_role_catalogue(source):
@@ -88,6 +88,6 @@ def patch_gemini_models(source):
         rf'"Using your Gemini API key"(?=.{{0,1600}}?selectedModel:(?P<selected>{IDENT}),setSelectedModel:)',
         lambda m: f'agyLabKeyBilling({m["selected"]},{m[0]})', "Gemini billing note", flags=re.S,
     )
-    helpers = Path(__file__).with_suffix(".js").read_text(encoding="utf-8")
+    helpers = compact_helper_js(Path(__file__).with_suffix(".js").read_text(encoding="utf-8"))
     return replace_one(source, r'function agyLabParsePick\(value\)', lambda m: helpers + "\n" + m[0],
                        "Gemini catalogue helpers")

@@ -1,10 +1,12 @@
 """Patch the copied language server's bundled renderer at build time."""
 
+import io
 import mmap
 import re
 import shutil
 import struct
 import subprocess
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -93,6 +95,95 @@ def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_s
     return patch_renderer(binary_path, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
 
 
+def compress_renderer(data, limit, *, mem_levels=(7, 8, 6, 9, 5)):
+    """Compress raw DEFLATE payload, trying memLevels that adapt better to large bundles."""
+    best = None
+    for mem_level in mem_levels:
+        compressor = zlib.compressobj(level=9, wbits=-15, memLevel=mem_level)
+        compressed = compressor.compress(data) + compressor.flush()
+        if len(compressed) <= limit:
+            return compressed
+        if best is None or len(compressed) < len(best):
+            best = compressed
+    return best
+
+
+def _repack_embedded_zip(binary, local, central, updated, compressed):
+    """Repack the embedded renderer ZIP in place if main.js alone exceeds its original slot."""
+    local_offset = struct.unpack_from("<I", binary, central + 42)[0]
+    archive_start = local - local_offset
+    end = binary.find(b"PK\x05\x06", central)
+    if end < 0:
+        raise RuntimeError("Embedded renderer ZIP directory is incomplete")
+    central_size, central_offset, comment_len = struct.unpack_from("<IIH", binary, end + 12)
+    if central_size == 0xFFFFFFFF or central_offset == 0xFFFFFFFF:
+        return False
+    archive_end = end + 22 + comment_len
+    archive = bytes(binary[archive_start:archive_end])
+    archive_len = len(archive)
+
+    local_buf = bytearray()
+    central_buf = bytearray()
+    pos = central_offset
+    cd_end = central_offset + central_size
+    updated_crc = zlib.crc32(updated)
+    updated_len = len(updated)
+
+    while pos < cd_end:
+        if archive[pos:pos + 4] != b"PK\x01\x02":
+            raise RuntimeError("Embedded renderer central ZIP entry is malformed")
+        flags, method = struct.unpack_from("<HH", archive, pos + 8)
+        crc, comp_size, raw_size = struct.unpack_from("<III", archive, pos + 16)
+        name_len, extra_len, cmt_len = struct.unpack_from("<HHH", archive, pos + 28)
+        entry_local_offset = struct.unpack_from("<I", archive, pos + 42)[0]
+        if flags & 0x08 or entry_local_offset == 0xFFFFFFFF:
+            return False
+        entry_cd_end = pos + 46 + name_len + extra_len + cmt_len
+        name = archive[pos + 46:pos + 46 + name_len]
+
+        if archive[entry_local_offset:entry_local_offset + 4] != b"PK\x03\x04":
+            raise RuntimeError("Embedded renderer local ZIP entry is malformed")
+        l_name_len, l_extra_len = struct.unpack_from("<HH", archive, entry_local_offset + 26)
+        l_header_end = entry_local_offset + 30 + l_name_len + l_extra_len
+        l_header = bytearray(archive[entry_local_offset:l_header_end])
+        c_header = bytearray(archive[pos:entry_cd_end])
+        payload = archive[l_header_end:l_header_end + comp_size]
+
+        if name == b"main.js":
+            payload = compressed
+            meta = struct.pack("<III", updated_crc, len(payload), updated_len)
+            l_header[14:26] = meta
+            c_header[16:28] = meta
+        elif method == 8 and flags == 0 and comp_size > 0:
+            raw = zlib.decompress(payload, -15)
+            candidate = compress_renderer(raw, comp_size - 1, mem_levels=(7, 8))
+            if len(candidate) < len(payload):
+                payload = candidate
+                meta = struct.pack("<III", crc, len(payload), raw_size)
+                l_header[14:26] = meta
+                c_header[16:28] = meta
+
+        struct.pack_into("<I", c_header, 42, len(local_buf))
+        local_buf.extend(l_header)
+        local_buf.extend(payload)
+        central_buf.extend(c_header)
+        pos = entry_cd_end
+
+    eocd = bytearray(archive[end - archive_start:])
+    needed = len(local_buf) + len(central_buf) + len(eocd)
+    if needed > archive_len:
+        return False
+    slack = archive_len - needed
+    new_central_offset = len(local_buf) + slack
+    struct.pack_into("<II", eocd, 12, len(central_buf), new_central_offset)
+    repacked = bytes(local_buf) + bytes(slack) + bytes(central_buf) + bytes(eocd)
+    with zipfile.ZipFile(io.BytesIO(repacked)) as archive_check:
+        if archive_check.testzip() is not None:
+            raise RuntimeError("Repacked embedded renderer ZIP failed integrity verification")
+    binary[archive_start:archive_end] = repacked
+    return True
+
+
 def patch_renderer(binary_path, *, powertools_scope_bridge=False, local_gemini=False):
     """Patch the embedded renderer in place and return the patched source."""
     with Path(binary_path).open("r+b") as stream:
@@ -101,12 +192,14 @@ def patch_renderer(binary_path, *, powertools_scope_bridge=False, local_gemini=F
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
             patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
             updated = patched.encode("utf-8")
-            compressor = zlib.compressobj(level=9, wbits=-15)
-            compressed = compressor.compress(updated) + compressor.flush()
-            if len(compressed) > size:
-                raise RuntimeError("Patched renderer no longer fits in the language server")
-            metadata = struct.pack("<III", zlib.crc32(updated), len(compressed), len(updated))
-            binary[local + 14:local + 26] = metadata
-            binary[central + 16:central + 28] = metadata
-            binary[data_start:data_start + size] = compressed + bytes(size - len(compressed))
+            compressed = compress_renderer(updated, size)
+            if len(compressed) <= size:
+                metadata = struct.pack("<III", zlib.crc32(updated), len(compressed), len(updated))
+                binary[local + 14:local + 26] = metadata
+                binary[central + 16:central + 28] = metadata
+                binary[data_start:data_start + size] = compressed + bytes(size - len(compressed))
+            elif not _repack_embedded_zip(binary, local, central, updated, compressed):
+                raise RuntimeError(
+                    f"Patched renderer no longer fits in the language server ({len(compressed)} > {size})"
+                )
     return patched

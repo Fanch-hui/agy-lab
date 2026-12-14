@@ -28,11 +28,19 @@ def replace_one(source, pattern, replacement, description, flags=0):
     return patched
 
 
+def compact_helper_js(source):
+    """Strip comment-only lines and indentation without altering JS line breaks."""
+    return "\n".join(
+        stripped for line in source.splitlines()
+        if (stripped := line.strip()) and not stripped.startswith("//")
+    )
+
+
 def patch_picks(source):
     picks = re.findall(rf'(?<![\w$])({IDENT})={IDENT}\.orchestratorModelPicked\b', source)
     if len(picks) != 1:
         raise RuntimeError(f"Unsupported runtime: expected one Orchestrator pick action, found {len(picks)}")
-    helpers = Path(__file__).with_name("orchestrator_picks.js").read_text(encoding="utf-8")
+    helpers = compact_helper_js(Path(__file__).with_name("orchestrator_picks.js").read_text(encoding="utf-8"))
     # The host has finished selecting the app variant, but no window can send yet.
     source = replace_one(
         source,
