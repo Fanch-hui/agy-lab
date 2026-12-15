@@ -19,6 +19,46 @@ function isOpenAIResponses(connection) {
   return !isCompatible(connection) || isGptSpeedConnection(connection);
 }
 
+const MAX_RELAY_CAPABILITIES = 256;
+const relayUnsupportedFields = new Map();
+
+function relayCapabilityKey(connection) {
+  if (!isCompatible(connection) || !connection?.baseUrl || !connection?.model) return undefined;
+  return `${normalizeBaseUrl(connection.baseUrl)}\0${connection.model}`;
+}
+
+function getUnsupportedRelayFields(connection) {
+  const key = relayCapabilityKey(connection);
+  if (!key) return undefined;
+  const entry = relayUnsupportedFields.get(key);
+  if (!entry) return undefined;
+  relayUnsupportedFields.delete(key);
+  relayUnsupportedFields.set(key, entry);
+  return entry;
+}
+
+function rememberUnsupportedRelayFields(connection, fields) {
+  const key = relayCapabilityKey(connection);
+  if (!key || !fields.size) return;
+  const existing = relayUnsupportedFields.get(key);
+  const merged = new Set([...(existing || []), ...fields]);
+  relayUnsupportedFields.delete(key);
+  relayUnsupportedFields.set(key, merged);
+  if (relayUnsupportedFields.size > MAX_RELAY_CAPABILITIES) {
+    relayUnsupportedFields.delete(relayUnsupportedFields.keys().next().value);
+  }
+}
+
+function rejectedOptionalFields(error, sent) {
+  if (error?.httpStatus !== 400 && error?.httpStatus !== 422) return undefined;
+  if (!sent.length) return undefined;
+  const text = String(error.message || '');
+  const matched = [];
+  if (sent.includes('include') && /\binclude\b|encrypted_content/i.test(text)) matched.push('include');
+  if (sent.includes('prompt_cache_key') && /prompt_cache_key/i.test(text)) matched.push('prompt_cache_key');
+  return matched.length ? matched : sent;
+}
+
 function signatureForCall(call) {
   try {
     const metadata = signatureFrom(toolCallSignature(call));
@@ -220,7 +260,7 @@ function toolFields(request, allowedTools) {
 
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,
 // and checkpointed instruction updates to insert at history boundaries.
-function requestFor(connection, request, effort, cache = {}, serviceTier) {
+function requestFor(connection, request, effort, cache = {}, serviceTier, omitFields) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {
@@ -247,8 +287,8 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   // routed via a Responses relay still benefit from prompt_cache_key affinity and encrypted
   // reasoning replay while response parsing stays tolerant of omitted encrypted_content.
   if (isOpenAIResponses(connection)) {
-    payload.include = ['reasoning.encrypted_content'];
-    if (cache.key) payload.prompt_cache_key = cache.key;
+    if (!omitFields?.has('include')) payload.include = ['reasoning.encrypted_content'];
+    if (cache.key && !omitFields?.has('prompt_cache_key')) payload.prompt_cache_key = cache.key;
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {
@@ -283,7 +323,6 @@ async function generateResponses({
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
-  const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
@@ -291,17 +330,50 @@ async function generateResponses({
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
-  const outcome = await requestProviderStream(url, {
-    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, {
-    apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
-  }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
-    openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
-    subscription: isSiwc, providerIdle,
-    callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
-  }));
-  return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+  const remembered = getUnsupportedRelayFields(connection);
+  const stripped = new Set();
+  for (;;) {
+    const omitFields = remembered?.size || stripped.size ? new Set([...(remembered || []), ...stripped]) : undefined;
+    const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier, omitFields);
+    const sentOptional = isCompatible(connection)
+      ? ['include', 'prompt_cache_key'].filter(field => Object.hasOwn(payload, field))
+      : [];
+    let emitted = false;
+    const bufferedFailures = [];
+    try {
+      const outcome = await requestProviderStream(url, {
+        method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
+      }, {
+        apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost,
+        onTransportFailure: sentOptional.length ? failure => bufferedFailures.push(failure) : onTransportFailure,
+        onResponseHeaders,
+        onChunk: async chunk => {
+          emitted = true;
+          return onChunk(chunk);
+        },
+        canRetryStream, streamRetries, streamRetryDelay,
+      }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
+        openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
+        subscription: isSiwc, providerIdle,
+        callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
+      }));
+      for (const failure of bufferedFailures) onTransportFailure?.(failure);
+      if (stripped.size) rememberUnsupportedRelayFields(connection, stripped);
+      return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+    } catch (error) {
+      const rejected = !emitted && !signal?.aborted ? rejectedOptionalFields(error, sentOptional) : undefined;
+      if (!rejected) {
+        for (const failure of bufferedFailures) onTransportFailure?.(failure);
+        throw error;
+      }
+      for (const failure of bufferedFailures) {
+        if (failure.stage !== 'http_response' || (failure.httpStatus !== 400 && failure.httpStatus !== 422)) {
+          onTransportFailure?.(failure);
+        }
+      }
+      for (const field of rejected) stripped.add(field);
+    }
+  }
 }
 
 module.exports = { generateResponses, requestFor };

@@ -402,7 +402,7 @@ async function httpError(response, apiKey, formatError, signal) {
     ? formatError(body, response.status)
     : new Error(`Model provider returned HTTP ${response.status}`);
   const problem = typeof body === 'string' ? plainTextProblem(body) : body;
-  return withProviderDetails(error, response, problem, apiKey);
+  return Object.assign(withProviderDetails(error, response, problem, apiKey), { httpStatus: response.status });
 }
 
 async function requestProviderStream(url, init, {

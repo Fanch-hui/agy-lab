@@ -1044,3 +1044,99 @@ test('sends prompt_cache_key, encrypted reasoning include, session-id, and canon
     { type: 'function_call_output', call_id: 'call_relay', output: '{"c":3,"d":4}' },
   ]);
 });
+
+test('retries without rejected optional OpenAI fields on compatible relays and caches capability per endpoint', async context => {
+  const okReply = text => Response.json({
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+  });
+  const reject = (status, error) => new Response(JSON.stringify({ error }), {
+    status, headers: { 'content-type': 'application/json' },
+  });
+  const req = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+
+  // 1. Relay rejects `include` only -> keeps `prompt_cache_key` and remembers on next turn.
+  await context.test('strips only include when error names include', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.include) return reject(400, { param: 'include', message: 'Unsupported field: include' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://no-include.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await generateResponses({ connection, request: req, cache: { key: 'k1' }, onChunk() {} });
+    await generateResponses({ connection, request: req, cache: { key: 'k1' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[0].prompt_cache_key, 'k1');
+    assert.equal(sent[1].include, undefined);
+    assert.equal(sent[1].prompt_cache_key, 'k1');
+    assert.equal(sent[2].include, undefined);
+    assert.equal(sent[2].prompt_cache_key, 'k1');
+  });
+
+  // 2. Relay rejects `prompt_cache_key` only (HTTP 422) -> keeps `include` and remembers.
+  await context.test('strips only prompt_cache_key when 422 names prompt_cache_key', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.prompt_cache_key) return reject(422, { message: 'Extra inputs are not permitted: prompt_cache_key' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://no-cache-key.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await generateResponses({ connection, request: req, cache: { key: 'k2' }, onChunk() {} });
+    await generateResponses({ connection, request: req, cache: { key: 'k2' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1].prompt_cache_key, undefined);
+    assert.deepEqual(sent[1].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[2].prompt_cache_key, undefined);
+    assert.deepEqual(sent[2].include, ['reasoning.encrypted_content']);
+  });
+
+  // 3. Generic HTTP 400 -> strips both optional fields, succeeds, and remembers.
+  await context.test('strips all optional OpenAI fields on generic 400 and caches after success', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.include || body.prompt_cache_key) return reject(400, { message: 'Invalid request payload' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://strict-generic.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await generateResponses({ connection, request: req, cache: { key: 'k3' }, onChunk() {} });
+    await generateResponses({ connection, request: req, cache: { key: 'k3' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1].include, undefined);
+    assert.equal(sent[1].prompt_cache_key, undefined);
+    assert.equal(sent[2].include, undefined);
+    assert.equal(sent[2].prompt_cache_key, undefined);
+  });
+
+  // 4. Unrelated 400 (still fails after strip) does NOT poison cache; 401 does NOT retry.
+  await context.test('does not poison cache on unrelated 400 and does not retry on 401', async t => {
+    const sent = [];
+    let mode = 'bad_request';
+    mockUpstream(t, (_url, init) => {
+      sent.push(JSON.parse(init.body));
+      if (mode === 'bad_request') return reject(400, { code: 'context_length_exceeded', message: 'Too many tokens' });
+      if (mode === 'auth') return reject(401, { message: 'Invalid API key' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://unrelated-400.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await assert.rejects(generateResponses({ connection, request: req, cache: { key: 'k4' }, onChunk() {} }), /context_length_exceeded/);
+    assert.equal(sent.length, 2);
+
+    mode = 'auth';
+    await assert.rejects(generateResponses({ connection, request: req, cache: { key: 'k4' }, onChunk() {} }), /HTTP 401/);
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent[2].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[2].prompt_cache_key, 'k4');
+
+    mode = 'ok';
+    await generateResponses({ connection, request: req, cache: { key: 'k4' }, onChunk() {} });
+    assert.deepEqual(sent[3].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[3].prompt_cache_key, 'k4');
+  });
+});
