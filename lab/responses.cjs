@@ -21,6 +21,44 @@ function isOpenAIResponses(connection) {
 
 const MAX_RELAY_CAPABILITIES = 256;
 const relayUnsupportedFields = new Map();
+const MAX_TURN_STATES = 256;
+const MAX_TURN_STATE_LENGTH = 8192;
+const turnStates = new Map();
+
+function turnStateKey(connection, cache) {
+  const session = cache?.session;
+  if (!session || !isOpenAIResponses(connection) || !connection?.model) return undefined;
+  const endpoint = connection.authType === 'siwc'
+    ? SIWC_RESOURCE_URL
+    : (connection.baseUrl ? normalizeBaseUrl(connection.baseUrl) : undefined);
+  if (!endpoint) return undefined;
+  return `${endpoint}\0${connection.model}\0${session}`;
+}
+
+function getTurnState(connection, cache) {
+  const key = turnStateKey(connection, cache);
+  if (!key) return undefined;
+  const value = turnStates.get(key);
+  if (!value) return undefined;
+  turnStates.delete(key);
+  turnStates.set(key, value);
+  return value;
+}
+
+function rememberTurnState(connection, cache, headers, status) {
+  if (!Number.isInteger(status) || status < 200 || status >= 300) return;
+  const key = turnStateKey(connection, cache);
+  if (!key) return;
+  const raw = headers?.get?.('x-codex-turn-state');
+  if (typeof raw !== 'string') return;
+  const value = raw.trim();
+  if (!value || value.length > MAX_TURN_STATE_LENGTH || /[\r\n]/.test(value)) return;
+  turnStates.delete(key);
+  turnStates.set(key, value);
+  if (turnStates.size > MAX_TURN_STATES) {
+    turnStates.delete(turnStates.keys().next().value);
+  }
+}
 
 function relayCapabilityKey(connection) {
   if (!isCompatible(connection) || !connection?.baseUrl || !connection?.model) return undefined;
@@ -287,8 +325,9 @@ function requestFor(connection, request, effort, cache = {}, serviceTier, omitFi
   // routed via a Responses relay still benefit from prompt_cache_key affinity and encrypted
   // reasoning replay while response parsing stays tolerant of omitted encrypted_content.
   if (isOpenAIResponses(connection)) {
+    const cacheKey = isCompatible(connection) ? (cache.session || cache.key) : cache.key;
     if (!omitFields?.has('include')) payload.include = ['reasoning.encrypted_content'];
-    if (cache.key && !omitFields?.has('prompt_cache_key')) payload.prompt_cache_key = cache.key;
+    if (cacheKey && !omitFields?.has('prompt_cache_key')) payload.prompt_cache_key = cacheKey;
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {
@@ -328,6 +367,8 @@ async function generateResponses({
     accept: 'text/event-stream',
     ...clientHeaders(connection, generationSession(connection, cache?.session)),
   };
+  const turnState = getTurnState(connection, cache);
+  if (turnState) headers['x-codex-turn-state'] = turnState;
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
   const remembered = getUnsupportedRelayFields(connection);
@@ -346,7 +387,10 @@ async function generateResponses({
       }, {
         apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost,
         onTransportFailure: sentOptional.length ? failure => bufferedFailures.push(failure) : onTransportFailure,
-        onResponseHeaders,
+        onResponseHeaders: (responseHeaders, status) => {
+          rememberTurnState(connection, cache, responseHeaders, status);
+          onResponseHeaders?.(responseHeaders, status);
+        },
         onChunk: async chunk => {
           emitted = true;
           return onChunk(chunk);

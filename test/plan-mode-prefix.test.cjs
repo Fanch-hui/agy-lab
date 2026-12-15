@@ -443,6 +443,8 @@ test('OpenAI Responses relays preserve cache affinity, encrypted include, and pr
   assert.deepEqual(first.payload.include, ['reasoning.encrypted_content']);
   assert.deepEqual(third.payload.include, ['reasoning.encrypted_content']);
   assert.equal(first.headers['session-id'], first.headers['x-session-id']);
+  assert.equal(first.headers.session_id, first.headers['x-session-id']);
+  assert.equal(first.payload.prompt_cache_key, first.headers.session_id);
   assert.equal(third.headers['session-id'], first.headers['session-id']);
   assert.equal(third.result.stabilityResetReason, undefined);
   assert.equal(third.result.matchedPrefixCount, secondContents.length);

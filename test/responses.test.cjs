@@ -1034,8 +1034,9 @@ test('sends prompt_cache_key, encrypted reasoning include, session-id, and canon
 
   assert.equal(sent[0].url, 'https://relay.example/v1/responses');
   assert.deepEqual(sent[0].body.include, ['reasoning.encrypted_content']);
-  assert.equal(sent[0].body.prompt_cache_key, 'agy-lab-cache');
+  assert.equal(sent[0].body.prompt_cache_key, 'agy-lab-session');
   assert.equal(sent[0].headers['session-id'], 'agy-lab-session');
+  assert.equal(sent[0].headers.session_id, 'agy-lab-session');
   assert.equal(sent[0].headers['x-session-id'], 'agy-lab-session');
   assert.equal(JSON.stringify(sent[1].body.input.slice(0, sent[0].body.input.length)), JSON.stringify(sent[0].body.input));
   assert.deepEqual(sent[1].body.input.slice(sent[0].body.input.length), [
@@ -1139,4 +1140,34 @@ test('retries without rejected optional OpenAI fields on compatible relays and c
     assert.deepEqual(sent[3].include, ['reasoning.encrypted_content']);
     assert.equal(sent[3].prompt_cache_key, 'k4');
   });
+});
+
+test('echoes x-codex-turn-state per session on OpenAI Responses relays and isolates other sessions', async context => {
+  const seenHeaders = [];
+  const replyHeaders = [
+    { 'x-codex-turn-state': 'turn-state-1' },
+    { 'x-codex-turn-state': 'turn-state-2' },
+    {},
+    { 'x-codex-turn-state': 'turn-state-other' },
+  ];
+  mockUpstream(context, (_url, init) => {
+    seenHeaders.push(init.headers);
+    const headers = replyHeaders.shift() || {};
+    return new Response(JSON.stringify({
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+    }), { status: 200, headers: { 'content-type': 'application/json', ...headers } });
+  });
+  const connection = { baseUrl: 'https://turn-state.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+  const req = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-b' }, onChunk() {} });
+
+  assert.equal(seenHeaders[0]['x-codex-turn-state'], undefined);
+  assert.equal(seenHeaders[1]['x-codex-turn-state'], 'turn-state-1');
+  assert.equal(seenHeaders[2]['x-codex-turn-state'], 'turn-state-2');
+  assert.equal(seenHeaders[3]['x-codex-turn-state'], undefined);
 });

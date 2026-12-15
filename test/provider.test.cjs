@@ -343,9 +343,9 @@ test('names Lab and the conversation to third parties, and keeps the subscriptio
   assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, 'agy-lab-s'), { 'session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://chatgpt.com/backend-api/codex', authType: 'siwc' }, undefined), {});
   assert.deepEqual(clientHeaders({ baseUrl: 'https://relay.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' }, 'agy-lab-s'),
-    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'session-id': 'agy-lab-s' });
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'session-id': 'agy-lab-s', session_id: 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://relay.example/v1', model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, 'agy-lab-s'),
-    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'session-id': 'agy-lab-s' });
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'session-id': 'agy-lab-s', session_id: 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://relay.example/v1', model: 'glm-5.3', wireApi: 'responses' }, 'agy-lab-s'),
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://relay.example/v1', model: 'gpt-6.3-astra' }, 'agy-lab-s'),
