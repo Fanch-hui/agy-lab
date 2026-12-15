@@ -4,13 +4,19 @@ const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory } = require('./provider-wire.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
-const { requestServiceTier } = require('./subscription-speed.cjs');
+const { isGptSpeedConnection, requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
 function isCompatible(connection) {
   return connection.wireApi === 'responses';
+}
+
+// OpenAI models served over a Responses relay (such as New API) share OpenAI's prompt-cache
+// routing (`prompt_cache_key`) and encrypted reasoning replay (`reasoning.encrypted_content`).
+function isOpenAIResponses(connection) {
+  return !isCompatible(connection) || isGptSpeedConnection(connection);
 }
 
 function signatureForCall(call) {
@@ -135,7 +141,7 @@ function consumeMergedPrefix(input, content, signatures) {
   return consumePrefixText(input, content, messages);
 }
 
-function subscriptionToolJson(value) {
+function canonicalToolJson(value) {
   // The host can rebuild structured tool objects in a different key order on a later turn.
   return JSON.stringify(orderedJsonObject(value));
 }
@@ -223,7 +229,7 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   // Other providers may not accept developer messages after the history.
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
   const isSiwc = connection.authType === 'siwc';
-  const messages = messagesFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
+  const messages = messagesFor(request, cache.historyUpdates, updateRole, canonicalToolJson);
   const input = inputFor(messages);
   const tools = toolFields(request, cache.allowedTools);
   const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
@@ -237,9 +243,10 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (singleToolCall && !isCompatible(connection)) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
-  // they return is still replayed with the corresponding tool call.
-  if (!isCompatible(connection)) {
+  // Non-OpenAI compatible gateways may reject OpenAI's optional request fields. OpenAI models
+  // routed via a Responses relay still benefit from prompt_cache_key affinity and encrypted
+  // reasoning replay while response parsing stays tolerant of omitted encrypted_content.
+  if (isOpenAIResponses(connection)) {
     payload.include = ['reasoning.encrypted_content'];
     if (cache.key) payload.prompt_cache_key = cache.key;
   }

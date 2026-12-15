@@ -983,3 +983,64 @@ test('attaches response modelVersion and responseId across Responses SSE and JSO
     assert.equal(Object.hasOwn(chunk, 'responseId'), false);
   }
 });
+
+test('sends prompt_cache_key, encrypted reasoning include, session-id, and canonical tool JSON to OpenAI Responses relays', async context => {
+  const sent = [];
+  const privateReasoning = { id: 'rs_relay', type: 'reasoning', summary: [], encrypted_content: 'relay-encrypted' };
+  const providerCall = {
+    id: 'fc_relay', type: 'function_call', call_id: 'call_relay', name: 'read_file', arguments: '{ "z": 1, "a": 2 }',
+  };
+  mockUpstream(context, async (url, init) => {
+    sent.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+    if (sent.length === 1) {
+      return Response.json({ status: 'completed', output: [
+        { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: 'skip plain' }] },
+        privateReasoning,
+        providerCall,
+      ] });
+    }
+    return Response.json({ status: 'completed', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done' }] },
+    ] });
+  });
+  const connection = { baseUrl: 'https://relay.example/v1', model: 'openai/gpt-6.3-astra', wireApi: 'responses', apiKey: 'k' };
+  const tools = [{ functionDeclarations: [{ name: 'read_file' }] }];
+  const history = (args, response) => [
+    { role: 'user', parts: [{ text: 'Inspect.' }] },
+    { role: 'model', parts: [{ functionCall: { name: 'read_file', args } }] },
+    { role: 'model', parts: [{ functionResponse: { name: 'read_file', response } }] },
+  ];
+  const chunks = [];
+  await generateResponses({
+    connection,
+    request: { tools, contents: history({ z: 1, a: 2 }, { b: 'y', a: 'x' }) },
+    cache: { key: 'agy-lab-cache', session: 'agy-lab-session' },
+    onChunk: chunk => chunks.push(chunk),
+  });
+  const callPart = replyParts(chunks).find(part => part.functionCall);
+  assert.ok(callPart.thoughtSignature);
+  delete callPart.functionCall.id;
+
+  await generateResponses({
+    connection,
+    request: { tools, contents: [
+      ...history({ a: 2, z: 1 }, { a: 'x', b: 'y' }),
+      { role: 'model', parts: [callPart] },
+      { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { d: 4, c: 3 } } }] },
+    ] },
+    cache: { key: 'agy-lab-cache', session: 'agy-lab-session' },
+    onChunk() {},
+  });
+
+  assert.equal(sent[0].url, 'https://relay.example/v1/responses');
+  assert.deepEqual(sent[0].body.include, ['reasoning.encrypted_content']);
+  assert.equal(sent[0].body.prompt_cache_key, 'agy-lab-cache');
+  assert.equal(sent[0].headers['session-id'], 'agy-lab-session');
+  assert.equal(sent[0].headers['x-session-id'], 'agy-lab-session');
+  assert.equal(JSON.stringify(sent[1].body.input.slice(0, sent[0].body.input.length)), JSON.stringify(sent[0].body.input));
+  assert.deepEqual(sent[1].body.input.slice(sent[0].body.input.length), [
+    privateReasoning,
+    providerCall,
+    { type: 'function_call_output', call_id: 'call_relay', output: '{"c":3,"d":4}' },
+  ]);
+});

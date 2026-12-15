@@ -11,6 +11,7 @@ const { withProviderDetails } = require('./model-provider-error.cjs');
 const { sseData, responseFrames } = require('./provider-stream.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 const { isLoopbackHost } = require('./proxy-config.cjs');
+const { isGptSpeedConnection } = require('./subscription-speed.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
@@ -487,6 +488,7 @@ function isOpencodeUrl(baseUrl) {
 // Headers that say who calls and which conversation a call belongs to. `session` is a hash,
 // never the language server's own session ID. The subscription keeps its own client headers.
 // `x-session-id` lets gateways keep a conversation on one account and group its usage;
+// OpenAI Responses relays (such as New API's codex pass-through rules) forward `session-id`;
 // xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`;
 // OpenCode Go requires `x-opencode-session` on conversation requests for routing and caching.
 function clientHeaders(connection, session) {
@@ -494,6 +496,7 @@ function clientHeaders(connection, session) {
   const headers = { 'user-agent': USER_AGENT };
   if (!session) return headers;
   headers['x-session-id'] = session;
+  if (connection.wireApi === 'responses' && isGptSpeedConnection(connection)) headers['session-id'] = session;
   const url = new URL(connection.baseUrl);
   if (url.origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
   if (isOpencodeUrl(url)) headers['x-opencode-session'] = session;
