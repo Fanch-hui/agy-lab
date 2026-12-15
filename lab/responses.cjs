@@ -1,5 +1,6 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory } = require('./provider-wire.cjs');
@@ -25,14 +26,21 @@ const MAX_TURN_STATES = 256;
 const MAX_TURN_STATE_LENGTH = 8192;
 const turnStates = new Map();
 
+function routeIdentity(connection) {
+  if (!connection?.model) return undefined;
+  if (connection.authType === 'siwc') {
+    return `siwc:${connection.id || ''}:${connection.siwcAccountId || ''}:${connection.model}`;
+  }
+  if (!connection.baseUrl) return undefined;
+  const identity = [connection.id || '', normalizeBaseUrl(connection.baseUrl), connection.model, connection.apiKey || ''];
+  return `api:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
+}
+
 function turnStateKey(connection, cache) {
   const session = cache?.session;
-  if (!session || !isOpenAIResponses(connection) || !connection?.model) return undefined;
-  const endpoint = connection.authType === 'siwc'
-    ? SIWC_RESOURCE_URL
-    : (connection.baseUrl ? normalizeBaseUrl(connection.baseUrl) : undefined);
-  if (!endpoint) return undefined;
-  return `${endpoint}\0${connection.model}\0${session}`;
+  if (!session || !isOpenAIResponses(connection)) return undefined;
+  const route = routeIdentity(connection);
+  return route ? `${route}\0${session}` : undefined;
 }
 
 function getTurnState(connection, cache) {
@@ -61,8 +69,8 @@ function rememberTurnState(connection, cache, headers, status) {
 }
 
 function relayCapabilityKey(connection) {
-  if (!isCompatible(connection) || !connection?.baseUrl || !connection?.model) return undefined;
-  return `${normalizeBaseUrl(connection.baseUrl)}\0${connection.model}`;
+  if (!isCompatible(connection)) return undefined;
+  return routeIdentity(connection);
 }
 
 function getUnsupportedRelayFields(connection) {

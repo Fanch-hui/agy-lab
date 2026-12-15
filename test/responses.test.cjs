@@ -1140,6 +1140,31 @@ test('retries without rejected optional OpenAI fields on compatible relays and c
     assert.deepEqual(sent[3].include, ['reasoning.encrypted_content']);
     assert.equal(sent[3].prompt_cache_key, 'k4');
   });
+
+  // 5. Same URL + model with different API keys / connection routes stay isolated.
+  await context.test('isolates relay capability cache per credential route', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      const auth = init.headers.authorization;
+      sent.push({ auth, body });
+      if (auth === 'Bearer key-restricted' && (body.include || body.prompt_cache_key)) {
+        return reject(400, { message: 'Unsupported optional fields for this channel' });
+      }
+      return okReply('ok');
+    });
+    const base = { baseUrl: 'https://shared-relay.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    const restricted = { ...base, id: 'conn-a', apiKey: 'key-restricted' };
+    const full = { ...base, id: 'conn-b', apiKey: 'key-full' };
+    await generateResponses({ connection: restricted, request: req, cache: { key: 'ka' }, onChunk() {} });
+    await generateResponses({ connection: restricted, request: req, cache: { key: 'ka' }, onChunk() {} });
+    await generateResponses({ connection: full, request: req, cache: { key: 'kb' }, onChunk() {} });
+    assert.equal(sent.length, 4);
+    assert.equal(sent[2].body.include, undefined);
+    assert.equal(sent[2].body.prompt_cache_key, undefined);
+    assert.deepEqual(sent[3].body.include, ['reasoning.encrypted_content']);
+    assert.equal(sent[3].body.prompt_cache_key, 'kb');
+  });
 });
 
 test('echoes x-codex-turn-state per session on OpenAI Responses relays and isolates other sessions', async context => {
@@ -1158,16 +1183,19 @@ test('echoes x-codex-turn-state per session on OpenAI Responses relays and isola
       output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
     }), { status: 200, headers: { 'content-type': 'application/json', ...headers } });
   });
-  const connection = { baseUrl: 'https://turn-state.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+  const connection = { baseUrl: 'https://turn-state.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses', apiKey: 'key-a' };
+  const otherKey = { ...connection, apiKey: 'key-b' };
   const req = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
 
   await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
   await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
   await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
   await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-b' }, onChunk() {} });
+  await generateResponses({ connection: otherKey, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
 
   assert.equal(seenHeaders[0]['x-codex-turn-state'], undefined);
   assert.equal(seenHeaders[1]['x-codex-turn-state'], 'turn-state-1');
   assert.equal(seenHeaders[2]['x-codex-turn-state'], 'turn-state-2');
   assert.equal(seenHeaders[3]['x-codex-turn-state'], undefined);
+  assert.equal(seenHeaders[4]['x-codex-turn-state'], undefined);
 });
