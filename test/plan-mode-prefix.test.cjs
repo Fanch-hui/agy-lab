@@ -437,6 +437,7 @@ test('OpenAI Responses relays preserve cache affinity, encrypted include, and pr
   thirdReq.systemInstruction = { parts: [{ text: fullSystem.slice(0, 40) }, { text: fullSystem.slice(40) }] };
   const third = await send(thirdReq);
 
+  assert.equal(first.payload.input[0].role, 'developer');
   assert.match(first.payload.prompt_cache_key, /^agy-lab-[0-9a-f]+$/);
   assert.equal(second.payload.prompt_cache_key, first.payload.prompt_cache_key);
   assert.equal(third.payload.prompt_cache_key, first.payload.prompt_cache_key);

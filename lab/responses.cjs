@@ -102,6 +102,7 @@ function rejectedOptionalFields(error, sent) {
   const matched = [];
   if (sent.includes('include') && /\binclude\b|encrypted_content/i.test(text)) matched.push('include');
   if (sent.includes('prompt_cache_key') && /prompt_cache_key/i.test(text)) matched.push('prompt_cache_key');
+  if (sent.includes('developer_role') && /\bdeveloper\b|\brole\b/i.test(text)) matched.push('developer_role');
   return matched.length ? matched : sent;
 }
 
@@ -320,6 +321,12 @@ function requestFor(connection, request, effort, cache = {}, serviceTier, omitFi
   const tools = toolFields(request, cache.allowedTools);
   const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
   if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
+  // Codex/ChatGPT-backed relays hoist `role: 'system'` into top-level `instructions`, which
+  // GPT-6.2+ never caches; keeping the leading prompt as `role: 'developer'` keeps it cacheable.
+  if (isCompatible(connection) && isGptSpeedConnection(connection) &&
+      input[0]?.role === 'system' && !omitFields?.has('developer_role')) {
+    input[0] = { ...input[0], role: 'developer' };
+  }
   const payload = {
     model: connection.model,
     input,
@@ -384,9 +391,10 @@ async function generateResponses({
   for (;;) {
     const omitFields = remembered?.size || stripped.size ? new Set([...(remembered || []), ...stripped]) : undefined;
     const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier, omitFields);
-    const sentOptional = isCompatible(connection)
-      ? ['include', 'prompt_cache_key'].filter(field => Object.hasOwn(payload, field))
-      : [];
+    const sentOptional = isCompatible(connection) ? [
+      ...['include', 'prompt_cache_key'].filter(field => Object.hasOwn(payload, field)),
+      ...(request.systemInstruction?.parts?.length && payload.input[0]?.role === 'developer' ? ['developer_role'] : []),
+    ] : [];
     let emitted = false;
     const bufferedFailures = [];
     try {

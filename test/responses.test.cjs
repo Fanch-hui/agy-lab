@@ -1165,6 +1165,28 @@ test('retries without rejected optional OpenAI fields on compatible relays and c
     assert.deepEqual(sent[3].body.include, ['reasoning.encrypted_content']);
     assert.equal(sent[3].body.prompt_cache_key, 'kb');
   });
+
+  // 6. Relay rejects leading `developer` role -> falls back to `system` while keeping cache key and include.
+  await context.test('falls back from leading developer role to system role when a relay rejects developer', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.input[0]?.role === 'developer') return reject(400, { param: 'input.0.role', message: 'Unsupported role: developer' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://no-developer-role.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    const sysReq = { systemInstruction: { parts: [{ text: 'System rules.' }] }, contents: req.contents };
+    await generateResponses({ connection, request: sysReq, cache: { key: 'k5', session: 's5' }, onChunk() {} });
+    await generateResponses({ connection, request: sysReq, cache: { key: 'k5', session: 's5' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[0].input[0].role, 'developer');
+    assert.equal(sent[1].input[0].role, 'system');
+    assert.equal(sent[1].prompt_cache_key, 's5');
+    assert.deepEqual(sent[1].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[2].input[0].role, 'system');
+    assert.equal(sent[2].prompt_cache_key, 's5');
+  });
 });
 
 test('echoes x-codex-turn-state per session on OpenAI Responses relays and isolates other sessions', async context => {
