@@ -5,9 +5,9 @@ const { digest } = require('./prefix-shape.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 const { modelThoughtKind, plainSystemInstructionText } = require('./provider-wire.cjs');
 
-function paragraphs(instruction, subscription) {
+function paragraphs(instruction, canonicalResponses) {
   const parts = instruction?.parts || [];
-  const joined = subscription ? plainSystemInstructionText(parts) : undefined;
+  const joined = canonicalResponses ? plainSystemInstructionText(parts) : undefined;
   const text = joined ?? parts.map(part => part.text || '').join('\n\n');
   return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim());
 }
@@ -107,7 +107,7 @@ function orderedFields(value) {
   return Object.fromEntries(keys.sort().map(key => [key, value[key]]));
 }
 
-function subscriptionPart(part) {
+function canonicalResponsesPart(part) {
   if (part.functionCall) {
     const { functionCall } = part;
     return orderedFields({
@@ -124,16 +124,16 @@ function subscriptionPart(part) {
   return orderedFields(part);
 }
 
-function subscriptionItem(item) {
+function canonicalResponsesItem(item) {
   const parts = item.parts?.filter(part =>
     item.role !== 'model' || part.functionCall || part.functionResponse || !modelThoughtKind(part));
   // Keep the host's content boundaries for instruction updates. Responses ignores standalone
   // model thoughts and replays encrypted reasoning only from signatures on tool calls.
-  return orderedFields({ ...item, parts: parts?.map(subscriptionPart) });
+  return orderedFields({ ...item, parts: parts?.map(canonicalResponsesPart) });
 }
 
-function contentHashes(contents, subscription) {
-  return contents.map(item => digest(subscription ? subscriptionItem(item) : item));
+function contentHashes(contents, canonicalResponses) {
+  return contents.map(item => digest(canonicalResponses ? canonicalResponsesItem(item) : item));
 }
 
 function commonPrefixLength(previous, current) {
@@ -226,7 +226,7 @@ function prepareCheckpoint(session, systemInstruction, length, keyAt, current, m
 }
 
 function prepareInstructions(session, request, {
-  planTools, unavailableFor, subscription, isCheckpoint, hashes,
+  planTools, unavailableFor, subscription, canonicalResponses = subscription, isCheckpoint, hashes,
 }) {
   const { systemInstruction, contents = [] } = request;
   const length = contents.length;
@@ -236,10 +236,10 @@ function prepareInstructions(session, request, {
       diagnostics: { contentsCount: length },
     };
   }
-  hashes ??= contentHashes(contents, subscription);
+  hashes ??= contentHashes(contents, canonicalResponses);
   const matchedPrefixCount = session.lastHashes ? commonPrefixLength(session.lastHashes, hashes) : undefined;
   const keyAt = size => digest(hashes.slice(0, size));
-  const current = { paragraphs: paragraphs(systemInstruction, subscription) };
+  const current = { paragraphs: paragraphs(systemInstruction, canonicalResponses) };
   if (isCheckpoint && session.history) {
     current.unavailable = unavailableFor(true);
     return prepareCheckpoint(session, systemInstruction, length, keyAt, current, matchedPrefixCount);

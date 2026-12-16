@@ -33,4 +33,7 @@ function requestServiceTier(connection, selection) {
   return subscriptionSpeed(selection)?.requestTier;
 }
 
-module.exports = { SUBSCRIPTION_SPEEDS, RESPONSE_SERVICE_TIERS, subscriptionSpeed, speedsFor, supportsSpeed, requestServiceTier };
+module.exports = {
+  SUBSCRIPTION_SPEEDS, RESPONSE_SERVICE_TIERS, isGptSpeedConnection,
+  subscriptionSpeed, speedsFor, supportsSpeed, requestServiceTier,
+};

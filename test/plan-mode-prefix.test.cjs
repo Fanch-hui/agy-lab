@@ -405,3 +405,50 @@ test('the OpenAI API checkpoint ignores a later title request with the same cont
   assert.equal(checkpoint.payload.tool_choice, 'none');
   assert.equal(checkpoint.result.matchedPrefixCount, contents.length);
 });
+
+test('OpenAI Responses relays preserve cache affinity, encrypted include, and prefix stability across host reordering', async t => {
+  const send = outboundRequests(t, {
+    id: 'relay-gpt', model: 'gpt-6.3-astra', baseUrl: 'https://relay.example/v1', wireApi: 'responses',
+    effortOverride: ['high'],
+  });
+  const baseContents = [
+    message('user', 'Review the project.'),
+    { role: 'model', parts: [{ functionCall: { id: 'call-1', name: 'read_file', args: { path: 'a.js', end: 50 } } }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'call-1', name: 'read_file', response: { z: 1, a: 2 } } }] },
+  ];
+  const first = await send(requestForMode('execute', baseContents, 'relay-session'));
+  const secondContents = [...baseContents, message('user', 'Switch to plan mode.')];
+  const second = await send(requestForMode('plan', secondContents, 'relay-session'));
+
+  // Host reorders tool JSON keys, inserts ignored standalone thought parts, and refragments system text.
+  const reordered = [
+    baseContents[0],
+    { role: 'model', parts: [
+      { thought: true, text: 'Ignored standalone thought.' },
+      { functionCall: { args: { end: 50, path: 'a.js' }, name: 'read_file', id: 'call-1' } },
+    ] },
+    { role: 'model', parts: [{ functionResponse: { response: { a: 2, z: 1 }, name: 'read_file', id: 'call-1' } }] },
+    secondContents[3],
+    message('model', 'Plan ready.'),
+    message('user', 'Proceed.'),
+  ];
+  const thirdReq = requestForMode('plan', reordered, 'relay-session');
+  const fullSystem = thirdReq.systemInstruction.parts[0].text;
+  thirdReq.systemInstruction = { parts: [{ text: fullSystem.slice(0, 40) }, { text: fullSystem.slice(40) }] };
+  const third = await send(thirdReq);
+
+  assert.equal(first.payload.input[0].role, 'developer');
+  assert.match(first.payload.prompt_cache_key, /^agy-lab-[0-9a-f]+$/);
+  assert.equal(second.payload.prompt_cache_key, first.payload.prompt_cache_key);
+  assert.equal(third.payload.prompt_cache_key, first.payload.prompt_cache_key);
+  assert.deepEqual(first.payload.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(third.payload.include, ['reasoning.encrypted_content']);
+  assert.equal(first.headers['session-id'], first.headers['x-session-id']);
+  assert.equal(first.headers.session_id, first.headers['x-session-id']);
+  assert.equal(first.payload.prompt_cache_key, first.headers.session_id);
+  assert.equal(third.headers['session-id'], first.headers['session-id']);
+  assert.equal(third.result.stabilityResetReason, undefined);
+  assert.equal(third.result.matchedPrefixCount, secondContents.length);
+  assert.equal(third.result.systemUpdate, false);
+  assert.equal(JSON.stringify(third.payload.input.slice(0, second.payload.input.length)), JSON.stringify(second.payload.input));
+});

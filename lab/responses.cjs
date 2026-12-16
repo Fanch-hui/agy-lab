@@ -1,16 +1,109 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory } = require('./provider-wire.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
-const { requestServiceTier } = require('./subscription-speed.cjs');
+const { isGptSpeedConnection, requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
 function isCompatible(connection) {
   return connection.wireApi === 'responses';
+}
+
+// OpenAI models served over a Responses relay (such as New API) share OpenAI's prompt-cache
+// routing (`prompt_cache_key`) and encrypted reasoning replay (`reasoning.encrypted_content`).
+function isOpenAIResponses(connection) {
+  return !isCompatible(connection) || isGptSpeedConnection(connection);
+}
+
+const MAX_RELAY_CAPABILITIES = 256;
+const relayUnsupportedFields = new Map();
+const MAX_TURN_STATES = 256;
+const MAX_TURN_STATE_LENGTH = 8192;
+const turnStates = new Map();
+
+function routeIdentity(connection) {
+  if (!connection?.model) return undefined;
+  if (connection.authType === 'siwc') {
+    return `siwc:${connection.id || ''}:${connection.siwcAccountId || ''}:${connection.model}`;
+  }
+  if (!connection.baseUrl) return undefined;
+  const identity = [connection.id || '', normalizeBaseUrl(connection.baseUrl), connection.model, connection.apiKey || ''];
+  return `api:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
+}
+
+function turnStateKey(connection, cache) {
+  const session = cache?.session;
+  if (!session || !isOpenAIResponses(connection)) return undefined;
+  const route = routeIdentity(connection);
+  return route ? `${route}\0${session}` : undefined;
+}
+
+function getTurnState(connection, cache) {
+  const key = turnStateKey(connection, cache);
+  if (!key) return undefined;
+  const value = turnStates.get(key);
+  if (!value) return undefined;
+  turnStates.delete(key);
+  turnStates.set(key, value);
+  return value;
+}
+
+function rememberTurnState(connection, cache, headers, status) {
+  if (!Number.isInteger(status) || status < 200 || status >= 300) return;
+  const key = turnStateKey(connection, cache);
+  if (!key) return;
+  const raw = headers?.get?.('x-codex-turn-state');
+  if (typeof raw !== 'string') return;
+  const value = raw.trim();
+  if (!value || value.length > MAX_TURN_STATE_LENGTH || /[\r\n]/.test(value)) return;
+  turnStates.delete(key);
+  turnStates.set(key, value);
+  if (turnStates.size > MAX_TURN_STATES) {
+    turnStates.delete(turnStates.keys().next().value);
+  }
+}
+
+function relayCapabilityKey(connection) {
+  if (!isCompatible(connection)) return undefined;
+  return routeIdentity(connection);
+}
+
+function getUnsupportedRelayFields(connection) {
+  const key = relayCapabilityKey(connection);
+  if (!key) return undefined;
+  const entry = relayUnsupportedFields.get(key);
+  if (!entry) return undefined;
+  relayUnsupportedFields.delete(key);
+  relayUnsupportedFields.set(key, entry);
+  return entry;
+}
+
+function rememberUnsupportedRelayFields(connection, fields) {
+  const key = relayCapabilityKey(connection);
+  if (!key || !fields.size) return;
+  const existing = relayUnsupportedFields.get(key);
+  const merged = new Set([...(existing || []), ...fields]);
+  relayUnsupportedFields.delete(key);
+  relayUnsupportedFields.set(key, merged);
+  if (relayUnsupportedFields.size > MAX_RELAY_CAPABILITIES) {
+    relayUnsupportedFields.delete(relayUnsupportedFields.keys().next().value);
+  }
+}
+
+function rejectedOptionalFields(error, sent) {
+  if (error?.httpStatus !== 400 && error?.httpStatus !== 422) return undefined;
+  if (!sent.length) return undefined;
+  const text = String(error.message || '');
+  const matched = [];
+  if (sent.includes('include') && /\binclude\b|encrypted_content/i.test(text)) matched.push('include');
+  if (sent.includes('prompt_cache_key') && /prompt_cache_key/i.test(text)) matched.push('prompt_cache_key');
+  if (sent.includes('developer_role') && /\bdeveloper\b|\brole\b/i.test(text)) matched.push('developer_role');
+  return matched.length ? matched : sent;
 }
 
 function signatureForCall(call) {
@@ -135,7 +228,7 @@ function consumeMergedPrefix(input, content, signatures) {
   return consumePrefixText(input, content, messages);
 }
 
-function subscriptionToolJson(value) {
+function canonicalToolJson(value) {
   // The host can rebuild structured tool objects in a different key order on a later turn.
   return JSON.stringify(orderedJsonObject(value));
 }
@@ -214,7 +307,7 @@ function toolFields(request, allowedTools) {
 
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,
 // and checkpointed instruction updates to insert at history boundaries.
-function requestFor(connection, request, effort, cache = {}, serviceTier) {
+function requestFor(connection, request, effort, cache = {}, serviceTier, omitFields) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {
@@ -223,11 +316,17 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   // Other providers may not accept developer messages after the history.
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
   const isSiwc = connection.authType === 'siwc';
-  const messages = messagesFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
+  const messages = messagesFor(request, cache.historyUpdates, updateRole, canonicalToolJson);
   const input = inputFor(messages);
   const tools = toolFields(request, cache.allowedTools);
   const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
   if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
+  // Codex/ChatGPT-backed relays hoist `role: 'system'` into top-level `instructions`, which
+  // GPT-6.2+ never caches; keeping the leading prompt as `role: 'developer'` keeps it cacheable.
+  if (isCompatible(connection) && isGptSpeedConnection(connection) &&
+      input[0]?.role === 'system' && !omitFields?.has('developer_role')) {
+    input[0] = { ...input[0], role: 'developer' };
+  }
   const payload = {
     model: connection.model,
     input,
@@ -237,11 +336,13 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (singleToolCall && !isCompatible(connection)) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
-  // they return is still replayed with the corresponding tool call.
-  if (!isCompatible(connection)) {
-    payload.include = ['reasoning.encrypted_content'];
-    if (cache.key) payload.prompt_cache_key = cache.key;
+  // Non-OpenAI compatible gateways may reject OpenAI's optional request fields. OpenAI models
+  // routed via a Responses relay still benefit from prompt_cache_key affinity and encrypted
+  // reasoning replay while response parsing stays tolerant of omitted encrypted_content.
+  if (isOpenAIResponses(connection)) {
+    const cacheKey = isCompatible(connection) ? (cache.session || cache.key) : cache.key;
+    if (!omitFields?.has('include')) payload.include = ['reasoning.encrypted_content'];
+    if (cacheKey && !omitFields?.has('prompt_cache_key')) payload.prompt_cache_key = cacheKey;
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {
@@ -276,25 +377,63 @@ async function generateResponses({
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
-  const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
     ...clientHeaders(connection, generationSession(connection, cache?.session)),
   };
+  const turnState = getTurnState(connection, cache);
+  if (turnState) headers['x-codex-turn-state'] = turnState;
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
-  const outcome = await requestProviderStream(url, {
-    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, {
-    apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
-  }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
-    openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
-    subscription: isSiwc, providerIdle,
-    callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
-  }));
-  return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+  const remembered = getUnsupportedRelayFields(connection);
+  const stripped = new Set();
+  for (;;) {
+    const omitFields = remembered?.size || stripped.size ? new Set([...(remembered || []), ...stripped]) : undefined;
+    const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier, omitFields);
+    const sentOptional = isCompatible(connection) ? [
+      ...['include', 'prompt_cache_key'].filter(field => Object.hasOwn(payload, field)),
+      ...(request.systemInstruction?.parts?.length && payload.input[0]?.role === 'developer' ? ['developer_role'] : []),
+    ] : [];
+    let emitted = false;
+    const bufferedFailures = [];
+    try {
+      const outcome = await requestProviderStream(url, {
+        method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
+      }, {
+        apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost,
+        onTransportFailure: sentOptional.length ? failure => bufferedFailures.push(failure) : onTransportFailure,
+        onResponseHeaders: (responseHeaders, status) => {
+          rememberTurnState(connection, cache, responseHeaders, status);
+          onResponseHeaders?.(responseHeaders, status);
+        },
+        onChunk: async chunk => {
+          emitted = true;
+          return onChunk(chunk);
+        },
+        canRetryStream, streamRetries, streamRetryDelay,
+      }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
+        openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
+        subscription: isSiwc, providerIdle,
+        callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
+      }));
+      for (const failure of bufferedFailures) onTransportFailure?.(failure);
+      if (stripped.size) rememberUnsupportedRelayFields(connection, stripped);
+      return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+    } catch (error) {
+      const rejected = !emitted && !signal?.aborted ? rejectedOptionalFields(error, sentOptional) : undefined;
+      if (!rejected) {
+        for (const failure of bufferedFailures) onTransportFailure?.(failure);
+        throw error;
+      }
+      for (const failure of bufferedFailures) {
+        if (failure.stage !== 'http_response' || (failure.httpStatus !== 400 && failure.httpStatus !== 422)) {
+          onTransportFailure?.(failure);
+        }
+      }
+      for (const field of rejected) stripped.add(field);
+    }
+  }
 }
 
 module.exports = { generateResponses, requestFor };

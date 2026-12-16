@@ -88,6 +88,7 @@ class PromptStability {
 
   applyRequest(connectionId, request, {
     describeUnavailable = false, sessionOnly = false, sessionId = request.sessionId, requestType,
+    canonicalResponses = sessionOnly,
   } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
@@ -115,7 +116,7 @@ class PromptStability {
     let session, hashes;
     if (isCheckpoint) {
       if (!offered.length && mode && mode !== 'AUTO' && mode !== 'NONE') return plain;
-      const prepared = this.checkpointHistoryFor(connectionId, sessionId, lane, request.contents, sessionOnly, callableTools);
+      const prepared = this.checkpointHistoryFor(connectionId, sessionId, lane, request.contents, canonicalResponses, callableTools);
       if (!prepared && describeUnavailable && requested.size && mode !== 'NONE') return {
         request: { ...request, tools: [{ functionDeclarations: callableTools }], toolConfig },
         allowedTools: [...allowed], offered: allowed,
@@ -130,7 +131,7 @@ class PromptStability {
 
     let tools, unavailable;
     const stable = prepareInstructions(session, request, {
-      planTools, subscription: sessionOnly, isCheckpoint, hashes,
+      planTools, canonicalResponses, isCheckpoint, hashes,
       unavailableFor: freezeDescription => {
         tools = isCheckpoint ? session.lastTools
           : this.updateSessionTools(connectionId, session, offered, sessionOnly, freezeDescription);
@@ -167,7 +168,7 @@ class PromptStability {
     return tools;
   }
 
-  checkpointHistoryFor(connectionId, sessionId, preferredLane, contents = [], subscription, callableTools) {
+  checkpointHistoryFor(connectionId, sessionId, preferredLane, contents = [], canonicalResponses, callableTools) {
     if (!sessionId) return;
     // Tool-less auxiliary calls (including title generation) use a separate history.
     const lanes = new Map(['plan', 'tools'].map(lane => [JSON.stringify([connectionId, sessionId, lane]), lane]));
@@ -175,7 +176,7 @@ class PromptStability {
     for (const [key, session] of this.sessions) {
       const lane = lanes.get(key);
       if (!lane || !session.history || !allowsCheckpointTools(session.lastTools, callableTools)) continue;
-      hashes ??= contentHashes(contents, subscription);
+      hashes ??= contentHashes(contents, canonicalResponses);
       const prefix = commonPrefixLength(session.lastHashes, hashes);
       if (prefix < bestPrefix || (prefix === bestPrefix && bestLane === preferredLane && lane !== preferredLane)) continue;
       best = session;
