@@ -104,6 +104,22 @@ test('converts Gemini subschemas without treating map keys as schema keywords', 
   assert.deepEqual(result.dependencies, { enum: converted, tuple: ['type', 'default'] });
 });
 
+test('ensures top-level object tool parameter schemas always include a properties object', () => {
+  const jsonSchema = { type: 'object', additionalProperties: false };
+  const original = structuredClone(jsonSchema);
+  const tools = toolsFor({ tools: [{ functionDeclarations: [
+    { name: 'list_plugin_accounts', parameters: { type: 'OBJECT' } },
+    { name: 'no_args_json', parametersJsonSchema: jsonSchema },
+    { name: 'null_props', parametersJsonSchema: { type: 'object', properties: null } },
+  ] }] });
+  assert.deepEqual(jsonSchema, original);
+  assert.deepEqual(tools.map(tool => tool.function.parameters), [
+    { type: 'object', properties: {} },
+    { type: 'object', additionalProperties: false, properties: {} },
+    { type: 'object', properties: {} },
+  ]);
+});
+
 test('pairs tool results sent in model-role contents', () => {
   const messages = messagesFor({ contents: [
     { role: 'user', parts: [{ text: 'run tests' }] },
