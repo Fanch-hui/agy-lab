@@ -156,9 +156,9 @@ Desktop installers and local builds offer three UI modes (**Standalone Chinese**
 
 | UI Mode | Installer Option | Local Build Flag | Highlights |
 | --- | --- | --- | --- |
-| **Default English** | Default (press Enter) | None | Original English UI |
+| **Native UI** | Default (press Enter) | None | Original native UI |
 | **Standalone Chinese (`antigravity-zh`)** | Interactive choice | `--zh <dir>` | Lightweight Chinese UI translation only |
-| **Agy Powertools (with localization)** | Interactive choice | `--powertools <dir>` | 13-language UI, compact layout, usage/speed dial, session branching, cost estimates |
+| **Agy Powertools** | Interactive choice | `--powertools <dir>` | 13-language panels, compact layout, usage/speed dial, session branching, cost estimates |
 
 ### Standalone Chinese UI (`antigravity-zh`)
 
@@ -169,18 +169,18 @@ git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-z
 python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
 ```
 
-The build runs the localization compatibility check first and stops if unsupported (wait for `antigravity-zh` to support new Antigravity releases). The script runs only after the main UI loads, opens no debugging ports, and ignores built-in browser tabs.
+The build runs the localization compatibility check first and stops if unsupported (wait for `antigravity-zh` to support new Antigravity releases). The script runs only after the main UI loads, opens no debugging ports, and ignores built-in browser tabs; when upstream activates a built-in non-English UI language, the script automatically yields to avoid overriding it.
 
 ### Agy Powertools Enhanced UI
 
-Integrates [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT license) for built-in 13-language localization, compact layout, border beams, usage dashboard, session branching, and in-place message editing. One-click installers bundle verified sources; for local builds:
+Integrates [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT license) for 13-language panels, compact layout, border beams, usage dashboard, session branching, and in-place message editing. One-click installers bundle verified sources; for local builds:
 
 ```sh
 git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-- **Lab Isolation & Security**: Adapted at build time to an in-process Electron IPC bridge with **no CDP debugging port**, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside Lab's data directory (original `~/.gemini/antigravity`, `~/.codex`, and keychains are untouched). Upstream account switching, no-TUN relaunch, standalone launchers/updaters, original CLI & external ACP tracking, upstream SSH and multi-device sync, external subagent MCP, and companion plugins are disabled. Lab reads [SSH usage](remote.md#ssh-usage) via the connected language server. Lab's updater preserves the Powertools variant.
+- **Lab Isolation & Security**: Adapted at build time to an in-process Electron IPC bridge with **no CDP debugging port**, scoped strictly to default-session Hub windows (never built-in browser tabs) and isolated inside Lab's data directory (original `~/.gemini/antigravity`, `~/.codex`, and keychains are untouched). Upstream account switching, no-TUN relaunch, standalone launchers/updaters, original CLI & external ACP tracking, upstream SSH and multi-device sync, external subagent MCP, and companion plugins are disabled. Lab reads [SSH usage](remote.md#ssh-usage) via the connected language server. Lab's updater preserves the Powertools variant. When upstream activates a built-in non-English UI language, native host-UI translation automatically yields while Powertools keeps its own panel language setting.
 - **Experimental & Risky (Off by Default)**: Stage updates, parallel search/read, context targets, background Google quota refresh & manual forced refresh, auto-allow permission prompts, side-question fork fallback for subagent sessions, local HTML previews, online translation (reasoning, activity summaries, sidebar titles) & AI assistance, local safety-check usage, and WebDAV sync are all off by default and opted in individually (local UI translation is unaffected). Custom AI provider and WebDAV credentials are encrypted via system secure storage and used only in the main process.
 - **Usage, Speed Dial & Indicator**: **Overview** separates Google subscription, ChatGPT subscription, and external model usage (weekly quota defaults to Google subscription); **Accounts & Models** shows each saved Google account's last active snapshot without refreshing inactive accounts in the background. Open the dial next to the composer for per-model generation speed and cache reuse, and **All** for subagent summary and context usage; external models distinguish tool prep, thinking, and generation. No separate side-panel extension is needed, and the native context/quota indicator is enabled by default (preserving manual opt-outs).
 - **Pricing Estimates (`Powertools → Pricing`)**: Switch between **Standard** and **API promo** rates matched to Standard / Fast / Ultra Fast tiers where available. Use **Edit price** or **Add model** (USD per million tokens, optional cache read/write prices; manual overrides take precedence) and **Reset to default** to revert. Estimates only—never affects connections, quotas, or provider bills.

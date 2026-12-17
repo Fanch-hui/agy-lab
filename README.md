@@ -39,7 +39,7 @@ AGY Lab 提供独立运行的 **Antigravity 桌面版** 与 **终端命令 `agy-
 | **Windows x64 / ARM64** | 双击 `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
 | **Linux x64 / ARM64** | 在解压目录运行 `sh Install.command` | `~/.local/opt/Antigravity Lab` |
 
-- 安装时可选界面模式：**原版英文（默认）**、**独立汉化（`antigravity-zh`）** 或 **Agy Powertools（带汉化）**。
+- 安装时可选界面模式：**原版原生（默认）**、**独立汉化（`antigravity-zh`）** 或 **Agy Powertools 增强界面**。
 - 常用入口：侧边栏 **AGY Lab → 账号与模型 / 环境与工具**（Powertools 模式为 **Powertools → 账号与模型 / 设置 → AGY Lab**）。
 - 更新：点击菜单中的 **检查更新…**，自动保留当前界面模式。
 - 切换 Google 账号请使用管理页的 **添加账号** / **切换**，**切勿使用主窗口自带的退出登录**。

@@ -4,7 +4,7 @@
 
 ## 管理入口
 
-| 操作目标 | 原版英文 / 独立汉化界面 | Agy Powertools（带汉化） |
+| 操作目标 | 原版原生 / 独立汉化界面 | Agy Powertools 增强界面 |
 | --- | --- | --- |
 | 管理账号、查看额度、添加和测试模型 | 侧边栏 **AGY Lab → 账号与模型** | **Powertools → 账号与模型** |
 | 网络代理、对话/项目与 MCP 同步、诊断与更新 | 侧边栏 **AGY Lab → 环境与工具** | **Powertools → 设置 → AGY Lab** |
@@ -156,9 +156,9 @@ Google 与 ChatGPT 均支持保存多个账号，同一时间各生效一个「�
 
 | 界面模式 | 安装器选项 | 本地构建参数 | 特点 |
 | --- | --- | --- | --- |
-| **原版英文** | 默认（直接回车） | 无需额外参数 | 保持原版原生界面 |
+| **原版原生** | 默认（直接回车） | 无需额外参数 | 保持原版原生界面 |
 | **独立汉化（antigravity-zh）** | 交互选择 | `--zh <目录>` | 仅汉化主界面，轻量化 |
-| **Agy Powertools（带汉化）** | 交互选择 | `--powertools <目录>` | 内置 13 语言翻译、紧凑排版、用量/速度面板、会话分支、价格估算等 |
+| **Agy Powertools 增强界面** | 交互选择 | `--powertools <目录>` | 内置 13 语言面板、紧凑排版、用量/速度面板、会话分支、价格估算等 |
 
 ### 独立中文界面（antigravity-zh）
 
@@ -169,18 +169,18 @@ git clone https://github.com/Fanch-hui/antigravity-zh.git /path/to/antigravity-z
 python3 scripts/build_app.py --source /Applications/Antigravity.app --zh /path/to/antigravity-zh
 ```
 
-构建前会执行汉化兼容性检查，新版本 Antigravity 发布后需等待 `antigravity-zh` 适配。翻译脚本仅在主界面就绪后运行，不开启调试端口，也不作用于内置浏览器标签页。
+构建前会执行汉化兼容性检查，新版本 Antigravity 发布后需等待 `antigravity-zh` 适配。翻译脚本仅在主界面就绪后运行，不开启调试端口，也不作用于内置浏览器标签页；当原版已启用内置非英文界面语言时，汉化脚本会自动让出，避免重复覆盖。
 
 ### Agy Powertools 增强界面
 
-集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供 13 语言界面翻译、紧凑排版、流光动效、用量面板、会话分支与消息原位编辑等能力。一键安装器已内嵌已核验源码；本地构建命令：
+集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供 13 语言面板、紧凑排版、流光动效、用量面板、会话分支与消息原位编辑等能力。一键安装器已内嵌已核验源码；本地构建命令：
 
 ```sh
 git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
-- **Lab 安全与隔离适配**：构建期改为无 CDP 调试端口的内建 Electron IPC 桥接，仅作用于默认会话主界面（不影响内置浏览器标签页），数据严格隔离在 Lab 目录，不读写原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。停用上游多账号切换、免 TUN 重启、独立启动器/自更新、原版 CLI 与外部 ACP 采集、上游 SSH/多设备同步、外部子智能体 MCP 及伴生插件。Lab 通过已连接的远端语言服务获取 [SSH 用量](remote.md#ssh-用量统计)。内置更新自动保留 Powertools 变体。
+- **Lab 安全与隔离适配**：构建期改为无 CDP 调试端口的内建 Electron IPC 桥接，仅作用于默认会话主界面（不影响内置浏览器标签页），数据严格隔离在 Lab 目录，不读写原版 `~/.gemini/antigravity`、`~/.codex` 或原版钥匙串。停用上游多账号切换、免 TUN 重启、独立启动器/自更新、原版 CLI 与外部 ACP 采集、上游 SSH/多设备同步、外部子智能体 MCP 及伴生插件。Lab 通过已连接的远端语言服务获取 [SSH 用量](remote.md#ssh-用量统计)。内置更新自动保留 Powertools 变体。当原版已启用内置非英文界面语言时，原生界面翻译会自动让出，仅保留 Powertools 自身面板语言设置。
 - **「实验与风险」默认关闭项**：阶段汇报、并行检索、上下文目标、后台刷新及手动强制刷新 Google 额度、自动允许权限审批、子智能体会话的 side question 分支回退、本地 HTML 预览、联网翻译（思维过程、活动摘要、侧栏标题）与 AI 辅助、本地安全检查用量、WebDAV 同步均默认关闭，需逐项手动开启（本地界面翻译不受影响）。自定义 AI 供应商与 WebDAV 凭据经系统安全存储加密，仅在主进程使用。
 - **用量、速度表与圆环**：**概览**按 Google 订阅、ChatGPT 订阅和外接模型分别统计用量（当周配额视图默认展示 Google 订阅）；**账号与模型**仅展示各已保存 Google 账号上次活跃时的快照，不后台刷新非当前账号。点输入框旁速度表可按模型查看生成速度与缓存复用，子智能体汇总与上下文在「全部」查看；外接模型运行时区分准备工具、思考与生成。无需另装侧边面板；发送按钮旁的原生上下文与配额圆环默认开启（已手动关闭会保留）。
 - **费用估算（Powertools → 价格）**：可选 **正式标准价** 或 **含 API 优惠**，按 Standard / Fast / Ultra Fast 匹配内置费率；支持 **编辑价格** / **添加模型**（美元／百万 token，缓存读写价可选，手动价优先）及 **恢复默认**。仅作费用估算，不影响连接、额度或账单。
