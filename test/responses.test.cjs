@@ -354,6 +354,39 @@ test('retries an empty official Responses reply before any output', async contex
   ]);
 });
 
+test('retries a Responses reply that emits only leading whitespace deltas before completing empty', async context => {
+  const posts = [], chunks = [], failures = [];
+  mockUpstream(context, (_url, init) => {
+    posts.push(init.body);
+    if (posts.length === 1) {
+      return subscriptionEvents([
+        { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '\n' },
+        { type: 'response.completed', response: {
+          status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '\n' }] }],
+          usage: { output_tokens: 51 },
+        } },
+      ]);
+    }
+    return subscriptionEvents([
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '  ' },
+      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Recovered' },
+      { type: 'response.completed', response: {
+        status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '  Recovered' }] }],
+      } },
+    ]);
+  });
+  await generateResponses({
+    connection: { baseUrl: 'https://gateway.example.test/v1', model: 'google/gemini-4-hydrogen', wireApi: 'responses' },
+    request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk), onTransportFailure: failure => failures.push(failure),
+  });
+  assert.equal(posts.length, 2);
+  assert.deepEqual(replyParts(chunks), [{ text: '  ' }, { text: 'Recovered' }]);
+  assert.deepEqual(failures.map(({ stage, retry, httpStatus }) => [stage, retry, httpStatus]), [
+    ['response_stream', 'empty_output', 200],
+  ]);
+});
+
 test('returns the empty output error after one retry without marking it transient', async context => {
   const failures = [];
   const fetch = mockUpstream(context, emptyResponsesReply);

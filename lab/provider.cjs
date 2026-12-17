@@ -201,14 +201,22 @@ function completeTrailer({ data }) {
 
 async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
   const calls = new Map();
+  const pendingBlank = [];
   const observeUsage = usageTracker(onUsage);
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   let finished = false;
   let sawDone = false;
   let hasText = false;
+  let hasEmitted = false;
   let emptyStop = false;
   let serviceTier;
+  const flushPendingBlank = async () => {
+    if (!pendingBlank.length) return;
+    const queued = pendingBlank.splice(0);
+    hasEmitted = true;
+    for (const part of queued) await emit(responseChunk([part]));
+  };
   // After delivery of a valid finish, only usage and the optional [DONE] remain.
   const awaitingTrailer = () => finished;
   const acceptReadFailure = error => finished && !emptyStop &&
@@ -241,12 +249,23 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
     if (choice) {
       if (hasReasoning) {
         onPhase?.({ phase: 'thinking' });
+        await flushPendingBlank();
+        hasEmitted = true;
         await emit(responseChunk([{ text: reasoning, thought: true }]));
       }
       if (texts.length) onPhase?.({ phase: 'streaming' });
       for (const text of texts) {
-        hasText ||= Boolean(text.trim());
-        await emit(responseChunk([{ text }]));
+        if (text.trim()) {
+          hasText = true;
+          await flushPendingBlank();
+          hasEmitted = true;
+          await emit(responseChunk([{ text }]));
+        } else if (hasEmitted) {
+          await emit(responseChunk([{ text }]));
+        } else {
+          // Hold leading whitespace-only deltas until real output arrives so an otherwise empty reply can still retry.
+          pendingBlank.push({ text });
+        }
       }
       if (onPhase && Array.isArray(delta.tool_calls) && delta.tool_calls.length) {
         const named = delta.tool_calls.find(fragment => typeof fragment?.function?.name === 'string' && fragment.function.name);
@@ -276,7 +295,11 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
         const finishReason = finishReasonFor(choice.finish_reason);
         const parts = finishReason === 'STOP' ? toolParts(calls) : [];
         emptyStop = finishReason === 'STOP' && !hasText && !parts.length;
-        if (!emptyStop) await emit(responseChunk(parts, finishReason));
+        if (!emptyStop) {
+          await flushPendingBlank();
+          hasEmitted = true;
+          await emit(responseChunk(parts, finishReason));
+        }
         finished = true;
       }
     }

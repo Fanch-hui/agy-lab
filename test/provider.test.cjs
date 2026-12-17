@@ -205,6 +205,39 @@ test('rejects whitespace and reasoning-only completions without losing trailing 
   assert.equal(usage.outputTokenCount, 5);
 });
 
+test('retries a Chat Completions reply that emits only leading whitespace before stopping empty', async context => {
+  let posts = 0;
+  const failures = [];
+  const baseUrl = await serverFor((request, response) => {
+    request.resume();
+    posts++;
+    if (posts === 1) {
+      sendEvents(response, [
+        streamEvent({ content: ' \n' }),
+        streamEvent({}, 'stop'),
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 2 } },
+        '[DONE]',
+      ]);
+      return;
+    }
+    sendEvents(response, [
+      streamEvent({ content: '  ' }),
+      streamEvent({ content: 'Recovered' }, 'stop'),
+      '[DONE]',
+    ]);
+  }, context);
+  const chunks = [];
+  await generate({
+    connection: { baseUrl, model: 'google/gemini-4-hydrogen' }, request: { contents: [] }, streamRetryDelay: 0,
+    onChunk: chunk => chunks.push(chunk), onTransportFailure: failure => failures.push(failure),
+  });
+  assert.equal(posts, 2);
+  assert.deepEqual(chunks.flatMap(chunk => chunk.candidates[0].content.parts), [{ text: '  ' }, { text: 'Recovered' }]);
+  assert.deepEqual(failures.map(({ stage, retry, httpStatus }) => [stage, retry, httpStatus]), [
+    ['response_stream', 'empty_output', 200],
+  ]);
+});
+
 test('reports truncation and filtering with usage even when tool arguments are incomplete', async context => {
   const reasons = ['length', 'content_filter'];
   const baseUrl = await serverFor((request, response) => {

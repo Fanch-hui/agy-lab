@@ -187,7 +187,7 @@ function recoverDoneText(done, streamedBlank) {
   }));
 }
 
-async function emitCompleted(response, onChunk, { openai }, { streamed, streamedBlank, done, hasText, usage }) {
+async function emitCompleted(response, onChunk, { openai }, { streamed, streamedBlank, done, hasText, usage, flushPendingBlank }) {
   let parts = [];
   let reason;
   if (response.status === 'completed') {
@@ -208,6 +208,7 @@ async function emitCompleted(response, onChunk, { openai }, { streamed, streamed
     if (!recovered.length) throw emptyModelOutputError();
     text = [...text.filter(part => part.thought), ...recovered];
   }
+  await flushPendingBlank?.();
   if (text.length) await onChunk(responseChunk(text));
   await onChunk(responseChunk(parts, reason));
   if (usage) await onChunk({ usageMetadata: usage.metadata });
@@ -295,19 +296,27 @@ function emitPhase(type, event, onPhase) {
   }
 }
 
-async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank) {
+async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank, pendingBlank, emitState) {
   const kind = DELTA_TYPES.get(type);
   if (!kind || (openai && kind === 'reasoning_text')) return;
   const part = textPart(kind, event.delta);
   const index = kind === 'summary_text' ? event.summary_index : event.content_index;
   const visible = isVisibleText(part);
   const key = partKey(kind, event.output_index, index);
-  if (part.thought ? part.text : visible) {
+  const meaningful = part.thought ? Boolean(part.text) : visible;
+  if (meaningful) {
     streamed.add(key);
     streamedBlank.delete(key);
   } else if (!part.thought && part.text && !streamed.has(key)) {
     streamedBlank.set(key, (streamedBlank.get(key) || '') + part.text);
   }
+  // Hold leading whitespace-only deltas until real output arrives so an otherwise empty reply can still retry.
+  if (!meaningful && !emitState.emitted) {
+    if (part.text) pendingBlank.push(part);
+    return false;
+  }
+  await emitState.flushPendingBlank();
+  emitState.emitted = true;
   await onChunk(responseChunk([part]));
   return visible;
 }
@@ -321,12 +330,22 @@ async function readResponses(response, onChunk, options) {
   };
   const streamed = new Set();
   const streamedBlank = new Map();
+  const pendingBlank = [];
   const done = new Map();
   const outputDiagnostics = responseOutputDiagnostics();
   const observeUsage = usageTracker(options.onUsage);
   const hasResponseProgress = responseProgressTracker();
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
+  const emitState = {
+    emitted: false,
+    async flushPendingBlank() {
+      if (!pendingBlank.length) return;
+      const queued = pendingBlank.splice(0);
+      emitState.emitted = true;
+      for (const part of queued) await emit(responseChunk([part]));
+    },
+  };
   let format;
   let lastEvent = 'none';
   let end = 'EOF';
@@ -367,7 +386,9 @@ async function readResponses(response, onChunk, options) {
         const recovered = type === 'response.completed' && tools?.recover(snapshot, event);
         const terminal = recovered ? { ...snapshot, output: recovered } : snapshot;
         completedOutput = terminal.output;
-        const outcome = await emitCompleted(terminal, emit, options, { streamed, streamedBlank, done, hasText, usage });
+        const outcome = await emitCompleted(terminal, emit, options, {
+          streamed, streamedBlank, done, hasText, usage, flushPendingBlank: emitState.flushPendingBlank,
+        });
         if (recovered) outcome.recoveredToolCalls = recovered.filter(item => item.type === 'function_call').length;
         if (frame.recoveredTerminal) outcome.recoveredTerminal = true;
         return outcome;
@@ -376,7 +397,7 @@ async function readResponses(response, onChunk, options) {
       outputDiagnostics.observe(type, event);
       emitPhase(type, event, options.onPhase);
       if (!hasText && MESSAGE_DONE_EVENTS.has(type)) recordDoneText(type, event, done);
-      if (await emitDelta(type, event, emit, openai, streamed, streamedBlank) && !hasText) {
+      if (await emitDelta(type, event, emit, openai, streamed, streamedBlank, pendingBlank, emitState) && !hasText) {
         hasText = true;
         done.clear();
       }
