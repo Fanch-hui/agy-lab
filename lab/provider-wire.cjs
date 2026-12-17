@@ -156,6 +156,16 @@ function modelThoughtKind(part) {
       Object.keys(part).every(key => key === 'thought' || key === 'thoughtSignature')) return 'standalone';
 }
 
+// Model parts that travel to the provider or participate in tool batching/history hashing.
+function upstreamModelParts(item, ignorePlainThoughts = false) {
+  if (item.role !== 'model') return item.parts || [];
+  return (item.parts || []).filter(part => {
+    if (part.functionCall || part.functionResponse) return true;
+    const thought = modelThoughtKind(part);
+    return !thought || (!ignorePlainThoughts && thought === 'text');
+  });
+}
+
 function systemInstructionText(parts) {
   const plain = plainSystemInstructionText(parts);
   if (plain !== undefined) return plain;
@@ -197,7 +207,7 @@ function unpairedToolHistory(calls, results) {
   return message;
 }
 
-function messagesFor(request, historyUpdates = [], updateRole = 'user') {
+function messagesFor(request, historyUpdates = [], updateRole = 'user', { ignorePlainThoughts = false } = {}) {
   const messages = [];
   const pendingCalls = [];
   const pendingResults = [];
@@ -270,7 +280,7 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user') {
     // The AGY language server sends tool results in model-role contents; Gemini pairs them by
     // call, not by role, so results are matched wherever they appear.
     const parts = [];
-    for (const part of item.parts || []) {
+    for (const part of upstreamModelParts(item, ignorePlainThoughts)) {
       if (part.functionResponse) collectToolResult(part.functionResponse);
       else parts.push(part);
     }
@@ -565,7 +575,7 @@ function responseMetadataTracker(fallbackModel) {
 }
 
 module.exports = {
-  normalizeBaseUrl, messagesFor, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
+  normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, modelThoughtKind, plainSystemInstructionText,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory,
 };

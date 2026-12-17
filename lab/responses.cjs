@@ -218,7 +218,7 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   // Other providers may not accept developer messages after the history.
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
   const isSiwc = connection.authType === 'siwc';
-  const messages = messagesFor(request, cache.historyUpdates, updateRole);
+  const messages = messagesFor(request, cache.historyUpdates, updateRole, { ignorePlainThoughts: true });
   const input = inputFor(messages);
   const tools = toolFields(request, cache.allowedTools);
   const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);

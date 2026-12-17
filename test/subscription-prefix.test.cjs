@@ -164,3 +164,43 @@ test('subscription distinguishes real changes to visible history, roles, tool re
       requestFor(subscription, request(next, initialRules), 'high').input.slice(1));
   }
 });
+
+
+test('ignored model thoughts on split parallel results preserve the tool batch and prefix on Responses and Chat', () => {
+  const baseContents = [
+    message('user', 'Inspect both files.'),
+    { role: 'model', parts: [
+      { functionCall: { id: 'call-a', name: 'read_file', args: { path: 'a', end: 30 } } },
+      { functionCall: { id: 'call-b', name: 'read_file', args: { path: 'b', end: 30 } } },
+    ] },
+    { role: 'model', parts: [{ functionResponse: { id: 'call-a', name: 'read_file', response: { b: 'y', a: 'x' } } }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'call-b', name: 'read_file', response: { ok: true } } }] },
+  ];
+  const continued = [...baseContents, message('user', 'Review both outputs.')];
+  for (const [connection, extraPart, settings] of [
+    [subscription, { thoughtSignature: 'standalone-signature' }, options],
+    [compatibleResponses, { thought: true, text: 'Ignored private reasoning.' }, options],
+    [compatibleResponses, { thoughtSignature: 'standalone-signature' }, options],
+    [compatibleChat, { thoughtSignature: 'standalone-signature' }, { ...options, ignorePlainThoughts: false }],
+  ]) {
+    const stability = new PromptStability();
+    emit(stability, request(baseContents, initialRules), settings, connection);
+    const { wire: previous } = emit(stability, request(continued, updatedRules), settings, connection);
+    const mutated = request([
+      ...baseContents.slice(0, 2),
+      { ...baseContents[2], parts: [extraPart, ...baseContents[2].parts] },
+      ...baseContents.slice(3),
+      continued.at(-1),
+    ], updatedRules);
+    const resumed = emit(stability, mutated, settings, connection);
+    assert.deepEqual(resumed.prepared.diagnostics, { contentsCount: continued.length, matchedPrefixCount: continued.length });
+    assert.deepEqual(resumed.wire, previous);
+    const outputs = connection === compatibleChat
+      ? resumed.wire.messages.filter(item => item.role === 'tool').map(item => item.tool_call_id)
+      : resumed.wire.input.filter(item => item.type === 'function_call_output').map(item => item.call_id);
+    assert.deepEqual(outputs, ['call-a', 'call-b']);
+    if (connection === compatibleChat) {
+      assert.equal(resumed.wire.messages.some(item => typeof item.content === 'string' && item.content.includes('could not establish')), false);
+    }
+  }
+});

@@ -319,7 +319,51 @@ test('reads Anthropic-style cache_read_input_tokens and cache_creation_input_tok
     written = cacheWrite;
   });
   track({ prompt_tokens: 200, completion_tokens: 10, cache_read_input_tokens: 150, cache_creation_input_tokens: 40 });
+  assert.equal(reported.promptTokenCount, 200);
   assert.equal(reported.cachedContentTokenCount, 150);
+  assert.equal(written, 40);
+
+  // Anthropic counts uncached input separately when no aggregate prompt count is present.
+  const split = usageTracker((counts, cacheWrite) => {
+    reported = counts;
+    written = cacheWrite;
+  });
+  let outcome = split({ input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 150, cache_creation_input_tokens: 40 });
+  assert.equal(reported.promptTokenCount, 200);
+  assert.equal(reported.cachedContentTokenCount, 150);
+  assert.equal(reported.outputTokenCount, 5);
+  assert.equal(written, 40);
+  assert.equal(outcome.metadata.promptTokenCount, 200);
+  assert.equal(outcome.metadata.cachedContentTokenCount, 150);
+  assert.equal(outcome.metadata.candidatesTokenCount, 5);
+  assert.equal(outcome.advanced, true);
+
+  // Cumulative snapshot updates without repeating cache fields remain stable.
+  outcome = split({ output_tokens: 8 });
+  assert.equal(reported.promptTokenCount, 200);
+  assert.equal(reported.cachedContentTokenCount, 150);
+  assert.equal(reported.outputTokenCount, 8);
+  assert.equal(outcome.advanced, true);
+  outcome = split({ input_tokens: 10, output_tokens: 8, cache_read_input_tokens: 150, cache_creation_input_tokens: 40 });
+  assert.equal(reported.promptTokenCount, 200);
+  assert.equal(outcome.advanced, false);
+
+  // Partial split snapshots keep their latest cumulative components without summing twice.
+  const partial = usageTracker(counts => { reported = counts; });
+  partial({ input_tokens: 10, cache_read_input_tokens: 150 });
+  assert.equal(reported.promptTokenCount, 160);
+  partial({ cache_creation_input_tokens: 40 });
+  assert.equal(reported.promptTokenCount, 200);
+  partial({ cache_read_input_tokens: 170 });
+  assert.equal(reported.promptTokenCount, 220);
+
+  // Complete totals and OpenAI detail fields must not have cache counts added again.
+  const mixed = usageTracker((counts, cacheWrite) => { reported = counts; written = cacheWrite; });
+  mixed({ prompt_tokens: 210, cache_read_input_tokens: 150, cache_creation_input_tokens: 40 });
+  assert.equal(reported.promptTokenCount, 210);
+  mixed({ prompt_tokens: 220, prompt_tokens_details: { cached_tokens: 100, cache_write_tokens: 40 }, cache_read_input_tokens: 150 });
+  assert.equal(reported.promptTokenCount, 220);
+  assert.equal(reported.cachedContentTokenCount, 100);
   assert.equal(written, 40);
 });
 

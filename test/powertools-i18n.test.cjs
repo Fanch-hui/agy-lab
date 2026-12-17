@@ -294,3 +294,66 @@ test('bundled Powertools i18n files parse cleanly and contain Lab guards', async
     else globalThis.__agyLabPowertoolsPaths = prevPaths;
   }
 });
+
+
+test('Powertools worked labels and tooltips yield to native locale and restore only Lab-written values', async t => {
+  const bundled = await bundlePowertoolsForTests(t);
+  if (!bundled) return t.skip('No local Powertools source found');
+  const uiSource = fs.readFileSync(path.join(bundled.outputDir, 'lib', 'native-ui.js'), 'utf8');
+  const restore = uiSource.match(/function restoreLabels\(\) \{[\s\S]+?\n    \}/)?.[0];
+  const startIdx = uiSource.indexOf('const { trigger: nativeWorked, label, extraUpdateSpans } = worked;');
+  const endIdx = uiSource.indexOf('renderRoot(response, response, response.firstChild, response,', startIdx);
+  const snippet = uiSource.slice(startIdx, endIdx);
+  assert.ok(restore && startIdx >= 0 && endIdx > startIdx && snippet.includes('appliedTooltip'));
+  assert.ok(!snippet.includes('if (label && !nativeLocalized)'));
+  function attrElement(attrs = {}) {
+    return {
+      attrs: { ...attrs },
+      isConnected: true,
+      getAttribute(name) { return Object.hasOwn(this.attrs, name) ? this.attrs[name] : null; },
+      setAttribute(name, value) { this.attrs[name] = String(value); },
+      removeAttribute(name) { delete this.attrs[name]; },
+    };
+  }
+  const trigger = attrElement({ 'data-tooltip-id': 'host-tip' });
+  const label = { isConnected: true, textContent: 'Worked for 2s' };
+  const extra = { isConnected: true, textContent: '3 updates' };
+  const context = vm.createContext({
+    worked: { trigger, label, extraUpdateSpans: [extra] },
+    nativeLocalized: false,
+    changedLabels: new Map(),
+    tooltipId: 'lab-tip',
+    turn: { durationMs: 2000 },
+    formatWorkedLabel: () => '用时 2s',
+    renderRoot() {},
+  });
+  vm.runInContext(restore + '\nfunction applyWorked() {' + snippet + '\n}', context);
+  context.applyWorked();
+  assert.equal(label.textContent, '用时 2s');
+  assert.equal(extra.textContent, '');
+  assert.equal(trigger.getAttribute('data-tooltip-id'), 'lab-tip');
+  context.restoreLabels();
+  assert.equal(label.textContent, 'Worked for 2s');
+  assert.equal(extra.textContent, '3 updates');
+  assert.equal(trigger.getAttribute('data-tooltip-id'), 'host-tip');
+
+  // Host rewrites the value before restore: do not overwrite the newer host value.
+  context.applyWorked();
+  label.textContent = '作業時間 2秒';
+  trigger.setAttribute('data-tooltip-id', 'native-tip');
+  context.restoreLabels();
+  assert.equal(label.textContent, '作業時間 2秒');
+  assert.equal(trigger.getAttribute('data-tooltip-id'), 'native-tip');
+
+  // Native locale suppresses text edits but still tracks and restores the timing tooltip.
+  context.nativeLocalized = true;
+  label.textContent = '作業時間 2秒';
+  trigger.setAttribute('data-tooltip-id', 'host-tip');
+  context.applyWorked();
+  assert.equal(label.textContent, '作業時間 2秒');
+  assert.equal(trigger.getAttribute('data-tooltip-id'), 'lab-tip');
+  context.nativeLocalized = false;
+  context.restoreLabels();
+  assert.equal(label.textContent, '作業時間 2秒');
+  assert.equal(trigger.getAttribute('data-tooltip-id'), 'host-tip');
+});

@@ -23,9 +23,93 @@ function loadChinese() {
   if (window.__AGY_ZH_LAB_GUARD__) return;
   window.__AGY_ZH_LAB_GUARD__ = true;
   const NativeMutationObserver = globalThis.MutationObserver;
+  let translated = new WeakMap();
   const trackedObservers = [];
+  const deferredTimers = new Set();
   let loaded = false;
   let paused = false;
+  function recordMutation(records) {
+    const first = new Map();
+    for (const record of records || []) {
+      if (!record?.target || !['characterData', 'attributes'].includes(record.type)) continue;
+      if (record.type === 'attributes' && !record.attributeName) continue;
+      const key = record.type === 'characterData' ? null : record.attributeName;
+      let fields = first.get(record.target);
+      if (!fields) first.set(record.target, fields = new Map());
+      if (!fields.has(key)) fields.set(key, record.oldValue ?? null);
+    }
+    for (const [target, fields] of first) {
+      let entries = translated.get(target);
+      if (!entries) translated.set(target, entries = new Map());
+      for (const [key, firstOld] of fields) {
+        const original = entries.has(key) && firstOld === entries.get(key).target ? entries.get(key).original : firstOld;
+        const current = key === null ? target.nodeValue : (target.getAttribute?.(key) ?? null);
+        if (current === original) entries.delete(key);
+        else entries.set(key, { original, target: current });
+      }
+      if (!entries.size) translated.delete(target);
+    }
+  }
+  let captureObserver = null;
+  function guardTranslation(callback) {
+    if (paused || isNativeLocalized()) {
+      syncNativeState();
+      return undefined;
+    }
+    if (typeof NativeMutationObserver !== 'function' || !document.body) return callback();
+    if (!captureObserver) {
+      captureObserver = new NativeMutationObserver(() => {});
+      captureObserver.observe(document.body, {
+        subtree: true, characterData: true, characterDataOldValue: true,
+        attributes: true, attributeOldValue: true, attributeFilter: ['title', 'placeholder', 'aria-label', 'data-tooltip'],
+      });
+    }
+    try {
+      return callback();
+    } finally {
+      recordMutation(captureObserver.takeRecords?.());
+      captureObserver.disconnect();
+    }
+  }
+  function createScheduler() {
+    return (callback, delay, ...args) => {
+      const nativeSetTimeout = typeof globalThis.setTimeout === 'function' ? globalThis.setTimeout : undefined;
+      if (!nativeSetTimeout) return undefined;
+      const run = () => guardTranslation(() => callback(...args));
+      return nativeSetTimeout(() => {
+        if (paused || isNativeLocalized()) {
+          syncNativeState();
+          if (paused) {
+            deferredTimers.add(run);
+            return;
+          }
+        }
+        run();
+      }, delay);
+    };
+  }
+  function restoreTranslatedDOM() {
+    const restore = target => {
+      const entries = translated.get(target);
+      if (!entries) return;
+      for (const [key, entry] of entries) {
+        if (key === null) {
+          if (target.nodeValue === entry.target) target.nodeValue = entry.original;
+        } else if (target.getAttribute?.(key) === entry.target) {
+          if (entry.original == null) target.removeAttribute?.(key);
+          else target.setAttribute?.(key, entry.original);
+        }
+      }
+    };
+    const root = document.body;
+    if (root) {
+      restore(root);
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      let node;
+      while ((node = walker.nextNode?.())) restore(node);
+    }
+    translated = new WeakMap();
+  }
   function ScopedMutationObserver(callback) {
     const inner = typeof NativeMutationObserver === 'function'
       ? new NativeMutationObserver(records => {
@@ -33,7 +117,7 @@ function loadChinese() {
             syncNativeState();
             return;
           }
-          return callback(records);
+          return guardTranslation(() => callback(records));
         })
       : null;
     const entry = { observer: this, target: null, options: null, pause: () => inner?.disconnect() };
@@ -50,14 +134,16 @@ function loadChinese() {
     };
     this.takeRecords = () => inner?.takeRecords?.() || [];
   }
-  function runTranslator(MutationObserver) {
+  function runTranslator(MutationObserver, setTimeout, clearTimeout) {
 ${runtimeScriptSource}
   }
   function syncNativeState() {
     if (isNativeLocalized()) {
       if (!paused) {
         paused = true;
+        captureObserver?.disconnect();
         for (const entry of trackedObservers) entry.pause();
+        if (loaded) restoreTranslatedDOM();
       }
       return;
     }
@@ -65,14 +151,23 @@ ${runtimeScriptSource}
     paused = false;
     if (!loaded) {
       loaded = true;
-      runTranslator(typeof NativeMutationObserver === 'function' ? ScopedMutationObserver : NativeMutationObserver);
+      guardTranslation(() => runTranslator(
+        typeof NativeMutationObserver === 'function' ? ScopedMutationObserver : NativeMutationObserver,
+        createScheduler(),
+        globalThis.clearTimeout?.bind(globalThis),
+      ));
       return;
     }
     if (!resuming) return;
     for (const entry of trackedObservers) {
       if (entry.target && entry.target.isConnected !== false) entry.observer.observe(entry.target, entry.options);
     }
-    if (typeof window.__AGY_ZH_RUNTIME__?.translate === 'function') window.__AGY_ZH_RUNTIME__.translate();
+    if (typeof window.__AGY_ZH_RUNTIME__?.translate === 'function') {
+      guardTranslation(() => window.__AGY_ZH_RUNTIME__.translate());
+    }
+    const callbacks = [...deferredTimers];
+    deferredTimers.clear();
+    for (const callback of callbacks) callback();
   }
   if (typeof NativeMutationObserver === 'function' && document.documentElement) {
     new NativeMutationObserver(syncNativeState).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });

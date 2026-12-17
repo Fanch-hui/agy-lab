@@ -81,9 +81,34 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
     );
     src = replaceOnce(
       src,
-      'const { trigger: nativeWorked, label, extraUpdateSpans } = worked;\n            if (label) {',
-      'const { trigger: nativeWorked, label, extraUpdateSpans } = worked;\n            if (label && !nativeLocalized) {',
-      'native-ui.js preserve native localized worked label',
+      `              const origRecord = changedLabels.get(label);
+              const text = formatWorkedLabel(origRecord.combined || origRecord.text, turn.durationMs);
+              if (label.textContent !== text) label.textContent = text;
+              for (const extra of extraUpdateSpans) {
+                if (!changedLabels.has(extra)) changedLabels.set(extra, { text: extra.textContent, target: extra, tooltip: null, hideExtra: true });
+                if (extra.textContent !== '') extra.textContent = '';
+              }
+            }
+            if (nativeWorked.getAttribute?.('data-tooltip-id') !== tooltipId) nativeWorked.setAttribute?.('data-tooltip-id', tooltipId);`,
+      `              const origRecord = changedLabels.get(label);
+              if (!nativeLocalized) {
+                const text = formatWorkedLabel(origRecord.combined || origRecord.text, turn.durationMs);
+                origRecord.applied = text;
+                if (label.textContent !== text) label.textContent = text;
+                for (const extra of extraUpdateSpans) {
+                  if (!changedLabels.has(extra)) changedLabels.set(extra, { text: extra.textContent, target: extra, tooltip: null, hideExtra: true });
+                  changedLabels.get(extra).applied = '';
+                  if (extra.textContent !== '') extra.textContent = '';
+                }
+              }
+            }
+            if (nativeWorked.getAttribute?.('data-tooltip-id') !== tooltipId) {
+              if (!label && !changedLabels.has(nativeWorked)) changedLabels.set(nativeWorked, { text: '', target: nativeWorked, tooltip: nativeWorked.getAttribute?.('data-tooltip-id') ?? null });
+              const tooltipRecord = changedLabels.get(label ?? nativeWorked);
+              if (tooltipRecord) tooltipRecord.appliedTooltip = tooltipId;
+              nativeWorked.setAttribute?.('data-tooltip-id', tooltipId);
+            }`,
+      'native-ui.js preserve native localized worked label and tooltip tracking',
     );
     src = replaceOnce(
       src,
@@ -96,6 +121,27 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
       "if (!options.enabled || options.localizeHostUi === false || options.language === 'en') return label;",
       "if (!options.enabled || options.localizeHostUi === false || options.language === 'en' || globalThis.__agyI18n?.isNativeLocalized?.()) return label;",
       'native-ui.js localizeConvMenuLabel native yield',
+    );
+    src = replaceOnce(
+      src,
+      `    function restoreLabels() {
+      for (const [label, original] of changedLabels) {
+        if (label.isConnected) label.textContent = original.text;
+        if (!original.hideExtra && original.target?.isConnected) original.tooltip == null ? original.target.removeAttribute?.('data-tooltip-id') : original.target.setAttribute?.('data-tooltip-id', original.tooltip);
+      }
+      changedLabels.clear();
+    }`,
+      `    function restoreLabels() {
+      for (const [label, original] of changedLabels) {
+        if (original.applied !== undefined && label.isConnected && label.textContent === original.applied) label.textContent = original.text;
+        if (!original.hideExtra && original.target?.isConnected && original.appliedTooltip !== undefined
+          && original.target.getAttribute?.('data-tooltip-id') === original.appliedTooltip) {
+          original.tooltip == null ? original.target.removeAttribute?.('data-tooltip-id') : original.target.setAttribute?.('data-tooltip-id', original.tooltip);
+        }
+      }
+      changedLabels.clear();
+    }`,
+      'native-ui.js restore only Lab-written worked labels and tooltips',
     );
     src = replaceOnce(
       src,
