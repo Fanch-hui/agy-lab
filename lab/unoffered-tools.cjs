@@ -10,14 +10,16 @@ function unavailableResult(part) {
   return { functionResponse: { id, name, response: { error: `Tool ${name} is not available at this step.` } } };
 }
 
-// Preserves reasoning/message prefixes from dropped leading calls on the next kept call.
+// Preserves reasoning/message prefixes and chat thought signatures from dropped leading calls on the next kept call.
 function filterOfferedParts(parts, permits) {
   const kept = [];
   let pendingPrefix = [];
+  let pendingSignature;
   for (const part of parts) {
     if (part.functionCall && !permits(part.functionCall.name)) {
       const metadata = signatureFrom(part.thoughtSignature);
       if (metadata?.prefix.length) pendingPrefix.push(...metadata.prefix);
+      else if (!metadata && part.thoughtSignature && !pendingSignature) pendingSignature = part.thoughtSignature;
       continue;
     }
     if (part.functionCall && pendingPrefix.length) {
@@ -27,6 +29,14 @@ function filterOfferedParts(parts, permits) {
         pendingPrefix = [];
         continue;
       }
+    }
+    if (part.functionCall && pendingSignature) {
+      if (!part.thoughtSignature) {
+        kept.push({ ...part, thoughtSignature: pendingSignature });
+        pendingSignature = undefined;
+        continue;
+      }
+      pendingSignature = undefined;
     }
     kept.push(part);
   }

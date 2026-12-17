@@ -420,3 +420,136 @@ test('attaches upstream modelVersion and responseId to streamed chat chunks with
     assert.equal(Object.hasOwn(chunk, 'responseId'), false);
   }
 });
+
+test('captures and replays Chat Completions thought_signature in both top-level and extra_content formats', async (context) => {
+  const { PLACEHOLDER_SIGNATURE, SignatureStore } = require('../lab/native-signatures.cjs');
+  for (const [label, wireField, expectedReplay] of [
+    ['extra_content', { extra_content: { google: { thought_signature: 'sig-google-1' } } },
+      { extra_content: { google: { thought_signature: 'sig-google-1' } } }],
+    ['top-level', { thought_signature: 'AY89a19KtopSig==' },
+      { thought_signature: 'AY89a19KtopSig==' }],
+  ]) {
+    const received = [];
+    const baseUrl = await serverFor(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      received.push(JSON.parse(Buffer.concat(chunks).toString()));
+      if (received.length === 1) {
+        sendEvents(response, [
+          streamEvent({ tool_calls: [
+            { index: 0, id: 'call_1', function: { name: 'read_file', arguments: '{"path":"a"}' }, ...wireField },
+            { index: 1, id: 'call_2', function: { name: 'read_file', arguments: '{"path":"b"}' } },
+          ] }),
+          streamEvent({}, 'tool_calls'),
+          '[DONE]',
+        ]);
+      } else {
+        sendEvents(response, [streamEvent({ content: 'done' }, 'stop'), '[DONE]']);
+      }
+    }, context);
+
+    const store = new SignatureStore();
+    const scope = { connectionId: `conn-${label}`, sessionId: 'sess-1' };
+    const connection = { baseUrl, model: 'google/gemini-4-hydrogen' };
+    const request = {
+      contents: [{ role: 'user', parts: [{ text: 'Read a and b.' }] }],
+      tools: [{ functionDeclarations: [{ name: 'read_file' }] }],
+    };
+    const tracker1 = store.track(scope, structuredClone(request.contents));
+    const chunks = [];
+    await generate({ connection, request, onChunk: chunk => chunks.push(chunk) });
+    const callParts = chunks[0].candidates[0].content.parts;
+    assert.equal(callParts.length, 2, label);
+    assert.ok(callParts[0].thoughtSignature, `${label}: captures signature on first call`);
+    assert.equal(callParts[1].thoughtSignature, undefined, `${label}: leaves unsigned sibling untouched`);
+
+    const hostParts = structuredClone(callParts);
+    tracker1.conceal(hostParts);
+    assert.equal(hostParts[0].thoughtSignature, PLACEHOLDER_SIGNATURE, `${label}: conceals signature from host`);
+
+    const followUpContents = [
+      ...request.contents,
+      { role: 'model', parts: hostParts },
+      { role: 'user', parts: [
+        { functionResponse: { id: 'call_1', name: 'read_file', response: { text: 'A' } } },
+        { functionResponse: { id: 'call_2', name: 'read_file', response: { text: 'B' } } },
+      ] },
+    ];
+    store.track(scope, followUpContents);
+    await generate({ connection, request: { ...request, contents: followUpContents }, onChunk() {} });
+    const assistant = received[1].messages.find(message => message.role === 'assistant');
+    assert.deepEqual(assistant.tool_calls, [
+      { id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' }, ...expectedReplay },
+      { id: 'call_2', type: 'function', function: { name: 'read_file', arguments: '{"path":"b"}' } },
+    ], label);
+  }
+});
+
+test('supplies Gemini fallback thought_signature on unsigned history without leaking foreign signatures or affecting non-Gemini models', () => {
+  const { PLACEHOLDER_SIGNATURE } = require('../lab/native-signatures.cjs');
+  const { chatSignatureFor } = require('../lab/provider.cjs');
+  const base64Placeholder = Buffer.from(PLACEHOLDER_SIGNATURE, 'utf8').toString('base64');
+  const responsesSignature = Buffer.from('agy-openai-reasoning-v1:' + JSON.stringify({
+    call: { type: 'function_call', call_id: 'call_resp', name: 'read_file', arguments: '{}' },
+    prefix: [{ type: 'reasoning', encrypted_content: 'secret-openai-reasoning' }],
+  })).toString('base64');
+  const nativeRawSignature = 'native-google-raw-signature-must-not-leak';
+
+  const unsignedHistory = {
+    contents: [
+      { role: 'user', parts: [{ text: 'Step 1' }] },
+      { role: 'model', parts: [
+        { functionCall: { id: 'call_native', name: 'read_file', args: {} }, thoughtSignature: nativeRawSignature },
+        { functionCall: { id: 'call_native_2', name: 'search', args: {} } },
+      ] },
+      { role: 'user', parts: [
+        { functionResponse: { id: 'call_native', name: 'read_file', response: { ok: true } } },
+        { functionResponse: { id: 'call_native_2', name: 'search', response: { ok: true } } },
+      ] },
+      { role: 'model', parts: [
+        { functionCall: { id: 'call_resp', name: 'read_file', args: {} }, thoughtSignature: responsesSignature },
+      ] },
+      { role: 'user', parts: [
+        { functionResponse: { id: 'call_resp', name: 'read_file', response: { ok: true } } },
+      ] },
+    ],
+  };
+
+  // Gemini 3+/4+/2.5 models receive Google's documented extra_content bypass sentinel on unsigned turns.
+  const geminiPayload = requestFor({ model: 'google/gemini-4-hydrogen' }, unsignedHistory);
+  const geminiAssistants = geminiPayload.messages.filter(message => message.role === 'assistant');
+  assert.deepEqual(geminiAssistants[0].tool_calls[0].extra_content, { google: { thought_signature: PLACEHOLDER_SIGNATURE } });
+  assert.equal(geminiAssistants[0].tool_calls[0].thought_signature, undefined);
+  assert.equal(geminiAssistants[0].tool_calls[1].extra_content, undefined);
+  assert.deepEqual(geminiAssistants[1].tool_calls[0].extra_content, { google: { thought_signature: PLACEHOLDER_SIGNATURE } });
+  assert.equal(JSON.stringify(geminiPayload).includes(nativeRawSignature), false);
+  assert.equal(JSON.stringify(geminiPayload).includes('secret-openai-reasoning'), false);
+
+  // When a later turn already carries a provider-observed top-level signature, unsigned turns match that wire format.
+  const mixedHistory = {
+    contents: [
+      ...unsignedHistory.contents,
+      { role: 'model', parts: [{
+        functionCall: { id: 'call_v3', name: 'read_file', args: {} },
+        thoughtSignature: chatSignatureFor({ thoughtSignature: 'AY89a19KrealSig==' }),
+      }] },
+      { role: 'user', parts: [{ functionResponse: { id: 'call_v3', name: 'read_file', response: { ok: true } } }] },
+    ],
+  };
+  const v3Payload = requestFor({ model: 'google/gemini-4-hydrogen' }, mixedHistory);
+  const v3Assistants = v3Payload.messages.filter(message => message.role === 'assistant');
+  assert.equal(v3Assistants[0].tool_calls[0].thought_signature, base64Placeholder);
+  assert.equal(v3Assistants[0].tool_calls[0].extra_content, undefined);
+  assert.equal(v3Assistants[2].tool_calls[0].thought_signature, 'AY89a19KrealSig==');
+
+  // Non-Gemini and legacy Gemini 2.0 models do not receive synthetic thought_signature fields.
+  for (const model of ['gpt-6.2-sol', 'deepseek-v4', 'gemini-2.0-flash']) {
+    const payload = requestFor({ model }, unsignedHistory);
+    for (const assistant of payload.messages.filter(message => message.role === 'assistant')) {
+      for (const call of assistant.tool_calls) {
+        assert.equal(call.thought_signature, undefined, model);
+        assert.equal(call.extra_content, undefined, model);
+      }
+    }
+  }
+});

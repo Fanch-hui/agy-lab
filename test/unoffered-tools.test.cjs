@@ -51,3 +51,17 @@ test('holds a reply of only unoffered calls and continues it after an error resu
   ]);
   assert.equal(reply.continued(request).sessionId, 's');
 });
+
+test('carries a chat thoughtSignature from a dropped leading parallel call onto the next kept call', () => {
+  const { chatSignatureFor } = require('../lab/provider.cjs');
+  const reply = screenReply(new Set(['read_file']));
+  const sig = chatSignatureFor({ extraThoughtSignature: 'turn-sig' });
+  const leading = { ...call('write_file'), thoughtSignature: sig };
+  const trailing = call('read_file');
+  const screened = reply.screen(chunk([leading, trailing]));
+  assert.deepEqual(screened.candidates[0].content.parts, [{ ...trailing, thoughtSignature: sig }]);
+
+  const ownSig = chatSignatureFor({ extraThoughtSignature: 'own-sig' });
+  const keptOwn = reply.screen(chunk([leading, { ...trailing, thoughtSignature: ownSig }]));
+  assert.equal(keptOwn.candidates[0].content.parts[0].thoughtSignature, ownSig);
+});

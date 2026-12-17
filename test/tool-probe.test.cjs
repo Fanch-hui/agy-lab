@@ -104,3 +104,30 @@ test('reports a model that does not use the returned tool result', async (contex
     message: '模型未正确接收测试工具的结果。',
   });
 });
+
+test('round-trips thought_signature returned by Gemini Chat Completions providers during probeTools', async (context) => {
+  for (const [wireField, check] of [
+    [{ thought_signature: 'AY89a19KprobeSig==' }, call => assert.equal(call.thought_signature, 'AY89a19KprobeSig==')],
+    [{ extra_content: { google: { thought_signature: 'probe-extra-sig' } } },
+      call => assert.deepEqual(call.extra_content, { google: { thought_signature: 'probe-extra-sig' } })],
+  ]) {
+    const requests = [];
+    const baseUrl = await serverFor(async (request, response) => {
+      const payload = await readPayload(request);
+      requests.push(payload);
+      if (requests.length === 1) {
+        reply(response, { tool_calls: [{
+          index: 0, id: 'probe-call', function: { name: 'read_sample', arguments: '{}' }, ...wireField,
+        }] }, 'tool_calls');
+      } else {
+        const assistant = payload.messages.find(message => message.role === 'assistant');
+        check(assistant.tool_calls[0]);
+        const toolResult = payload.messages.find(message => message.role === 'tool');
+        const sample = JSON.parse(toolResult.content).content;
+        reply(response, { content: sample }, 'stop');
+      }
+    }, context);
+    const result = await probeTools({ baseUrl, model: 'google/gemini-4-hydrogen' });
+    assert.deepEqual(result, { ok: true, message: '工具调用和结果回传成功。' });
+  }
+});

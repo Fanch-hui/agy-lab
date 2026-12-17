@@ -313,6 +313,17 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', stringif
   return messages;
 }
 
+function toolParametersFor(declaration) {
+  const raw = declaration.parametersJsonSchema ?? (
+    declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
+  );
+  // OpenAI-compatible gateways (including Gemini) require top-level object tool schemas to include `properties`.
+  if (isPlainObject(raw) && raw.type === 'object' && !isPlainObject(raw.properties)) {
+    return { ...raw, properties: {} };
+  }
+  return raw;
+}
+
 function toolsFor(request) {
   const declarations = [];
   for (const group of request.tools || []) {
@@ -327,9 +338,7 @@ function toolsFor(request) {
           name: declaration.name,
           ...(declaration.description ? { description: declaration.description } : {}),
           // 标准 JSON Schema 优先原样保留，仅对 Gemini 旧版 parameters 执行兼容转换。
-          parameters: declaration.parametersJsonSchema ?? (
-            declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
-          ),
+          parameters: toolParametersFor(declaration),
         },
       });
     }
