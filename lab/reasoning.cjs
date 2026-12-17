@@ -42,6 +42,10 @@ function isClaudeModel(model) {
 function knownEfforts(model) {
   const name = normalizedModelName(model);
   switch (name.replace(/-\d{4}-\d{2}-\d{2}$/, '')) {
+    case 'gpt-6.3':
+    case 'gpt-6.3-astra':
+    case 'gpt-6.3-sol':
+    case 'gpt-6.3-codex':
     case 'gpt-6.2-astra':
     case 'gpt-6.2-sol':
     case 'gpt-6.1-sol':
