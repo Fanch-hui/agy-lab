@@ -414,7 +414,7 @@ def verified_cli_variant(target, version, digest):
     return None
 
 
-def identify_foreign_cli(binary, versions, *, portable=False):
+def identify_foreign_cli(binary, versions, *, portable=False, digest=None):
     """Identify cross-builds by digest without running the input or requiring an emulator."""
     target = cli_platform(binary)
     if target is None:
@@ -430,7 +430,7 @@ def identify_foreign_cli(binary, versions, *, portable=False):
         arch = cli_arch(binary)
         if host == arch or (host == "arm64" and target == "win32" and arch == "x64"):
             return None
-    digest = sha256_file(binary)
+    digest = digest or sha256_file(binary)
     for version in versions:
         if verified_cli_variant(target, version, digest):
             return target, version
@@ -439,14 +439,14 @@ def identify_foreign_cli(binary, versions, *, portable=False):
     raise ValueError(f"跨平台构建需要校验匹配的官方 {' / '.join(versions)} x64 或 ARM64 CLI。")
 
 
-def google_login_target(binary, version):
+def google_login_target(binary, version, *, digest=None):
     target = cli_platform(binary)
     if target == "darwin":
         if sys.platform != "darwin":
             return None
         if cli_arch(binary) == "arm64":
             return target if version in MACOS_CLI_LAYOUTS else None
-    if target and verified_cli_variant(target, version, sha256_file(binary)):
+    if target and verified_cli_variant(target, version, digest or sha256_file(binary)):
         return target
     return None
 
@@ -470,15 +470,19 @@ def patch_verified_cli(stream, version, arch, variant):
     patch_arm64_cap(image, build.cap_rva)
 
 
-def patch_cli(binary, version, target):
-    """Apply the versioned layout to the installer's staged copy."""
+def patch_cli(binary, version, target, *, expected_digest=None):
+    """Verify the staged copy against the original and apply its optional login layout."""
+    digest = sha256_file(binary)
+    if expected_digest is not None and digest != expected_digest:
+        raise RuntimeError("安装期间 CLI 原件已变化，请重新安装。")
+    if target is None:
+        return
     with binary.open("r+b") as stream:
         if target == "darwin" and cli_arch(binary) == "arm64":
             patch_macos_layout(stream, MACOS_CLI_LAYOUTS[version], CLI_STORAGE_LITERALS)
             patch_macos_cap(stream, MACOS_CLI_CAP_OFFSETS[version])
         else:
-            # The original may have changed since discovery. Verify the staged bytes too.
-            verified = verified_cli_variant(target, version, sha256_file(binary))
+            verified = verified_cli_variant(target, version, digest)
             if not verified:
                 raise ValueError("暂存的 CLI 与已核验的官方原件不匹配。")
             patch_verified_cli(stream, version, *verified)

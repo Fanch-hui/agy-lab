@@ -1,4 +1,6 @@
 import io
+import os
+import shutil
 import struct
 import sys
 import tempfile
@@ -17,6 +19,36 @@ from test_bundle_wsl import make_elf
 
 
 class X64CliTest(unittest.TestCase):
+    def test_cross_build_rejects_a_same_version_source_swap_while_waiting_for_the_lock(self):
+        intel = make_macho()
+        apple = bytes.fromhex("cffaedfe0c000001") + intel[8:]
+        linux = make_elf()
+        musl = make_elf(vaddr=0x200000)
+        for target, original, replacement in (("darwin", intel, apple), ("linux", linux, musl)):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                source, new, output = root / "agy", root / "replacement", root / "product"
+                source.write_bytes(original)
+                new.write_bytes(replacement)
+                digests = {(target, "1.5.32"): sha256_file(source)}
+                if target == "linux":
+                    digests["linux-musl", "1.5.32"] = sha256_file(new)
+                lock = install_cli.lock_installation
+
+                def swap_before_lock(directory):
+                    os.replace(new, source)
+                    return lock(directory)
+
+                with patch.object(sys, "platform", "darwin"), \
+                        patch.object(bundle_cli, "native_architecture", return_value="arm64"), \
+                        patch.dict(bundle_cli.X64_INPUT_SHA256, digests), \
+                        patch.object(install_cli, "lock_installation", swap_before_lock):
+                    with self.assertRaisesRegex(RuntimeError, "原件已变化"):
+                        install_cli.install(source, output, None, Path(shutil.which("node")), portable=True)
+                self.assertFalse((output / "install.json").exists())
+                self.assertFalse((output / "bin/agy").exists())
+                self.assertFalse(list(output.glob(install_cli.STAGING_PREFIX + "*")))
+
     def test_layouts_and_verified_archives_cover_the_same_builds(self):
         versions = install_cli.SUPPORTED_CLI_VERSIONS
         for variant, (_, layouts, caps, _) in bundle_cli.X64_CLI_TARGETS.items():
