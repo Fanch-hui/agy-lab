@@ -5,10 +5,9 @@ const { digest } = require('./prefix-shape.cjs');
 const { orderedJsonObject } = require('./canonical-json.cjs');
 const { modelThoughtKind, plainSystemInstructionText } = require('./provider-wire.cjs');
 
-function paragraphs(instruction, subscription) {
+function paragraphs(instruction) {
   const parts = instruction?.parts || [];
-  const joined = subscription ? plainSystemInstructionText(parts) : undefined;
-  const text = joined ?? parts.map(part => part.text || '').join('\n\n');
+  const text = plainSystemInstructionText(parts) ?? parts.map(part => part.text || '').join('\n\n');
   return text.split(/\n\s*\n/).filter(paragraph => paragraph.trim());
 }
 
@@ -107,7 +106,7 @@ function orderedFields(value) {
   return Object.fromEntries(keys.sort().map(key => [key, value[key]]));
 }
 
-function subscriptionPart(part) {
+function canonicalPart(part) {
   if (part.functionCall) {
     const { functionCall } = part;
     return orderedFields({
@@ -124,16 +123,20 @@ function subscriptionPart(part) {
   return orderedFields(part);
 }
 
-function subscriptionItem(item) {
-  const parts = item.parts?.filter(part =>
-    item.role !== 'model' || part.functionCall || part.functionResponse || !modelThoughtKind(part));
-  // Keep the host's content boundaries for instruction updates. Responses ignores standalone
-  // model thoughts and replays encrypted reasoning only from signatures on tool calls.
-  return orderedFields({ ...item, parts: parts?.map(subscriptionPart) });
+function canonicalItem(item, ignorePlainThoughts) {
+  const parts = item.parts?.filter(part => {
+    if (item.role !== 'model' || part.functionCall || part.functionResponse) return true;
+    const thought = modelThoughtKind(part);
+    // Keep the host's content boundaries for instruction updates. Responses ignores all
+    // standalone/plain model thoughts and replays encrypted reasoning only from tool signatures;
+    // Chat Completions retains text thoughts as `reasoning_content` and drops standalone ones.
+    return !thought || (!ignorePlainThoughts && thought === 'text');
+  });
+  return orderedFields({ ...item, parts: parts?.map(canonicalPart) });
 }
 
-function contentHashes(contents, subscription) {
-  return contents.map(item => digest(subscription ? subscriptionItem(item) : item));
+function contentHashes(contents, ignorePlainThoughts = false) {
+  return contents.map(item => digest(canonicalItem(item, ignorePlainThoughts)));
 }
 
 function commonPrefixLength(previous, current) {
@@ -226,7 +229,7 @@ function prepareCheckpoint(session, systemInstruction, length, keyAt, current, m
 }
 
 function prepareInstructions(session, request, {
-  planTools, unavailableFor, subscription, isCheckpoint, hashes,
+  planTools, unavailableFor, ignorePlainThoughts = false, isCheckpoint, hashes,
 }) {
   const { systemInstruction, contents = [] } = request;
   const length = contents.length;
@@ -236,10 +239,10 @@ function prepareInstructions(session, request, {
       diagnostics: { contentsCount: length },
     };
   }
-  hashes ??= contentHashes(contents, subscription);
+  hashes ??= contentHashes(contents, ignorePlainThoughts);
   const matchedPrefixCount = session.lastHashes ? commonPrefixLength(session.lastHashes, hashes) : undefined;
   const keyAt = size => digest(hashes.slice(0, size));
-  const current = { paragraphs: paragraphs(systemInstruction, subscription) };
+  const current = { paragraphs: paragraphs(systemInstruction) };
   if (isCheckpoint && session.history) {
     current.unavailable = unavailableFor(true);
     return prepareCheckpoint(session, systemInstruction, length, keyAt, current, matchedPrefixCount);

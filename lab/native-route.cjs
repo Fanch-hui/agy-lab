@@ -126,10 +126,9 @@ function callableToolNames(request) {
   return new Set([...names].filter(name => requested.has(name)));
 }
 
-// Sends a stable tool list and system prompt, stating changes after the history. The official
-// OpenAI Responses API limits the callable tools with `allowed_tools`; other providers are
+// Sends a stable per-session tool list and system prompt, stating changes after the history.
+// Official OpenAI Responses limits callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-// The subscription isolates tool definitions per session and uses local tool checks.
 async function cacheFor(connection, request, effort, stability, scope, requestType) {
   const { connectionId, stabilityId, sessionId } = scope;
   const key = `agy-lab-${digest(connectionId, connection.model)}`;
@@ -139,12 +138,13 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
   const plain = { request, cache: { key, session } };
   if (!stability) return plain;
   const subscription = connection.authType === 'siwc';
-  const serverLimitsTools = !subscription && isOfficialOpenAI(connection) && usesResponses(connection, request, effort);
+  const responses = usesResponses(connection, request, effort);
+  const serverLimitsTools = !subscription && isOfficialOpenAI(connection) && responses;
   // A request without tools would be handed the whole list with nothing to restrict it,
   // unless a warm checkpoint reuses the active session's tool table with mode NONE.
   if (!serverLimitsTools && !request.tools?.length && requestType !== 'checkpoint') return plain;
   const stable = await stability.apply(stabilityId, request, {
-    sessionId, requestType, describeUnavailable: !serverLimitsTools, sessionOnly: subscription,
+    sessionId, requestType, describeUnavailable: !serverLimitsTools, ignorePlainThoughts: responses,
   });
   if (!stable.allowedTools) return plain;
   return {

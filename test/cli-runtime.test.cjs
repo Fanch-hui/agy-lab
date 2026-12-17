@@ -326,13 +326,13 @@ async function concurrentCliState(t, mode) {
     await send(resumed, index === 0 ? 'a' : 'b', ['read_file'], [user, { role: 'model', parts: [call] }, result]);
     assert.ok(calls[index + 2].input.some(item =>
       item.type === 'reasoning' && item.encrypted_content === 'private-reasoning-' + callNumber));
-    assert.deepEqual(calls[index + 2].tools.map(tool => tool.name).sort(), ['first_tool', 'read_file', 'second_tool']);
+    assert.deepEqual(calls[index + 2].tools.map(tool => tool.name), ['read_file']);
   }
   await resumed.close();
 }
 
 for (const mode of ['google', 'local']) {
-  test(`${mode} CLI processes merge tools and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
+  test(`${mode} CLI processes keep tools isolated per session and replay both reasoning histories after restart`, t => concurrentCliState(t, mode));
 }
 
 test('concurrent Google CLI catalogues keep separate model numbers across terminals', async t => {

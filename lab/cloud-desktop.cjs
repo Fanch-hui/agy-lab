@@ -42,7 +42,7 @@ function nativeRoute() {
     onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
     slotTable,
     signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
-    stability: new PromptStability(path.join(data, 'native-tool-catalog.json')),
+    stability: new PromptStability(),
     includeOrchestratorExec: true,
     onCatalogueSkipped(variants) {
       const groups = Map.groupBy(variants, variant => variant.connectionId);

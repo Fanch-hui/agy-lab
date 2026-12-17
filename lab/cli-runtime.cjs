@@ -31,7 +31,7 @@ async function startCliRuntime({ listConnections, getConnection }, stateDir) {
     generate,
     onSiwcGeneration: cliQuotaObserver(stateDir),
     signatures: new SignatureStore(undefined, { cliDirectory: path.join(stateDir, 'signatures') }),
-    stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock),
+    stability: new PromptStability(),
   });
   const inventoryRun = cliInventory(stateDir, 'local');
   const inventory = new Inventory(inventoryRun.file);
@@ -78,7 +78,7 @@ async function startCliCloudProxy({ listConnections, getConnection }, stateDir, 
     onSiwcGeneration: cliQuotaObserver(stateDir),
     slotTable: new SlotTable(slotFile),
     signatures: new SignatureStore(signatureFile, { cliStore: new CliSignatures(signatureFile, withCliLock) }),
-    stability: new PromptStability(path.join(stateDir, 'native-tool-catalog.json'), withCliLock),
+    stability: new PromptStability(),
   });
   const proxy = await startCloudProxy({
     upstream,

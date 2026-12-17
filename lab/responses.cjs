@@ -6,7 +6,6 @@ const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHe
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
-const { orderedJsonObject } = require('./canonical-json.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
 function isCompatible(connection) {
@@ -135,11 +134,6 @@ function consumeMergedPrefix(input, content, signatures) {
   return consumePrefixText(input, content, messages);
 }
 
-function subscriptionToolJson(value) {
-  // The host can rebuild structured tool objects in a different key order on a later turn.
-  return JSON.stringify(orderedJsonObject(value));
-}
-
 function inputFor(messages) {
   const originalCallIds = new Map();
   const input = [];
@@ -223,7 +217,7 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   // Other providers may not accept developer messages after the history.
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
   const isSiwc = connection.authType === 'siwc';
-  const messages = messagesFor(request, cache.historyUpdates, updateRole, isSiwc ? subscriptionToolJson : undefined);
+  const messages = messagesFor(request, cache.historyUpdates, updateRole);
   const input = inputFor(messages);
   const tools = toolFields(request, cache.allowedTools);
   const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
