@@ -8,7 +8,7 @@ const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, latestToolBatchUnpaired,
 } = require('./provider-wire.cjs');
-const { emptyModelOutputError, withProviderDetails } = require('./model-provider-error.cjs');
+const { emptyModelOutputError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
 const { isTransientStreamError } = require('./provider-transport.cjs');
 const { generateResponses } = require('./responses.cjs');
 const { usageTracker } = require('./provider-usage.cjs');
@@ -154,7 +154,9 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
     if (RESPONSE_SERVICE_TIERS.has(event.service_tier)) serviceTier = event.service_tier;
     const usage = observeUsage(event.usage);
     if (event.error) {
-      throw withProviderDetails(new Error('The model provider reported a stream error'), response, event, apiKey);
+      const error = new Error('The model provider reported a stream error');
+      if (isTransientStreamProviderError(event)) error.transientStream = true;
+      throw withProviderDetails(error, response, event, apiKey);
     }
     const choice = event.choices?.find((item) => item.index === 0 || item.index == null);
     const delta = choice?.delta || {};
