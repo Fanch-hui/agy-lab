@@ -23,7 +23,7 @@ AGY Lab provides a standalone **Antigravity Desktop** edition and a standalone *
 | [Desktop Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **Recommended for local workspaces.** Google sign-in, ChatGPT subscriptions, and third-party APIs; excludes SSH, WSL, and RT import. |
 | [Desktop Standard](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For **WSL 2** or **SSH remote hosts** (bundles a matching Linux language server). |
 | [Desktop Google Import](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard + Google account import from Refresh Tokens or JSON backups. |
-| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.25`–`1.5.31` or `1.5.16`. |
+| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.25`–`1.5.32` or `1.5.16`. |
 
 ---
 
@@ -74,7 +74,7 @@ Update with `agy-lab update --check` / `agy-lab update`. For ChatGPT subscriptio
 | **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1` | Experimental (build & Xvfb launch verified) |
 | **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1` | Experimental (real-device verification pending) |
 | **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`; ARM64: `2.39.0`–`2.40.0`, `2.41.1` | Experimental (unverified on real hosts) |
-| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.31` | `local` everywhere; `google` mode on macOS ARM64, Windows x64/ARM64, Linux x64 (glibc) and ARM64 (glibc/musl) |
+| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.32` | Both `local` and `google` on macOS (Apple Silicon and Intel), Windows and Linux (x64 and ARM64). Google mode requires `1.5.32` on Intel Macs and Linux x64 musl. |
 
 The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Builds for `2.40.0` and `2.41.1` have been verified on all six targets. Real accounts, UI and device-specific behavior still need testing. The installer does not support `2.40.1` or `2.41.0`.
 

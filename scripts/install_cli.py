@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bundle_cli import cli_arch, google_login_target, identify_foreign_cli, patch_cli  # noqa: E402
 
-SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31")
+SUPPORTED_CLI_VERSIONS = ("1.5.16", "1.5.25", "1.5.26", "1.5.27", "1.5.28", "1.5.29", "1.5.30", "1.5.31", "1.5.32")
 SUPPORTED_CLI_VERSION = SUPPORTED_CLI_VERSIONS[-1]
 PRODUCT = "Antigravity Lab CLI"
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -68,8 +68,10 @@ def check_cli(source, expected_version=None):
         }
         if "SYSTEMROOT" in os.environ:
             env["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+        # Rosetta can take more than ten seconds to translate a newly signed Intel CLI.
+        timeout = 60 if sys.platform == "darwin" and cli_arch(source) == "x64" else 10
         result = subprocess.run([str(source), "--version"], cwd=temporary, env=env,
-                                capture_output=True, text=True, timeout=10, check=True)
+                                capture_output=True, text=True, timeout=timeout, check=True)
     version = result.stdout.strip()
     if expected_version is not None:
         if version != expected_version:
@@ -225,7 +227,7 @@ def update_install_options(cli_dir, bin_dir):
 
 
 def inspect_install_source(source, node, launcher_source, allow_foreign):
-    foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS)
+    foreign_match = identify_foreign_cli(source, SUPPORTED_CLI_VERSIONS, portable=allow_foreign)
     foreign = foreign_match is not None
     target, version = foreign_match if foreign else (None, None)
     if foreign and not allow_foreign:
