@@ -195,6 +195,11 @@ for (const [name, connection, , header] of ROUTES) {
       assert.deepEqual(next.tools, previous.tools);
       assert.deepEqual(entries(next).slice(0, entries(previous).length), entries(previous));
       assert.equal(other.tools.some(tool => toolName(tool) === 'exit_plan_mode'), false);
+      if (name !== 'compatible Chat') {
+        assert.ok(previous.prompt_cache_key);
+        assert.equal(next.prompt_cache_key, previous.prompt_cache_key);
+        assert.notEqual(other.prompt_cache_key, previous.prompt_cache_key);
+      }
     }
     const unscoped = await send(requestForMode('plan', [message('user', 'Plan another task.')]));
     assert.deepEqual(unscoped.payload.tools.map(toolName), activeTools('plan'));

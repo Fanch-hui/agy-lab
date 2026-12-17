@@ -73,23 +73,34 @@ test('Responses and Chat Completions retain prefixes across ignored model parts 
     assert.deepEqual(next, nextOriginal);
   }
 
-  // Chat Completions drops standalone thought signatures and canonicalizes tool JSON,
-  // but still resets when plain text reasoning (`reasoning_content`) actually changes.
+  // Chat Completions drops standalone thought signatures and `functionCall.thoughtSignature`,
+  // canonicalizes nested attachments/array tool responses, and only resets when plain text
+  // reasoning (`reasoning_content`) actually changes.
   const chatOptions = { ignorePlainThoughts: false, describeUnavailable: true, requestType: 'agent' };
   const chatStability = new PromptStability();
-  emit(chatStability, request(contents, initialRules), chatOptions, compatibleChat);
-  const { wire: chatPrevious } = emit(chatStability, request(continued, updatedRules), chatOptions, compatibleChat);
+  const chatBaseContents = [
+    ...contents,
+    { role: 'user', parts: [{ inlineData: { mimeType: 'text/plain', data: Buffer.from('note').toString('base64') } }] },
+    { role: 'model', parts: [{ functionCall: { id: 'call-2', name: 'read_file', args: { path: 'arr' } }, thoughtSignature: 'sig-a' }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'call-2', name: 'read_file', response: { items: [{ b: 2, a: 1 }] } } }] },
+  ];
+  const chatContinued = [...chatBaseContents, message('user', 'Review the plan.')];
+  emit(chatStability, request(chatBaseContents, initialRules), chatOptions, compatibleChat);
+  const { wire: chatPrevious } = emit(chatStability, request(chatContinued, updatedRules), chatOptions, compatibleChat);
   const chatStableUpcoming = [
-    continued[0],
+    chatContinued[0],
     { parts: [{ thoughtSignature: 'standalone-signature' }, ...contents[1].parts], role: 'model' },
     upcomingWithTextThought[2],
     upcomingWithTextThought[3],
-    ...continued.slice(contents.length),
+    { role: 'user', parts: [{ inlineData: { data: Buffer.from('note').toString('base64'), mimeType: 'text/plain' } }] },
+    { role: 'model', parts: [{ functionCall: { id: 'call-2', name: 'read_file', args: { path: 'arr' } }, thoughtSignature: 'sig-b' }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'call-2', name: 'read_file', response: { items: [{ a: 1, b: 2 }] } } }] },
+    ...chatContinued.slice(chatBaseContents.length),
     message('model', 'Plan ready.'),
     message('user', 'Continue.'),
   ];
   const chatResumed = emit(chatStability, request(chatStableUpcoming, updatedRules), chatOptions, compatibleChat);
-  assert.deepEqual(chatResumed.prepared.diagnostics, { contentsCount: chatStableUpcoming.length, matchedPrefixCount: continued.length });
+  assert.deepEqual(chatResumed.prepared.diagnostics, { contentsCount: chatStableUpcoming.length, matchedPrefixCount: chatContinued.length });
   assert.deepEqual(chatResumed.wire.messages.slice(0, chatPrevious.messages.length), chatPrevious.messages);
   assert.equal(
     emit(chatStability, request(upcomingWithTextThought, updatedRules), chatOptions, compatibleChat).prepared.diagnostics.stabilityResetReason,

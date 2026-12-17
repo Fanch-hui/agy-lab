@@ -3,6 +3,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory } = require('./provider-wire.cjs');
+const { isOpenAIModel } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
@@ -231,11 +232,14 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   if (singleToolCall && !isCompatible(connection)) payload.parallel_tool_calls = false;
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  // Compatible gateways may reject OpenAI's optional request fields. Any encrypted reasoning
-  // they return is still replayed with the corresponding tool call.
+  // Compatible gateways may reject OpenAI's optional request fields. OpenAI/Codex models on
+  // third-party Responses relays still receive `prompt_cache_key` for sticky caching; any
+  // encrypted reasoning they return is still replayed with the corresponding tool call.
   if (!isCompatible(connection)) {
     payload.include = ['reasoning.encrypted_content'];
     if (cache.key) payload.prompt_cache_key = cache.key;
+  } else if (cache.key && isOpenAIModel(connection.model)) {
+    payload.prompt_cache_key = cache.key;
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {

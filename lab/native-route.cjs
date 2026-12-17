@@ -131,10 +131,11 @@ function callableToolNames(request) {
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
 async function cacheFor(connection, request, effort, stability, scope, requestType) {
   const { connectionId, stabilityId, sessionId } = scope;
-  const key = `agy-lab-${digest(connectionId, connection.model)}`;
   // Some providers route a conversation's calls to one cache only by a session header
-  // (`provider-wire.clientHeaders`); the prompt cache key alone lands them on random servers.
+  // (`provider-wire.clientHeaders`); scoping `prompt_cache_key` to the session as well avoids
+  // single-key spillover on OpenAI and single-account pinning on relay pools.
   const session = sessionId ? `agy-lab-${digest(connectionId, connection.model, sessionId)}` : undefined;
+  const key = session ?? `agy-lab-${digest(connectionId, connection.model)}`;
   const plain = { request, cache: { key, session } };
   if (!stability) return plain;
   const subscription = connection.authType === 'siwc';

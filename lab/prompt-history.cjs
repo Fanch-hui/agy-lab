@@ -2,7 +2,7 @@
 
 const { isDeepStrictEqual } = require('node:util');
 const { digest } = require('./prefix-shape.cjs');
-const { orderedJsonObject } = require('./canonical-json.cjs');
+const { orderedJsonValue } = require('./canonical-json.cjs');
 const { modelThoughtKind, plainSystemInstructionText } = require('./provider-wire.cjs');
 
 function paragraphs(instruction) {
@@ -100,27 +100,21 @@ function planOpening(instruction) {
   return { ...instruction, parts: [...(instruction?.parts || []), { text }] };
 }
 
-function orderedFields(value) {
-  const keys = Object.keys(value);
-  if (keys.length < 2) return value;
-  return Object.fromEntries(keys.sort().map(key => [key, value[key]]));
+function orderedKeys(value, mapValue) {
+  return Object.fromEntries(Object.keys(value).sort().map(key => [key, mapValue(key, value[key])]));
 }
 
-function canonicalPart(part) {
-  if (part.functionCall) {
-    const { functionCall } = part;
-    return orderedFields({
-      ...part, functionCall: orderedFields({ ...functionCall, args: orderedJsonObject(functionCall.args) }),
-    });
+function canonicalPart(part, ignorePlainThoughts) {
+  if (!ignorePlainThoughts && part.functionCall && Object.hasOwn(part, 'thoughtSignature')) {
+    const { thoughtSignature: _ignored, ...rest } = part;
+    return orderedJsonValue(rest);
   }
-  if (part.functionResponse) {
-    const { functionResponse } = part;
-    const response = orderedJsonObject(functionResponse.response);
-    return orderedFields({
-      ...part, functionResponse: orderedFields({ ...functionResponse, response }),
-    });
+  if (part.functionResponse && Array.isArray(part.functionResponse.response)) {
+    return orderedKeys(part, (key, value) => key !== 'functionResponse'
+      ? orderedJsonValue(value)
+      : orderedKeys(value, (field, item) => field === 'response' ? item : orderedJsonValue(item)));
   }
-  return orderedFields(part);
+  return orderedJsonValue(part);
 }
 
 function canonicalItem(item, ignorePlainThoughts) {
@@ -132,7 +126,8 @@ function canonicalItem(item, ignorePlainThoughts) {
     // Chat Completions retains text thoughts as `reasoning_content` and drops standalone ones.
     return !thought || (!ignorePlainThoughts && thought === 'text');
   });
-  return orderedFields({ ...item, parts: parts?.map(canonicalPart) });
+  return orderedKeys(item, (key, value) =>
+    key === 'parts' ? parts?.map(part => canonicalPart(part, ignorePlainThoughts)) : orderedJsonValue(value));
 }
 
 function contentHashes(contents, ignorePlainThoughts = false) {

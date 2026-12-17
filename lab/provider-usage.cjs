@@ -12,9 +12,11 @@ function usageTracker(onUsage) {
       outputTokenCount: usage.output_tokens ?? usage.completion_tokens,
       totalTokenCount: usage.total_tokens,
       cachedContentTokenCount: usage.input_tokens_details?.cached_tokens ??
-        usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens,
+        usage.prompt_tokens_details?.cached_tokens ?? usage.prompt_cache_hit_tokens ??
+        usage.cache_read_input_tokens,
       thoughtsTokenCount: usage.output_tokens_details?.reasoning_tokens ?? usage.completion_tokens_details?.reasoning_tokens,
-      cacheWriteTokens: usage.input_tokens_details?.cache_write_tokens,
+      cacheWriteTokens: usage.input_tokens_details?.cache_write_tokens ??
+        usage.prompt_tokens_details?.cache_write_tokens ?? usage.cache_creation_input_tokens,
     };
     let reported = false;
     let advanced = false;
