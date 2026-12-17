@@ -140,9 +140,13 @@ function requestFor(connection, request, reasoningEffort, cache = {}, serviceTie
 }
 
 function finishReasonFor(reason) {
-  if (reason === 'stop' || reason === 'tool_calls') return 'STOP';
-  if (reason === 'length') return 'MAX_TOKENS';
-  if (reason === 'content_filter') return 'SAFETY';
+  const normalized = typeof reason === 'string' ? reason.trim().toLowerCase() : reason;
+  if (normalized === 'stop' || normalized === 'tool_calls') return 'STOP';
+  if (normalized === 'length') return 'MAX_TOKENS';
+  if (normalized === 'content_filter' || normalized === 'safety') return 'SAFETY';
+  if (normalized === 'malformed_response' || normalized === 'malformed_function_call') return 'MALFORMED_FUNCTION_CALL';
+  if (normalized === 'unexpected_tool_call') return 'UNEXPECTED_TOOL_CALL';
+  if (normalized === 'recitation') return 'RECITATION';
   throw new Error(`Unsupported model finish reason: ${reason}`);
 }
 

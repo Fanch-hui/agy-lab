@@ -238,8 +238,8 @@ test('retries a Chat Completions reply that emits only leading whitespace before
   ]);
 });
 
-test('reports truncation and filtering with usage even when tool arguments are incomplete', async context => {
-  const reasons = ['length', 'content_filter'];
+test('reports truncation, filtering, and Gemini malformed-call finish reasons with usage even when tool arguments are incomplete', async context => {
+  const reasons = ['length', 'content_filter', 'malformed_response', 'MALFORMED_FUNCTION_CALL', 'unexpected_tool_call', 'recitation'];
   const baseUrl = await serverFor((request, response) => {
     request.resume();
     sendEvents(response, [
@@ -250,7 +250,7 @@ test('reports truncation and filtering with usage even when tool arguments are i
     ]);
   }, context);
 
-  for (const reason of ['MAX_TOKENS', 'SAFETY']) {
+  for (const reason of ['MAX_TOKENS', 'SAFETY', 'MALFORMED_FUNCTION_CALL', 'MALFORMED_FUNCTION_CALL', 'UNEXPECTED_TOOL_CALL', 'RECITATION']) {
     const chunks = [];
     await generate({ connection: { baseUrl, model: 'test' }, request: {
       contents: [{ role: 'user', parts: [{ text: 'Read the file.' }] }],
