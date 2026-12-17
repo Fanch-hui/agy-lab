@@ -701,6 +701,57 @@ def patch_lab_pick_retention(app_root):
     update_file(app_root / "dist" / "storage.js", transform)
 
 
+def patch_webview_sandbox(app_root):
+    download_routing = app_root / "dist" / "webviewDownloadRouting.js"
+    if download_routing.is_file():
+        download_anchor = (
+            "        if (st) {\n"
+            "            if (st.isSymbolicLink()) {\n"
+            "                throw new Error(`brainDownloadsDir rejects symbolic link segment: \"${levelDir}\"`);\n"
+            "            }\n"
+            "            if (!st.isDirectory()) {\n"
+            "                throw new Error(`brainDownloadsDir segment is not a directory: \"${levelDir}\"`);\n"
+            "            }\n"
+            "        }"
+        )
+        download_replacement = (
+            "        if (st) {\n"
+            "            if (st.isSymbolicLink()) {\n"
+            "                if (levelDir === hierarchyDirs[0] && require('./lab/history-sync.cjs').isSharedBrainLink(levelDir)) {\n"
+            "                    continue;\n"
+            "                }\n"
+            "                throw new Error(`brainDownloadsDir rejects symbolic link segment: \"${levelDir}\"`);\n"
+            "            }\n"
+            "            if (!st.isDirectory()) {\n"
+            "                throw new Error(`brainDownloadsDir segment is not a directory: \"${levelDir}\"`);\n"
+            "            }\n"
+            "        }"
+        )
+        update_file(
+            download_routing,
+            lambda source: replace_once(source, download_anchor, download_replacement, "shared brain download routing"),
+        )
+    upload_validation = app_root / "dist" / "webviewUploadValidation.js"
+    if upload_validation.is_file():
+        upload_anchor = (
+            "        if (st.isSymbolicLink() || !st.isDirectory()) {\n"
+            "            throw new Error(`sandboxUploadsDir rejects symlink or non-directory segment: \"${levelDir}\"`);\n"
+            "        }"
+        )
+        upload_replacement = (
+            "        if (st.isSymbolicLink() && levelDir === brainDir && require('./lab/history-sync.cjs').isSharedBrainLink(levelDir)) {\n"
+            "            continue;\n"
+            "        }\n"
+            "        else if (st.isSymbolicLink() || !st.isDirectory()) {\n"
+            "            throw new Error(`sandboxUploadsDir rejects symlink or non-directory segment: \"${levelDir}\"`);\n"
+            "        }"
+        )
+        update_file(
+            upload_validation,
+            lambda source: replace_once(source, upload_anchor, upload_replacement, "shared brain upload validation"),
+        )
+
+
 def patch_ipc_updater(app_root):
     path = app_root / "dist" / "ipcHandlers.js"
     variants = (
@@ -829,6 +880,7 @@ def install_lab(app_root, lab_dir, *, linux_desktop=False, ssh=True, wsl_nat=Fal
     patch_updater(app_root)
     patch_ipc_updater(app_root)
     patch_lab_pick_retention(app_root)
+    patch_webview_sandbox(app_root)
 
 
 def sign_item(original, target, entitlement_file):
