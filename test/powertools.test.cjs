@@ -317,7 +317,8 @@ test('powertools_bundle rejects an incompatible renderer missing required marker
 });
 
 for (const [version, source, label] of [
-  ['2.20.5', STAGED_POWERTOOLS, "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
+  ['2.20.9', STAGED_POWERTOOLS, "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
+  ['2.20.5', path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools-2.20.5-verified'), "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
   ['2.20.3', path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools-2.20.3'), "}, `${liveSpeed} tok/s`)"],
 ]) {
   test(`Powertools ${version} keeps its composer speed label after adaptation`, async t => {
@@ -568,11 +569,13 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     assert.equal(tracker.removeSnapshot(email), false);
   });
   for (const stubbed of ['accounts.mjs', 'credential-vault.mjs', 'relaunch-worker.mjs', 'external-agent.mjs',
-    'codex-bridge.mjs', 'ssh-remote.mjs', 'acp-discovery.mjs', 'companion-mods.mjs']) {
+    'codex-bridge.mjs', 'ssh-remote.mjs', 'acp-discovery.mjs', 'companion-mods.mjs', 'native-compat-notice.mjs']) {
     assert.ok(readBundle(stubbed).length < 1500, `${stubbed} must remain a minimal stub`);
   }
   assert.doesNotMatch(readBundle('credential-vault.mjs'), /keychain|security /i);
   assert.doesNotMatch(readBundle('relaunch-worker.mjs'), /taskkill|spawn/i);
+  assert.doesNotMatch(readBundle('native-compat-notice.mjs'), /__agyCompatNotice|plugin-update|update\.status/i);
+  assert.equal(typeof (await importBundle('launcher.mjs')).isRemoteSshEnvironment, 'function');
   await t.test('auto-allow leaves prompts untouched when disabled or outside Turbo', async () => {
     const { installAutoAllow } = await importBundle('native-auto-allow.mjs');
     const clicks = [];
@@ -642,6 +645,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   let quotaListener = null;
   const pushedQuotaScripts = [];
   const pushedLabQuotaScripts = [];
+  const evaluatedScripts = [];
   const sampleOverview = {
     accountId: 'default',
     email: 'dev@example.com',
@@ -668,6 +672,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
     url: 'https://127.0.0.1:44444/',
     title: 'AGY Lab',
     evalImpl: script => {
+      evaluatedScripts.push(script);
       if (script.includes('const isHub=')) {
         return { ua: 'AGYLab/0.9.6', isHub: true, sshKind: '', sshHost: '', title: 'AGY Lab' };
       }
@@ -801,6 +806,23 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   assert.equal(upd.labManaged, true);
   const updInstall = await callRpc('update.install', { version: '9.9.9' });
   assert.match(updInstall.error || '', /AGY Lab/);
+
+  const evalsBeforeCompat = evaluatedScripts.length;
+  const compatBlocked = await callRpc('native.compatBlocked', { error: 'synthetic mismatch', clientVersion: '2.41.2' });
+  assert.equal(compatBlocked.ok, true);
+  if (bundled.version !== '2.20.5' && bundled.version !== '2.20.3' && bundled.version !== '2.20.0') {
+    assert.equal(compatBlocked.labManaged, true);
+  }
+  await handle.ready()?.syncCompatNotice?.({ force: true });
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(evaluatedScripts.some(s => /agy-compat-notice|createCompatNotice/.test(s)), false,
+    'Lab must never inject the standalone Powertools updater compatibility card');
+  if (bundled.version !== '2.20.5' && bundled.version !== '2.20.3' && bundled.version !== '2.20.0') {
+    const unexpectedCompatEvals = evaluatedScripts.slice(evalsBeforeCompat).filter(s =>
+      !s.includes('__agyPowertoolsReceive') && !s.includes('compatNoticeActive:'));
+    assert.deepEqual(unexpectedCompatEvals, [],
+      'Lab must not evaluate compat-notice scripts after native.compatBlocked or syncCompatNotice');
+  }
 
   const proxy = await callRpc('proxy.status');
   assert.equal(proxy.configured, false);
