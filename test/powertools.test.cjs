@@ -22,6 +22,25 @@ const { enablePowertools } = require('../lab/powertools.cjs');
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const STAGED_POWERTOOLS = path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools');
 
+const POWERTOOLS_VERSIONS = ['2.20.9', '2.20.5', '2.20.3'];
+const GENERIC_POWERTOOLS_VERSION = (() => {
+  const manifest = path.join(STAGED_POWERTOOLS, 'package.json');
+  try {
+    return fs.existsSync(manifest) ? JSON.parse(fs.readFileSync(manifest, 'utf8')).version : null;
+  } catch {
+    return null;
+  }
+})();
+
+function stagedPowertoolsFor(version) {
+  const sourceRoot = path.join(PROJECT_ROOT, 'build', 'source');
+  for (const folder of [`agy-powertools-${version}-verified`, `agy-powertools-${version}`]) {
+    const candidate = path.join(sourceRoot, folder);
+    if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
+  }
+  return GENERIC_POWERTOOLS_VERSION === version ? STAGED_POWERTOOLS : null;
+}
+
 const CLOSED_RENDERER = `(function(){'use strict';
 var pop=()=>{return {defaultOpen:1,matchTriggerWidth:1,disableMobileSheet:1}},
     child=()=>{return {startDragTracking:1,tag:'popover-trigger-element',asChild:1}},
@@ -316,13 +335,15 @@ test('powertools_bundle rejects an incompatible renderer missing required marker
   );
 });
 
-for (const [version, source, label] of [
-  ['2.20.9', STAGED_POWERTOOLS, "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
-  ['2.20.5', path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools-2.20.5-verified'), "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
-  ['2.20.3', path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools-2.20.3'), "}, `${liveSpeed} tok/s`)"],
-]) {
+const SPEED_LABELS = [
+  ['2.20.9', "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
+  ['2.20.5', "'data-agy-reserve': FOOTER_LABEL_RESERVE.speed }, footerTpsText(liveSpeed)"],
+  ['2.20.3', "}, `${liveSpeed} tok/s`)"],
+];
+for (const [version, label] of SPEED_LABELS) {
   test(`Powertools ${version} keeps its composer speed label after adaptation`, async t => {
-    if (!fs.existsSync(source)) return t.skip(`Powertools ${version} source is not staged locally`);
+    const source = stagedPowertoolsFor(version);
+    if (!source) return t.skip(`Powertools ${version} source is not staged locally`);
     const dir = makeTempDir(t);
     const renderer = path.join(dir, 'renderer.js');
     fs.writeFileSync(renderer, CLOSED_RENDERER);
@@ -337,11 +358,7 @@ for (const [version, source, label] of [
   });
 }
 
-test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and disabled conflicting RPCs', async t => {
-  if (!fs.existsSync(STAGED_POWERTOOLS)) {
-    t.skip('build/source/agy-powertools is not staged locally');
-    return;
-  }
+async function checkBundledIsolation(t, stagedDir) {
   const dir = makeTempDir(t);
   const fakeRenderer = path.join(dir, 'renderer.js');
   // Minimal synthetic renderer containing all structural markers validated at build time.
@@ -354,7 +371,7 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   `);
   const bundledDir = path.join(dir, 'powertools');
   const { bundlePowertools } = await import(pathToFileURL(path.join(PROJECT_ROOT, 'scripts', 'powertools_bundle.mjs')).href);
-  const bundled = await bundlePowertools(STAGED_POWERTOOLS, fakeRenderer, bundledDir);
+  const bundled = await bundlePowertools(stagedDir, fakeRenderer, bundledDir);
   assert.ok(bundled.version);
   assert.ok(bundled.declaredCount >= 2);
   assert.ok(fs.existsSync(path.join(bundledDir, 'LICENSE')));
@@ -807,17 +824,17 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
   const updInstall = await callRpc('update.install', { version: '9.9.9' });
   assert.match(updInstall.error || '', /AGY Lab/);
 
-  const evalsBeforeCompat = evaluatedScripts.length;
-  const compatBlocked = await callRpc('native.compatBlocked', { error: 'synthetic mismatch', clientVersion: '2.41.2' });
-  assert.equal(compatBlocked.ok, true);
-  if (bundled.version !== '2.20.5' && bundled.version !== '2.20.3' && bundled.version !== '2.20.0') {
-    assert.equal(compatBlocked.labManaged, true);
-  }
-  await handle.ready()?.syncCompatNotice?.({ force: true });
-  await new Promise(resolve => setTimeout(resolve, 50));
   assert.equal(evaluatedScripts.some(s => /agy-compat-notice|createCompatNotice/.test(s)), false,
     'Lab must never inject the standalone Powertools updater compatibility card');
-  if (bundled.version !== '2.20.5' && bundled.version !== '2.20.3' && bundled.version !== '2.20.0') {
+  if (!['2.20.0', '2.20.3', '2.20.5'].includes(bundled.version)) {
+    const evalsBeforeCompat = evaluatedScripts.length;
+    const compatBlocked = await callRpc('native.compatBlocked', { error: 'synthetic mismatch', clientVersion: '2.41.2' });
+    assert.equal(compatBlocked.ok, true);
+    assert.equal(compatBlocked.labManaged, true);
+    await handle.ready()?.syncCompatNotice?.({ force: true });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(evaluatedScripts.some(s => /agy-compat-notice|createCompatNotice/.test(s)), false,
+      'Lab must never inject the standalone Powertools updater compatibility card');
     const unexpectedCompatEvals = evaluatedScripts.slice(evalsBeforeCompat).filter(s =>
       !s.includes('__agyPowertoolsReceive') && !s.includes('compatNoticeActive:'));
     assert.deepEqual(unexpectedCompatEvals, [],
@@ -1191,7 +1208,15 @@ test('bundled Powertools runs strictly isolated in AGY Lab with zero CDP and dis
 
   // Clean shutdown on will-quit.
   app.emit('will-quit');
-});
+}
+
+for (const version of [...new Set([GENERIC_POWERTOOLS_VERSION, ...POWERTOOLS_VERSIONS].filter(Boolean))]) {
+  test(`bundled Powertools ${version} runs strictly isolated in AGY Lab with zero CDP and disabled conflicting RPCs`, async t => {
+    const source = stagedPowertoolsFor(version);
+    if (!source) return t.skip(`Powertools ${version} source is not staged locally`);
+    await checkBundledIsolation(t, source);
+  });
+}
 
 test('bundled Powertools recognizes AGY Lab external models across overview, quota, pricing, context, and cache', async t => {
   if (!fs.existsSync(STAGED_POWERTOOLS)) {
