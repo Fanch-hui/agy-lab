@@ -401,6 +401,8 @@ test('names Lab and the conversation to third parties, and keeps the subscriptio
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://relay.example/v1', wireApi: 'responses' }, 'agy-lab-s'),
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'session-id': 'agy-lab-s' });
+  assert.deepEqual(clientHeaders({ baseUrl: 'https://relay.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' }, 'agy-lab-s'),
+    { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s', 'session-id': 'agy-lab-s', session_id: 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'http://127.0.0.1:3425/v1' }, 'agy-lab-s'),
     { 'user-agent': 'agy-lab', 'x-session-id': 'agy-lab-s' });
   assert.deepEqual(clientHeaders({ baseUrl: 'https://api.deepseek.com' }, undefined), { 'user-agent': 'agy-lab' });
