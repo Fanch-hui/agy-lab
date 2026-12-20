@@ -13,6 +13,7 @@ from pathlib import Path
 
 from bundle_gemini_layouts import LAYOUTS as GEMINI_LAYOUTS
 from renderer_gemini import patch_gemini_models
+from renderer_selection import patch_external_selection
 from renderer_roles import patch_source as patch_orchestrator, replace_one
 
 
@@ -111,7 +112,7 @@ def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_s
         from bundle_gemini_exec import patch_gemini_executor
         patch_gemini_env(binary_path, platform, arch, version)
         patch_gemini_executor(binary_path, platform, arch, version)
-    return patch_renderer(binary_path, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
+    return patch_renderer(binary_path, version=version, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
 
 
 def _deflate(data, mem_level, boundaries=()):
@@ -150,12 +151,14 @@ def compress_renderer(data, capacity):
     raise RuntimeError(f"Patched renderer no longer fits in the language server ({details})")
 
 
-def patch_renderer(binary_path, *, powertools_scope_bridge=False, local_gemini=False):
+def patch_renderer(binary_path, *, version=None, powertools_scope_bridge=False, local_gemini=False):
     """Patch the embedded renderer in place and return the patched source."""
     with Path(binary_path).open("r+b") as stream:
         with mmap.mmap(stream.fileno(), 0) as binary:
             local, central, data_start, size = find_renderer(binary)
             source = zlib.decompress(binary[data_start:data_start + size], -15).decode("utf-8")
+            if version in ("2.41.1", "2.41.2"):
+                source = patch_external_selection(source)
             patched = patch_source(source, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
             updated = patched.encode("utf-8")
             compressed = compress_renderer(updated, size)

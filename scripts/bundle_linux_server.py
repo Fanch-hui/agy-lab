@@ -487,7 +487,7 @@ def bundle_linux_servers(servers, version, resources, app_root, *, powertools_sc
         target = resources / "bin" / BUNDLED_SERVER_NAMES[arch]
         shutil.copy2(source, target)
         patch_linux_server(target, version, arch=arch)
-        patch_renderer(target, powertools_scope_bridge=powertools_scope_bridge)
+        patch_renderer(target, version=version, powertools_scope_bridge=powertools_scope_bridge)
         targets[arch] = target
     write_linux_server_metadata(targets, app_root)
     return targets
