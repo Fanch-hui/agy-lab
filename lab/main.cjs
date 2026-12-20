@@ -78,7 +78,17 @@ function broadcastUiEvent(channel, payload) {
 }
 
 app.once('ready', () => {
-  const unsubscribe = google.onRenewalChange(() => {
+  const retryTimers = new Set();
+  const unsubscribe = google.onRenewalChange(retryAt => {
+    // The regular minute sweep can miss a short retry window. Recheck eligibility at the deadline.
+    if (Number.isFinite(retryAt)) {
+      const retry = setTimeout(() => {
+        retryTimers.delete(retry);
+        renew();
+      }, Math.max(0, retryAt - Date.now()));
+      retry.unref();
+      retryTimers.add(retry);
+    }
     broadcastUiEvent('agy-lab:google-renewal-changed');
     googleQuota.notifyChanged();
   });
@@ -98,6 +108,7 @@ app.once('ready', () => {
   powerMonitor.on('resume', onResume);
   app.once('will-quit', () => {
     clearInterval(timer);
+    for (const retry of retryTimers) clearTimeout(retry);
     powerMonitor.off('resume', onResume);
     unsubscribe();
     unsubscribeSiwcQuota();

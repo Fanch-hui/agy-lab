@@ -19,10 +19,11 @@ const LEGACY_VERSIONS = new Set(['2.35.1', '2.35.2']);
 const HTTPS_READY = /listening on \w+ port at (\d+) for HTTPS\b/i;
 const HTTP_READY = /listening on \w+ port at (\d+) for HTTP\b/i;
 function accountError(message, properties) {
-  return Object.assign(new Error(message), { renewalHint: message }, properties);
+  const renewalReason = properties?.code === 'GOOGLE_REAUTH_REQUIRED' ? 'reauth_required' : 'native_failed';
+  return Object.assign(new Error(message), { renewalHint: message, renewalStage: 'native', renewalReason }, properties);
 }
 const failure = () => accountError('Google 账号续期未完成，请稍后重试。');
-const timedOut = () => accountError('Google 账号续期超时，请检查网络后重试。', { retryableRenewal: true });
+const timedOut = () => accountError('Google 账号续期超时，请检查网络后重试。', { retryableRenewal: true, renewalReason: 'timeout' });
 const renewalDirectory = userData => path.join(userData, 'google-renewal');
 
 function clearPreviousRenewal(userData) {
@@ -147,7 +148,7 @@ function renewalFailure(auth, hasFreshToken) {
     return timedOut();
   }
   if (/proxyconnect|dial (?:tcp|udp)|connection (?:refused|reset)|network is unreachable|no such host/i.test(message)) {
-    return accountError('续期时连接失败，请检查网络后重试。', { retryableRenewal: true });
+    return accountError('续期时连接失败，请检查网络后重试。', { retryableRenewal: true, renewalReason: 'network' });
   }
   if (auth?.generalError) return accountError('Antigravity 验证该账号时返回了错误，请稍后重试。');
   return hasFreshToken
@@ -186,7 +187,9 @@ function checkReportedScopes(auth) {
   // Personal logins can omit grantedScopes. A new worker has no other accounts or cached user status.
   const scopes = auth.grantedScopes;
   if (scopes != null && (!Array.isArray(scopes) || (scopes.length && !scopes.includes(AICODE_SCOPE)))) {
-    throw accountError('该账号缺少 Antigravity 桌面权限，请通过「添加 Google 账号」重新授权。');
+    throw accountError('该账号缺少 Antigravity 桌面权限，请通过「添加 Google 账号」重新授权。', {
+      code: 'GOOGLE_REAUTH_REQUIRED', renewalReason: 'missing_scope',
+    });
   }
 }
 
