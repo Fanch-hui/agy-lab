@@ -38,9 +38,9 @@ function Veb(a,b){var c=a.customModels,d=a.modelSorts;if(a.visibleModelConfigs.l
 const NA={},catalog=a=>a.catalog,select=(state,models,id)=>Veb(models,state.byConversation[id]);
 var $eb=(a,b,c,d,f=!1)=>select(a.modelSelection??NA,catalog(a,d),b,c,d,f),other=null;
 function dispatch(F,b,t,ya,Ba=false,Za=false,J=null){
-    let rb={...ya,cascadeConfig:Za?void 0:ya.cascadeConfig,customAgentSpec:Za?void 0:J};
-    return rb;
+    let rb={...ya,cascadeConfig:Za?void 0:ya.cascadeConfig,customAgentSpec:Za?void 0:J};return wrap(F,ya.cascadeId,()=>rb);
 }
+const wrap=(store,id,fn)=>fn();
 const gemini={label:'Gemini',value:1050,modelId:'gemini'};
 const gpt={label:'GPT',value:2200,modelId:'agy-ext-gpt'};
 const hidden={...gpt,value:2100,modelId:'agy-ext--exec-gpt'};
@@ -119,6 +119,21 @@ class ExternalSelectionTest(unittest.TestCase):
             assert.equal(send(gemini,1050,[false,true]).cascadeConfig,undefined);
         """)
 
+    def test_renamed_store_variable_is_captured_for_242_dispatch(self):
+        modern_host = HOST.replace(
+            "function dispatch(F,b,t,ya,Ba=false,Za=false,J=null){\n"
+            "    let rb={...ya,cascadeConfig:Za?void 0:ya.cascadeConfig,customAgentSpec:Za?void 0:J};return wrap(F,ya.cascadeId,()=>rb);\n"
+            "}",
+            "function dispatch(I,b,t,Da,Ba=false,Za=false,M=null){\n"
+            "    let lb={...Da,cascadeConfig:Za?void 0:Da.cascadeConfig,customAgentSpec:Za?void 0:M};return wrap(I,Da.cascadeId,()=>lb);\n"
+            "}",
+        )
+        patched = patch_external_selection(modern_host)
+        self.assertIn("agyLabCheckFollowUp(I.getState(),b,t,Da.cascadeConfig)", patched)
+        subprocess.run(["node", "-e", patched + "pick(gpt);assert.throws(()=>send(gemini),/reselect/);send(gpt);"], check=True)
+
     def test_incompatible_host_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "pending follow-up"):
             patch_external_selection(HOST.replace('let rb=', 'const rb='))
+        with self.assertRaisesRegex(RuntimeError, "pending follow-up"):
+            patch_external_selection(HOST.replace('return wrap(F,ya.cascadeId,()=>rb);', 'return rb;'))

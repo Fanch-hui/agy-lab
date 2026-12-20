@@ -7,14 +7,14 @@ def patch_external_selection(source):
     # The host resolves ordinary choices by label, which is also used by hidden
     # execution slots. Keep the actual row for a Lab pick.
     source = replace_one(
-        source, rf'var va=fa\.isCustom\?fa:{IDENT}\(v,t,fa\.label\);if\(va\)\{{fa=n\?\.getState\(\);',
-        lambda m: 'const agyId=fa.modelId?.startsWith("agy-ext-")?fa.modelId:void 0;'
-        + m[0].replace('fa.isCustom?', 'agyId||fa.isCustom?'),
+        source, rf'var (?P<row>{IDENT})=(?P<pick>{IDENT})\.isCustom\?(?P=pick):{IDENT}\({IDENT},{IDENT},(?P=pick)\.label\);if\((?P=row)\)\{{(?P=pick)={IDENT}\?\.getState\(\);',
+        lambda m: f'const agyId={m["pick"]}.modelId?.startsWith("agy-ext-")?{m["pick"]}.modelId:void 0;'
+        + m[0].replace(f'{m["pick"]}.isCustom?', f'agyId||{m["pick"]}.isCustom?'),
         "external model picker",
     )
     source = replace_one(
-        source, r'model:va\.value,customLabel:va\.isCustom\?\s*va\.label:void 0,contextWindow:ma,pick:',
-        r'agyLabModelId:va.modelId?.startsWith("agy-ext-")?va.modelId:void 0,\g<0>', "external model pick identity",
+        source, rf'model:(?P<row>{IDENT})\.value,customLabel:(?P=row)\.isCustom\?\s*(?P=row)\.label:void 0,contextWindow:{IDENT},pick:',
+        r'agyLabModelId:\g<row>.modelId?.startsWith("agy-ext-")?\g<row>.modelId:void 0,\g<0>', "external model pick identity",
     )
     # Only the conversation owns this guard. Neither global defaults nor a
     # different conversation with the same enum should be affected.
@@ -61,7 +61,12 @@ function agyLabCheckFollowUp(state,id,selected,config){
 \g<0>""", "live conversation model selector",
     )
     return replace_one(
-        source, r'let rb=\{\.\.\.ya,cascadeConfig:Za\?void 0:ya\.cascadeConfig,customAgentSpec:Za\?void 0:J\};',
-        r'if(!Ba&&!Za&&b===ya.cascadeId&&b!==void 0)agyLabCheckFollowUp(F.getState(),b,t,ya.cascadeConfig);'
-        r'\g<0>', "pending follow-up model check",
+        source,
+        rf'let (?P<req>{IDENT})=\{{\.\.\.(?P<base>{IDENT}),cascadeConfig:(?P<noCfg>{IDENT})\?void 0:(?P=base)\.cascadeConfig,'
+        rf'customAgentSpec:(?P=noCfg)\?void 0:{IDENT}\}};(?P<tail>(?:.{{0,80}}?){IDENT}\((?P<store>{IDENT}),(?P=base)\.cascadeId,)',
+        lambda m: (
+            f'if(!Ba&&!{m["noCfg"]}&&b==={m["base"]}.cascadeId&&b!==void 0)'
+            f'agyLabCheckFollowUp({m["store"]}.getState(),b,t,{m["base"]}.cascadeConfig);{m[0]}'
+        ),
+        "pending follow-up model check",
     )
