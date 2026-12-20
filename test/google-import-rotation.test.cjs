@@ -81,3 +81,28 @@ test('a reimport checkpoints a rotation before a failed email lookup', async t =
   }), /无法连接/);
   assert.equal(stored().accounts[0].pendingRefreshToken, rotated);
 });
+
+test('background renewal skips legacy aliases of the live refresh token before the first list', async t => {
+  const calls = [];
+  const { accounts, slot, seedStore } = fixture(t, { refresh: async token => {
+    calls.push(token);
+    return payload(email, rotated);
+  } });
+  slot.value = value('current@example.test', original);
+  seedStore({ accounts: [legacy(email, original)] });
+  await accounts.renewSavedAccounts();
+  assert.deepEqual(calls, []);
+});
+
+test('retains rotation when Google returns an unusable access token lifetime', async t => {
+  const { accounts, seedStore, stored } = fixture(t);
+  const saved = legacy(email, original);
+  seedStore({ accounts: [saved] });
+  await assert.rejects(accounts.importBackup(original, 0, {
+    client: { client_id: 'test' },
+    fetchImpl: async () => Response.json({
+      access_token: 'access-fixture', refresh_token: rotated, token_type: 'Bearer', expires_in: 0,
+    }),
+  }), /访问令牌格式无效/);
+  assert.deepEqual(stored().accounts, [{ ...saved, pendingRefreshToken: rotated }]);
+});

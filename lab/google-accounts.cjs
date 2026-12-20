@@ -364,7 +364,10 @@ function createGoogleAccounts({ storageFile, encryption, slot, restartWith, refr
     if (!due.length || (slot.isAvailable && !await slot.isAvailable())) return [];
     const login = await readLogin(slot, { allowMissingIdentity: true });
     if (login?.identityMissing) return [];
-    return due.filter(item => !sameEmail(login?.email, item.row.email))
+    // A legacy alias may still reference the live session before list() reconciles it.
+    const liveToken = login && credentialOf(slot, login.value).refreshToken;
+    return due.filter(({ row, credential }) => !sameEmail(login?.email, row.email) &&
+      (row.pendingRefreshToken || credential.refreshToken) !== liveToken)
       .sort((a, b) => a.priority - b.priority)
       .slice(0, capacity)
       .map(({ row, credential }) => startRenewal(row, credential, true));

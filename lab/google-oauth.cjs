@@ -135,6 +135,10 @@ async function requestGoogleToken(refreshToken, {
     body: form,
   }, fetchImpl, signal);
   if (!response.ok) throw tokenError(response, body);
+  // A successful exchange can invalidate the old refresh token even if the access token is unusable.
+  if (onRotation && typeof body.refresh_token === 'string' && body.refresh_token && body.refresh_token !== refreshToken) {
+    await onRotation(body.refresh_token);
+  }
   if (typeof body?.access_token !== 'string' || !body.access_token ||
       typeof body.token_type !== 'string' || body.token_type.toLowerCase() !== 'bearer' ||
       !Number.isSafeInteger(body.expires_in) || body.expires_in <= 0 ||
@@ -144,10 +148,6 @@ async function requestGoogleToken(refreshToken, {
   const expiresAt = Date.now() + body.expires_in * 1000;
   if (!Number.isFinite(expiresAt) || expiresAt > 8640000000000000) {
     throw failure('token', 'invalid_expiry', 'Google 返回的访问令牌有效期无效。', response.status);
-  }
-  // The old token may already be invalid while the account's identity checks are still pending.
-  if (onRotation && body.refresh_token && body.refresh_token !== refreshToken) {
-    await onRotation(body.refresh_token);
   }
   const { access_token, refresh_token, scope, id_token } = body;
   return { token: { access_token, refresh_token, scope, id_token }, expiresAt };
