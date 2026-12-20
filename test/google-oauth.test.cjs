@@ -209,3 +209,22 @@ test('classifies scope failures and honors caller cancellation before the next r
   }), { name: 'AbortError' });
   assert.equal(calls, 0);
 });
+
+test('malformed Google responses never request reauthorization', async () => {
+  for (const stage of ['token', 'scope', 'userinfo']) {
+    for (const invalid of [new Response('<html>Proxy error</html>'), json({})]) {
+      const fetchImpl = async url => {
+        if (url.endsWith('/token') && stage !== 'token') {
+          return json({ ...tokenResponse, scope: stage === 'scope' ? undefined : aicode });
+        }
+        return invalid;
+      };
+      await assert.rejects(exchangeGoogleRefreshToken(refreshToken, { fetchImpl }), error => {
+        assert.equal(error.renewalStage, stage);
+        assert.equal(error.retryableRenewal, true);
+        assert.doesNotMatch(error.renewalHint, /重新授权|重新登录|Proxy error/);
+        return true;
+      });
+    }
+  }
+});

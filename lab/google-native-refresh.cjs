@@ -103,8 +103,19 @@ async function nativeAccountRequest(method, useH2c, port, csrf, signal) {
     stream.end('{}');
     const chunks = [];
     for await (const chunk of stream) chunks.push(chunk);
+    if (status === 408 || status === 429 || status >= 500) {
+      throw accountError('Antigravity 服务暂时不可用，请稍后重试。', {
+        retryableRenewal: true, renewalReason: status === 429 ? 'rate_limit' : 'unavailable', httpStatus: status,
+      });
+    }
     if (status !== 200) throw failure();
-    return JSON.parse(Buffer.concat(chunks));
+    try {
+      return JSON.parse(Buffer.concat(chunks));
+    } catch {
+      throw accountError('Antigravity 返回的数据格式异常，请稍后重试。', {
+        retryableRenewal: true, renewalReason: 'malformed_response', httpStatus: status,
+      });
+    }
   } finally {
     session.destroy();
   }
@@ -186,7 +197,12 @@ function verifiedNativeSession(savedProfile, stagedProfile, email) {
 function checkReportedScopes(auth) {
   // Personal logins can omit grantedScopes. A new worker has no other accounts or cached user status.
   const scopes = auth.grantedScopes;
-  if (scopes != null && (!Array.isArray(scopes) || (scopes.length && !scopes.includes(AICODE_SCOPE)))) {
+  if (scopes != null && (!Array.isArray(scopes) || scopes.some(scope => typeof scope !== 'string'))) {
+    throw accountError('Antigravity 返回的授权范围格式异常，请稍后重试。', {
+      retryableRenewal: true, renewalReason: 'malformed_response',
+    });
+  }
+  if (scopes?.length && !scopes.includes(AICODE_SCOPE)) {
     throw accountError('该账号缺少 Antigravity 桌面权限，请通过「添加 Google 账号」重新授权。', {
       code: 'GOOGLE_REAUTH_REQUIRED', renewalReason: 'missing_scope',
     });
@@ -276,7 +292,9 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
     const auth = status?.authResult;
     if (!confirmedLogin(auth)) throw renewalFailure(auth, hasFreshAccess(renewed));
     if (!hasFreshAccess(renewed)) {
-      if (userLookupFailed) throw accountError('Antigravity 已确认登录，但暂时无法读取账号资料，请稍后重试。');
+      if (userLookupFailed) throw accountError('Antigravity 已确认登录，但暂时无法读取账号资料，请稍后重试。', {
+        retryableRenewal: true, renewalReason: 'unavailable',
+      });
       return verifiedNativeSession(savedProfile, renewed, userEmail);
     }
     try {

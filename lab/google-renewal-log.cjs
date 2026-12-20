@@ -12,7 +12,7 @@ const REASONS = new Set([
   'timeout', 'network', 'unavailable', 'rate_limit', 'invalid_grant', 'missing_scope',
   'invalid_client', 'unauthorized', 'rejected', 'missing_scope_data', 'missing_token',
   'missing_client', 'invalid_token', 'invalid_expiry', 'unverified_email',
-  'identity_mismatch', 'storage_failed', 'native_failed', 'reauth_required',
+  'malformed_response', 'identity_mismatch', 'storage_failed', 'native_failed', 'reauth_required',
 ]);
 
 // Keep the key separate so exported diagnostics cannot be used to check guessed addresses.

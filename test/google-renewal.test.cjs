@@ -107,3 +107,123 @@ test('missing scope pauses background renewal and identifies the permission', as
   await accounts.renewSavedAccounts();
   assert.equal(attempts, 1);
 });
+
+test('a due retry starts while an unrelated slow account is still pending', async t => {
+  const release = Promise.withResolvers();
+  const failed = Promise.withResolvers();
+  let attempts = 0;
+  const { accounts, advance, seedStore } = setup(t, async (url, request) => {
+    if (url.endsWith('/userinfo')) return Response.json(verified);
+    if (request.body.get('refresh_token') === 'slow') {
+      await release.promise;
+      return Response.json({ error: 'invalid_grant' }, { status: 400 });
+    }
+    if (++attempts === 1) throw new Error('offline');
+    return Response.json(granted);
+  });
+  seedStore({ accounts: [legacy(email, 'original'), legacy('slow@example.test', 'slow')] });
+  accounts.onRenewalChange(at => { if (Number.isFinite(at)) failed.resolve(); });
+  const round = accounts.renewSavedAccounts();
+  await failed.promise;
+  advance(30_000);
+  assert.equal(accounts.renewSavedAccounts(), round);
+  await new Promise(setImmediate);
+  try {
+    assert.equal(attempts, 2);
+    assert.equal((await accounts.list()).accounts[0].refreshError, undefined);
+  } finally {
+    release.resolve();
+    await round;
+  }
+});
+
+test('short-lived tokens get a usable interval even across restarts', async t => {
+  let count = 0;
+  const refresh = async () => {
+    count++;
+    const saved = payload(email, 'original');
+    saved.token.expiry = new Date(Date.now() + 900_000).toISOString();
+    return saved;
+  };
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { accounts, seedStore, reopen } = fixture(t, { refresh });
+  seedStore({ accounts: [legacy(email, 'original')] });
+  await accounts.renewSavedAccounts();
+  const restarted = reopen(refresh);
+  for (let i = 0; i < 7; i++) {
+    now += 60_000;
+    await restarted.renewSavedAccounts();
+  }
+  assert.equal(count, 1);
+  now += 30_000;
+  await restarted.renewSavedAccounts();
+  assert.equal(count, 2);
+});
+
+test('a revoked grant stays paused after restart until authorization is replaced', async t => {
+  let calls = 0;
+  const refresh = async token => {
+    calls++;
+    if (token === 'revoked') throw Object.assign(new Error('revoked'), { code: 'GOOGLE_REAUTH_REQUIRED' });
+    return payload(email, 'renewed');
+  };
+  const { accounts, reopen, seedStore } = fixture(t, { refresh });
+  seedStore({ accounts: [legacy(email, 'revoked')] });
+  await accounts.renewSavedAccounts();
+  const restarted = reopen(refresh);
+  await restarted.renewSavedAccounts();
+  assert.equal(calls, 1);
+  assert.match((await restarted.list()).accounts[0].refreshError, /重新登录/);
+  const saved = payload(email, 'replacement');
+  saved.token.expiry = new Date(Date.now() + 60000).toISOString();
+  await restarted.restore(saved);
+  await restarted.renewSavedAccounts();
+  assert.equal(calls, 2);
+  assert.equal((await restarted.list()).accounts[0].refreshError, undefined);
+});
+
+test('a manual renewal takes the next free slot without exceeding the limit or stranding the queue', async t => {
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const calls = [];
+  let active = 0;
+  let peak = 0;
+  const { accounts, seedStore, slot } = fixture(t, { refresh: async token => {
+    calls.push(token);
+    peak = Math.max(peak, ++active);
+    try {
+      await gates[Number(token)]?.promise;
+      return payload(token + '@example.test', token);
+    } finally { active--; }
+  } });
+  seedStore({ accounts: ['0', '1', '2', '3', '4'].map(id => legacy(id + '@example.test', id)) });
+  const round = accounts.renewSavedAccounts();
+  await new Promise(setImmediate);
+  const switching = accounts.switchTo('4@example.test');
+  await new Promise(setImmediate);
+  assert.deepEqual(calls, ['0', '1', '2']);
+  gates[1].resolve();
+  await switching;
+  assert.equal(calls[3], '4');
+  gates[0].resolve();
+  gates[2].resolve();
+  await round;
+  assert.deepEqual(calls, ['0', '1', '2', '4', '3']);
+  assert.equal(peak, 3);
+  assert.equal(slot.value, encoded(payload('4@example.test', '4')));
+});
+
+test('an incomplete inline scope is rechecked with Google without exchanging again', async t => {
+  const calls = [];
+  const { accounts, advance } = setup(t, async url => {
+    calls.push(url.split('/').pop());
+    if (url.endsWith('/token')) return Response.json({ ...granted, scope: '' });
+    if (url.endsWith('/tokeninfo')) return Response.json({ scope: AICODE_SCOPE });
+    return Response.json(verified);
+  });
+  await accounts.renewSavedAccounts();
+  advance(30_000);
+  await accounts.renewSavedAccounts();
+  assert.deepEqual(calls, ['token', 'tokeninfo', 'userinfo']);
+  assert.equal((await accounts.list()).accounts[0].refreshError, undefined);
+});

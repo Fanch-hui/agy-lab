@@ -222,10 +222,7 @@ register('google-backup-import', async (text, indexes) => {
     const results = [];
     for (const index of [...new Set(indexes)]) {
       try {
-        const signal = AbortSignal.any([operation.signal, AbortSignal.timeout(20000)]);
-        const profile = await googleBackup.verifyBackup(text, index, { signal });
-        signal.throwIfAborted();
-        const saved = await google.restore(profile);
+        const saved = await google.importBackup(text, index, { signal: operation.signal });
         results.push({ index, email: saved.email, current: saved.current });
       } catch (error) {
         if (operation.signal.aborted) throw error;
