@@ -14,7 +14,7 @@ def patch_external_selection(source):
     )
     source = replace_one(
         source, r'model:va\.value,customLabel:va\.isCustom\?\s*va\.label:void 0,contextWindow:ma,pick:',
-        r'agyLabModelId:va.modelId?.startsWith("agy-ext-")?va.modelId:void 0,' r'\g<0>', "external model pick identity",
+        r'agyLabModelId:va.modelId?.startsWith("agy-ext-")?va.modelId:void 0,\g<0>', "external model pick identity",
     )
     # Only the conversation owns this guard. Neither global defaults nor a
     # different conversation with the same enum should be affected.
@@ -23,6 +23,12 @@ def patch_external_selection(source):
         r'\g<0>if(c&&d.conversationId!==void 0){const entry=a.byConversation[d.conversationId];'
         r'if(d.agyLabModelId)entry.agyLabModelId=d.agyLabModelId;else delete entry.agyLabModelId;}',
         "conversation model pick",
+    )
+    # Mode reconciliation runs separately from the picker. Its replacement
+    # would delete the connection identity before the catalogue guard runs.
+    source = replace_one(
+        source, r'if\(c\)for\(let \[f,g\]of Object\.entries\(c\)\)b=f,d=g,\(c=a\.byConversation\[b\]\)&&c\.scope===void 0&&',
+        r'\g<0>!c.agyLabModelId&&', "mode preset conversation fallback",
     )
     # A delayed generation can start after the pick even though its request was
     # built before it. Wait for the selected model before consuming the pick.

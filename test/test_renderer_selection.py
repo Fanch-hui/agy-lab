@@ -20,6 +20,11 @@ function applyPick(a,d){a.byConversation[d.conversationId]={model:d.model}}
 const reducers={
     modelPicked:(a,b)=>{var {pick:c,...d}=b.payload;applyPick(a,d,d.fallbackConversationId===void 0);
         a.trajectorySync[d.conversationId]={pick:c};
+    },
+    modePresetsReconciled:(a,b)=>{
+        var c=b.payload.conversationUpdates,d;
+        if(c)for(let [f,g]of Object.entries(c))b=f,d=g,(c=a.byConversation[b])&&c.scope===void 0&&
+        d!==0&&(a.byConversation[b]={model:d});
     }
 };
 function observe(a,f){
@@ -69,6 +74,22 @@ class ExternalSelectionTest(unittest.TestCase):
             pick(gemini);
             assert.equal(selected(),gemini);
             send(gemini);
+        """)
+
+    def test_mode_reconciliation_cannot_erase_the_external_pick(self):
+        self.run_scenario("""
+            pick(gpt);
+            models.visibleModelConfigs=[gemini];
+            reducers.modePresetsReconciled(state,{payload:{conversationUpdates:{a:1050,b:1051}}});
+            assert.equal(state.byConversation.b.model,1051);
+            assert.equal(selected(),undefined);
+            assert.throws(()=>send(gemini),/reselect/);
+            models.visibleModelConfigs.push(gpt);
+            assert.equal(selected(),gpt);
+            send(gpt);
+            pick(gemini);
+            reducers.modePresetsReconciled(state,{payload:{conversationUpdates:{a:1051}}});
+            assert.equal(state.byConversation.a.model,1051);
         """)
 
     def test_late_gemini_turn_and_pending_send(self):
