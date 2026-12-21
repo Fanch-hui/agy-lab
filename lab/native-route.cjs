@@ -16,6 +16,7 @@ const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
+const { createDeepSeekToolHistory } = require('./deepseek-tool-history.cjs');
 const { adaptHistoryAttachments } = require('./history-attachments.cjs');
 
 const MAX_HOST_STREAM_RETRIES = 2;
@@ -54,17 +55,17 @@ function addReportedUsage(result, usage) {
   }
 }
 
-async function generateWithOfferedTools(generate, options, createReply, stream, result) {
+async function generateWithOfferedTools(generate, options, createReply, stream, result, history) {
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
-  let request = options.request;
+  let request = history?.request ?? options.request;
   for (;;) {
     // A screened-out tool call can finish without forwarding any payload.
     // Don't start a billable correction behind a blocked heartbeat.
     if (stream.draining) await stream.draining;
     options.signal.throwIfAborted();
     let reply = createReply();
-    let usage, cacheWriteTokens;
+    let usage, cacheWriteTokens, status;
     const flushAttemptUsage = () => {
       addReportedUsage(result, usage);
       if (Number.isFinite(cacheWriteTokens)) {
@@ -79,12 +80,14 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
         ...options, request,
         canRetryStream: () => !reply.blocked && stream.canRetryStream(),
         onPost: () => {
+          status = undefined;
           flushAttemptUsage();
           result.postAttempts++;
           // A failed attempt may have held an unoffered tool call without forwarding it.
           if (reply.rejected.length || reply.dropped) reply = createReply();
         },
         onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
+          if (stage === 'http_response') status = httpStatus;
           (result.transportFailures ??= []).push({
             attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
           });
@@ -97,6 +100,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
           const screened = reply.screen(chunk);
           if (!screened) return;
           await stream.forward(screened);
+          history?.remember(screened);
         },
       });
       if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
@@ -105,6 +109,11 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
       if (outcome?.recoveredToolCalls) {
         result.recoveredToolCalls = (result.recoveredToolCalls ?? 0) + outcome.recoveredToolCalls;
       }
+    } catch (error) {
+      const recovery = history?.recover(request, error, status ?? error?.httpStatus);
+      if (!recovery || !stream.canRetryStream() || stream.headersSent || options.signal.aborted) throw error;
+      request = recovery;
+      continue;
     } finally {
       // Stream usage is cumulative within a POST; count its last report once.
       flushAttemptUsage();
@@ -165,6 +174,7 @@ function createNativeRoute({
   onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
 }) {
   const hostStreamRetries = new Map();
+  const deepSeekHistory = createDeepSeekToolHistory();
 
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
@@ -268,7 +278,8 @@ function createNativeRoute({
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
         signal: controller.signal, cache, onPhase: liveActivity?.update,
         onResponseHeaders: headers => { responseHeaders = headers; },
-      }, createReply, stream, result);
+      }, createReply, stream, result, deepSeekHistory(connection, request, variant.effort,
+        [stabilityId, cacheScope, sessionId || original.sessionId || extractConversationId(envelope), variant.effort]));
       if (stream.draining) await stream.draining;
       controller.signal.throwIfAborted();
       response.end();
