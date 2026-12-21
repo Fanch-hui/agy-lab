@@ -1,0 +1,63 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
+const { fetchWithAllowlist } = require('../lab/update-core.cjs');
+const { createUpdaterNetwork, isUpdateNetworkError } = require('../lab/updater-network.cjs');
+
+test('custom updater snapshots its route across redirects without changing the default session', async () => {
+  const sessions = new Map();
+  const session = {
+    fromPartition(id) {
+      if (!sessions.has(id)) sessions.set(id, {
+        async setProxy(options) { this.options = options; },
+        async closeAllConnections() { this.closed = true; },
+        async resolveProxy() { return 'DIRECT'; },
+      });
+      return sessions.get(id);
+    },
+  };
+  const requests = [];
+  const net = {
+    request(options) {
+      requests.push(options);
+      const request = new EventEmitter();
+      request.setHeader = request.abort = () => {};
+      request.end = () => {
+        if (requests.length === 1) {
+          request.emit('redirect', 302, 'GET', 'https://release-assets.githubusercontent.com/file');
+          return;
+        }
+        request.emit('response', Object.assign(Readable.from([Buffer.from('{}')]), { statusCode: 200 }));
+      };
+      return request;
+    },
+  };
+  let proxy = 'http://proxy.test:8080';
+  const create = createUpdaterNetwork(net, session, () => proxy, {});
+  const first = create();
+  proxy = 'http://new.test:8888';
+  const { response } = await fetchWithAllowlist('https://github.com/start', first);
+  assert.deepEqual(await response.json(), {});
+  assert.equal(requests.length, 2);
+  const custom = requests[0].session;
+  assert.equal(requests[1].session, custom);
+  assert.equal(custom.options.proxyRules, 'http://proxy.test:8080');
+  const system = first.retrySystem();
+  assert.equal(system.retrySystem, undefined);
+  assert.equal((await system.resolveProxy('https://github.com', { signal: new AbortController().signal })).type, 'direct');
+  assert.equal(sessions.size, 2);
+  await create().fetchImpl('https://github.com/next');
+  assert.equal(custom.closed, true);
+  assert.equal(custom.options.proxyRules, proxy);
+  assert.equal(createUpdaterNetwork(net, session, () => proxy, { HTTPS_PROXY: 'http://env.test:1234' })(), undefined);
+  proxy = undefined;
+  assert.equal(create(), undefined);
+});
+
+test('update verification failures do not trigger a system retry', () => {
+  assert.equal(isUpdateNetworkError(new Error('更新包 SHA-256 校验不匹配')), false);
+  assert.equal(isUpdateNetworkError(new Error('更新包缺少有效的 SHA-256 校验值，已拒绝下载。')), false);
+});

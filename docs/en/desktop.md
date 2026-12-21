@@ -94,7 +94,7 @@ If your browser shows `3p_delegated_access_policy_denied`, your organization's a
 Open **Network Proxy** from [Settings Entry Points](#settings-entry-points):
 
 - **Desktop**: Follows the **system proxy** by default, or switch to **Direct** or an unauthenticated HTTP / HTTPS / SOCKS5 **Custom proxy** without needing TUN. Click **Apply & restart** to switch modes or **Redetect** after changing system proxy settings. Loopback stays direct, existing process proxy env vars take precedence, and proxy errors never silently fall back to direct. Does not modify OS, original app, or WSL/SSH remote language server proxy settings.
-- **PAC & Updater Limits**: The local language server requires static proxy settings and cannot execute per-destination PAC scripts (mismatched routes are reported instead of guessing one route). Desktop updater dependency downloads support only direct connections or a single plain HTTP proxy; SOCKS5, HTTPS proxy servers, or per-destination routes prompt for manual handling rather than silently going direct.
+- **PAC & Updater Limits**: The local language server requires static proxy settings and cannot execute per-destination PAC scripts (mismatched routes are reported instead of guessing one route). Desktop updater dependency downloads support only direct connections or a single plain HTTP proxy; if a manual update fails to connect through a Lab custom proxy or the build cannot use it, you can retry once using system settings (possibly direct). Background checks never switch automatically. Account and model proxy settings stay unchanged.
 - **Standalone CLI**: Reads `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and `NO_PROXY` directly and ignores desktop Lab settings.
 
 ---
