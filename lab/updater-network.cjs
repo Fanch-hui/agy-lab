@@ -52,8 +52,13 @@ function createUpdaterNetwork(net, session, getCustomProxy, env = process.env) {
 }
 
 function isUpdateNetworkError(error) {
+  if (error?.name === 'AbortError') return false;
   if (error?.name === 'TimeoutError') return true;
-  return /net::ERR_|ECONN|ENOTFOUND|ETIMEDOUT|代理|响应连接已中断|网络|EAI_AGAIN|ENETUNREACH|timed out|tunnel connection failed|HTTP [45]\d\d/i.test(error?.message);
+  const detail = [error?.code, error?.message].join(' ');
+  if (/\bERR_(?:ABORTED|INVALID_URL)\b/.test(detail)) return false;
+  // Electron may omit "net::" on a request error after response headers.
+  if (/net::ERR_|\bERR_(?:CONNECTION_|TUNNEL_|PROXY_|SOCKS_|NAME_NOT_RESOLVED|TIMED_OUT|STREAM_PREMATURE_CLOSE)/i.test(detail)) return true;
+  return /ECONN|ENOTFOUND|ETIMEDOUT|代理|响应连接已(?:中断|提前关闭)|网络|EAI_AGAIN|ENETUNREACH|timed out|tunnel connection failed|HTTP [45]\d\d/i.test(detail);
 }
 
 module.exports = { createUpdaterNetwork, isUpdateNetworkError };

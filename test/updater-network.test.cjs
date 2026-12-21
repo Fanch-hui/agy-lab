@@ -61,3 +61,15 @@ test('update verification failures do not trigger a system retry', () => {
   assert.equal(isUpdateNetworkError(new Error('更新包 SHA-256 校验不匹配')), false);
   assert.equal(isUpdateNetworkError(new Error('更新包缺少有效的 SHA-256 校验值，已拒绝下载。')), false);
 });
+
+test('update retry recognizes interrupted downloads with and without a Chromium prefix', () => {
+  for (const error of [
+    new Error('响应连接已提前关闭。'),
+    new Error('ERR_CONNECTION_RESET'),
+    new Error('ERR_TUNNEL_CONNECTION_FAILED'),
+    Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    Object.assign(new Error('Premature close'), { code: 'ERR_STREAM_PREMATURE_CLOSE' }),
+  ]) assert.equal(isUpdateNetworkError(error), true, error.message);
+  assert.equal(isUpdateNetworkError(new Error('net::ERR_ABORTED')), false);
+  assert.equal(isUpdateNetworkError(new Error('net::ERR_INVALID_URL')), false);
+});
