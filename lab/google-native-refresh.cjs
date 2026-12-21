@@ -214,7 +214,29 @@ function checkReportedScopes(auth) {
   }
 }
 
+// The isolated file-only service may select its storage path before our marker exists.
+// Probe the local token slot before asking for a refresh. Never mirror the token or
+// change the main application's storage, and never retry an exchange on auth failure.
+async function locateUnifiedCandidate(file, check) {
+  const state = await check();
+  if (state?.hasToken === true && state.unified === true) return file;
+  if (state?.supportsUnifiedLogin !== true || (state.hasToken != null && state.hasToken !== false)) {
+    throw unifiedStorageError();
+  }
+  const regular = path.join(path.dirname(file), 'jetski-standalone-oauth-token');
+  if (await readCandidate(regular) !== undefined) throw unifiedStorageError();
+  await fs.rename(file, regular);
+  return regular;
+}
+
+function unifiedStorageError() {
+  return accountError('原生续期服务未能识别统一登录凭据，未切换账号。', {
+    renewalReason: 'unified_storage_unavailable',
+  });
+}
+
 function createNativeRenewal({ userData, executable, args, legacyFileMode = false, useH2c = false,
+  requestTokenState = nativeAccountRequest.bind(null, 'HasAuthToken', useH2c),
   requestStatus = nativeAccountRequest.bind(null, 'GetAuthStatus', useH2c),
   requestUserStatus = nativeAccountRequest.bind(null, 'GetUserStatus', useH2c),
   verifyProfile = verifyRenewedGoogleProfile, timeoutMs = 30000, resolveProxyEnv }) {
@@ -243,7 +265,7 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
     try {
       const csrf = randomUUID();
       const unified = savedProfile?.unified === true;
-      const file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
+      let file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
       const storageMessage = legacyFileMode ? LEGACY_FILE_STORAGE_READY : FILE_STORAGE_READY;
       const child = spawn(executable, [
         ...args, '--gemini_dir', path.join(root, 'gemini'), '--exit_on_stdin_close',
@@ -260,6 +282,15 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
         }
         await stageCandidate(file, refreshToken, savedProfile);
         staged = true;
+        if (unified) {
+          const check = () => requestTokenState(port, csrf, signal);
+          const selected = await locateUnifiedCandidate(file, check);
+          if (selected !== file) {
+            file = selected;
+            const state = await check();
+            if (state?.hasToken !== true || state.unified !== true) throw unifiedStorageError();
+          }
+        }
         status = await requestStatus(port, csrf, signal);
         if (confirmedLogin(status?.authResult) && !hasFreshAccess(await readCandidate(file))) {
           // GetAuthStatus returns login status, not an access token. The native client can

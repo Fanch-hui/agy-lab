@@ -20,7 +20,7 @@ function profile(name, expiry, refreshToken = `fixture-${name}`) {
   } };
 }
 
-function setup(t, { outcome = 'success', legacyFileMode = false, respond, requestUserStatus, tokenInfo = {} } = {}) {
+function setup(t, { outcome = 'success', legacyFileMode = false, respond, requestUserStatus, tokenInfo = {}, tokenStates } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-renew-fixture-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const worker = path.join(directory, 'worker.cjs');
@@ -51,6 +51,17 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
     userData: directory, executable: process.execPath, args: [worker, directory, outcome], legacyFileMode,
     requestUserStatus,
     ...(outcome === 'no-file-mode' && { timeoutMs: 1500 }),
+    async requestTokenState(port, csrf, signal) {
+      signal.throwIfAborted();
+      assert.equal(port, 10001);
+      const { root } = observations(csrf);
+      const file = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
+      const regular = fs.existsSync(file);
+      assert.notEqual(regular, fs.existsSync(file + '-unified'));
+      const staged = JSON.parse(fs.readFileSync(regular ? file : file + '-unified'));
+      assert.equal(staged.unified, true);
+      return tokenStates ? tokenStates.shift() : { hasToken: true, unified: true };
+    },
     async requestStatus(port, csrf, signal) {
       signal.throwIfAborted();
       assert.equal(port, 10001);
@@ -58,7 +69,8 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
       const { root } = observations(csrf);
       const flag = path.join(root, '.agy-lab', 'agy-lab-001-unified-session');
       const unified = fs.existsSync(flag);
-      const file = path.join(root, '.agy-lab', `jetski-standalone-oauth-token${unified ? '-unified' : ''}`);
+      const regular = path.join(root, '.agy-lab', 'jetski-standalone-oauth-token');
+      const file = fs.existsSync(regular) ? regular : regular + '-unified';
       const candidate = JSON.parse(fs.readFileSync(file, 'utf8'));
       assert.ok(Date.parse(candidate.token.expiry) < Date.now());
       probes.push(candidate.token.refresh_token);
@@ -455,5 +467,41 @@ test('only a new access token from a confirmed worker can use a different native
     if (scenario === 'same') await assert.rejects(result, { code: 'GOOGLE_CLIENT_MISMATCH' });
     if (scenario === 'denied') await assert.rejects(result, /未能验证/);
     if (scenario === 'wrong audience') await assert.rejects(result, /身份令牌/);
+  }
+});
+
+test('an isolated worker reading the regular file must confirm unified mode before renewal', async t => {
+  const savedProfile = { ...profile('old', Date.now() - 60000), unified: true };
+  const tokenStates = [{ supportsUnifiedLogin: true }, { hasToken: true, unified: true }];
+  const rotations = [];
+  const state = setup(t, { tokenStates, respond({ file, candidate, save }) {
+    assert.equal(path.basename(file), 'jetski-standalone-oauth-token');
+    assert.equal(fs.existsSync(file + '-unified'), false);
+    assert.equal(candidate.unified, true);
+    candidate.token.refresh_token = 'new-refresh';
+    candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
+    save(candidate);
+    return { authResult: { hasValidAuth: true } };
+  } });
+  const result = await state.refresh('fixture-old', { savedProfile, onRotation: token => rotations.push(token) });
+  assert.equal(result.unified, true);
+  assert.equal(result.token.refresh_token, 'new-refresh');
+  assert.deepEqual(rotations, ['new-refresh']);
+  assert.deepEqual(state.probes, ['fixture-old']);
+  assert.equal(tokenStates.length, 0);
+  assert.equal(fs.existsSync(state.observations().root), false);
+});
+
+test('a missing, ambiguous or non-unified local login cannot trigger an exchange', async t => {
+  for (const tokenStates of [
+    [{}], [{ hasToken: true, supportsUnifiedLogin: true }],
+    [{ supportsUnifiedLogin: true }, { hasToken: true, unified: false }],
+    [{ supportsUnifiedLogin: true }, { supportsUnifiedLogin: true }],
+  ]) {
+    const state = setup(t, { tokenStates });
+    const savedProfile = { ...profile('old', Date.now() - 60000), unified: true };
+    await assert.rejects(state.refresh('fixture-old', { savedProfile }), { renewalReason: 'unified_storage_unavailable' });
+    assert.deepEqual(state.probes, []);
+    assert.equal(fs.existsSync(state.observations().root), false);
   }
 });
