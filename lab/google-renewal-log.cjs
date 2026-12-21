@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { safeOAuthDetails } = require('./google-oauth-diagnostics.cjs');
 const { readJson } = require('./json-file.cjs');
 
 const RETENTION = 7 * 24 * 60 * 60 * 1000;
@@ -24,9 +25,9 @@ function accountId(userData, email) {
   return crypto.createHmac('sha256', key).update(email.trim().toLowerCase()).digest('hex').slice(0, 24);
 }
 
-function sanitize({ time, account, source, stage, reason, httpStatus, retryAt }) {
+function sanitize({ time, account, source, stage, reason, httpStatus, retryAt, oauth }) {
   return {
-    time, account,
+    time, account, oauth: safeOAuthDetails(oauth),
     source: source === 'background' ? 'background' : 'manual',
     stage: STAGES.has(stage) ? stage : 'unknown',
     reason: REASONS.has(reason) ? reason : 'unknown',
@@ -71,7 +72,7 @@ function createRenewalLogger(userData) {
         source: background ? 'background' : 'manual',
         stage: error?.renewalStage,
         reason: error?.renewalReason ?? (error?.code === 'GOOGLE_REAUTH_REQUIRED' ? 'reauth_required' : undefined),
-        httpStatus: error?.httpStatus,
+        httpStatus: error?.httpStatus, oauth: error?.oauth,
         retryAt: retryAt === Infinity ? null : retryAt,
       });
       entries = entries.filter(row => row.time > time - RETENTION).slice(1 - LIMIT);

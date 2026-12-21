@@ -1,4 +1,5 @@
 'use strict';
+const { oauthDetails } = require('./google-oauth-diagnostics.cjs');
 const { proxyFetch } = require('./proxy-transport.cjs');
 
 const { recordsOf, fields, preview } = require('./google-import.cjs');
@@ -62,13 +63,16 @@ async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, 
   if (status === 400 || status === 401) {
     if (!refreshToken) {
       const error = googleFailure('identity', 'rejected', 'Google 未接受已保存的访问令牌，请重新登录这个账号。', status);
-      throw Object.assign(error, { code: ACCESS_REJECTED });
+      throw Object.assign(error, { code: ACCESS_REJECTED, oauth: oauthDetails(response, info) });
     }
     const profile = await exchangeGoogleRefreshToken(refreshToken, options);
     verifyEmail(email, profile.id_token_email);
     return profile;
   }
-  if (!response.ok) throw googleFailure('identity', 'rejected', `Google 验证服务返回 HTTP ${status}，请稍后重试。`, status);
+  if (!response.ok) {
+    const error = googleFailure('identity', 'rejected', `Google 验证服务返回 HTTP ${status}，请稍后重试。`, status);
+    throw Object.assign(error, { oauth: oauthDetails(response, info) });
+  }
   if (typeof info.email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(info.email) ||
       ![true, false, 'true', 'false'].includes(info.email_verified)) {
     throw googleFailure('identity', 'malformed_response', 'Google 返回的账号信息不完整，请稍后重试。', status);
