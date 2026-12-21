@@ -4,7 +4,10 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
-const { fetchWithAllowlist } = require('../lab/update-core.cjs');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { downloadVerifiedFile, fetchWithAllowlist } = require('../lab/update-core.cjs');
 const { createUpdaterNetwork, isUpdateNetworkError } = require('../lab/updater-network.cjs');
 
 test('custom updater snapshots its route across redirects without changing the default session', async () => {
@@ -72,4 +75,22 @@ test('update retry recognizes interrupted downloads with and without a Chromium 
   ]) assert.equal(isUpdateNetworkError(error), true, error.message);
   assert.equal(isUpdateNetworkError(new Error('net::ERR_ABORTED')), false);
   assert.equal(isUpdateNetworkError(new Error('net::ERR_INVALID_URL')), false);
+});
+
+test('only a timed-out download offers a system retry, not a user cancellation', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-transfer-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['AbortError', 'TimeoutError']) {
+    const controller = new AbortController();
+    await assert.rejects(downloadVerifiedFile('https://github.com/update.zip', path.join(dir, 'update.zip'), {
+      expectedSha256: '0'.repeat(64), signal: controller.signal,
+      fetchImpl: async () => new Response('partial data'),
+      onProgress: () => controller.abort(new DOMException('transfer stopped', name)),
+    }), error => {
+      assert.equal(error.name, name);
+      assert.equal(isUpdateNetworkError(error), name === 'TimeoutError', name);
+      return true;
+    });
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }
 });
