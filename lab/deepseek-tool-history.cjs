@@ -31,13 +31,17 @@ function missingReasoning(error, status) {
 // An executor can inherit a planner's results, but its gateway cannot resume the
 // planner's private thinking state. Keep only bounded, scoped fingerprints.
 function createDeepSeekToolHistory() {
-  const issued = new Set();
+  const issued = new Map();
   return (connection, request, effort, scope) => {
     if (effort === 'none' || !/(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model) ||
         usesResponses(connection, request, effort) || usesAnthropic(connection) || usesGemini(connection)) return;
-    const key = call => digest(scope, call.id, call.name);
+    const key = call => digest(scope, call.id);
     const results = trailingResults(request.contents);
-    const foreign = results.some(result => !result.id || !issued.has(key(result)));
+    const foreign = results.some(result => {
+      if (!result.id) return true;
+      const nameHash = issued.get(key(result));
+      return !nameHash || (result.name && nameHash !== digest(result.name));
+    });
     return {
       request: foreign ? continueFromResults(request) : request,
       remember(chunk) {
@@ -46,8 +50,8 @@ function createDeepSeekToolHistory() {
             if (!functionCall?.id) continue;
             const fingerprint = key(functionCall);
             issued.delete(fingerprint);
-            issued.add(fingerprint);
-            if (issued.size > MAX_CALLS) issued.delete(issued.values().next().value);
+            issued.set(fingerprint, digest(functionCall.name));
+            if (issued.size > MAX_CALLS) issued.delete(issued.keys().next().value);
           }
         }
       },

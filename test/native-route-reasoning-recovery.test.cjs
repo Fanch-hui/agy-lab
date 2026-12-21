@@ -117,3 +117,20 @@ test('an already bridged planner result never adds another turn or retries the r
   assert.equal(response.status, 400);
   assert.deepEqual(requests, [[...history, { role: 'user', parts: [{ text: prompt }] }]]);
 });
+
+test('an ID alone identifies a known DeepSeek call but a conflicting name does not', async () => {
+  let seen;
+  const { send } = fixture(async ({ request, onChunk }) => {
+    seen = request.contents;
+    if (seen.length === 1) await onChunk({ candidates: [{ content: { parts: [call('a')] } }] });
+  });
+  await send([user]);
+  const contents = structuredClone(history);
+  const response = contents.at(-1).parts[0].functionResponse;
+  delete response.name;
+  await send(contents);
+  assert.deepEqual(seen, contents);
+  response.name = 'another_tool';
+  await send(contents);
+  assert.equal(seen.at(-1).parts[0].text, prompt);
+});
