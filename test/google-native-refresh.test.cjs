@@ -9,7 +9,7 @@ const { test } = require('node:test');
 const { createGoogleAccounts } = require('../lab/google-accounts.cjs');
 const { verifyRenewedGoogleProfile } = require('../lab/google-backup.cjs');
 const { clearPreviousRenewal, createNativeRenewal, refreshWithLanguageServer } = require('../lab/google-native-refresh.cjs');
-const { AICODE_SCOPE } = require('../lab/google-oauth.cjs');
+const { AICODE_SCOPE, configureClient } = require('../lab/google-oauth.cjs');
 
 const readyLog = 'Using file-based token storage because AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set';
 const legacyReadyLog = 'Using file-based token storage because SSH session detected';
@@ -20,7 +20,7 @@ function profile(name, expiry, refreshToken = `fixture-${name}`) {
   } };
 }
 
-function setup(t, { outcome = 'success', legacyFileMode = false, respond, requestUserStatus } = {}) {
+function setup(t, { outcome = 'success', legacyFileMode = false, respond, requestUserStatus, tokenInfo = {} } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-native-renew-fixture-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const worker = path.join(directory, 'worker.cjs');
@@ -70,13 +70,13 @@ function setup(t, { outcome = 'success', legacyFileMode = false, respond, reques
       fs.writeFileSync(file, JSON.stringify(candidate));
       return { authResult: { hasValidAuth: outcome !== 'reject-first' || probes.length > 1 } };
     },
-    verifyProfile: (profile, email, { signal }) => verifyRenewedGoogleProfile(profile, email, {
-      signal,
+    verifyProfile: (profile, email, options) => verifyRenewedGoogleProfile(profile, email, {
+      ...options,
       fetchImpl: async (url, options) => {
         assert.equal(url, 'https://oauth2.googleapis.com/tokeninfo');
-        assert.equal(options.headers.authorization, 'Bearer fixture-access');
+        assert.equal(options.headers.authorization, 'Bearer ' + profile.token.access_token);
         return Response.json({ email: outcome === 'different-email' ? 'another@example.test' : email,
-          email_verified: true, sub: 'fixture-sub', scope: AICODE_SCOPE, expires_in: 3600 });
+          email_verified: true, sub: 'fixture-sub', scope: AICODE_SCOPE, expires_in: 3600, ...tokenInfo });
       },
     }),
   });
@@ -305,6 +305,7 @@ test('rejects a renewed access token whose Google identity differs from the stor
 
 test('classifies native Google failures with fixed messages and never changes the current account', async t => {
   const examples = [
+    ['oauth2: "unauthorized_client" "Unauthorized"', /原生客户端.*unauthorized_client/],
     ['oauth2: "invalid_grant" "Bad Request"', /授权已失效/, 'GOOGLE_REAUTH_REQUIRED'],
     ['Post "https://oauth2.googleapis.com/token": proxyconnect tcp: connect: connection refused', /连接失败/],
     ['Post "https://oauth2.googleapis.com/token": context deadline exceeded', /续期超时/],
@@ -430,4 +431,29 @@ test('native renewal stages a unified account in the unified file with its sessi
   const renewed = await refresh('fixture-old', { savedProfile });
   assert.equal(renewed.unified, true);
   assert.equal(renewed.id_token_email, 'old@example.test');
+});
+
+test('only a new access token from a confirmed worker can use a different native client', async t => {
+  configureClient({ client_id: 'import-client' });
+  t.after(() => configureClient(null));
+  for (const scenario of ['new', 'same', 'denied', 'wrong audience']) {
+    const savedProfile = profile('old', Date.now() - 60000);
+    const { refresh } = setup(t, {
+      tokenInfo: { azp: 'native-client' },
+      respond({ candidate, save }) {
+        if (scenario !== 'same') candidate.token.access_token = 'new-access';
+        candidate.token.expiry = new Date(Date.now() + 3600000).toISOString();
+        const aud = scenario === 'wrong audience' ? 'foreign-client' : 'native-client';
+        const claims = { sub: 'fixture-sub', iss: 'accounts.google.com', aud };
+        candidate.id_token = 'header.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.sig';
+        save(candidate);
+        return { authResult: { hasValidAuth: scenario !== 'denied' } };
+      },
+    });
+    const result = refresh('fixture-old', { savedProfile });
+    if (scenario === 'new') assert.equal((await result).token.access_token, 'new-access');
+    if (scenario === 'same') await assert.rejects(result, { code: 'GOOGLE_CLIENT_MISMATCH' });
+    if (scenario === 'denied') await assert.rejects(result, /未能验证/);
+    if (scenario === 'wrong audience') await assert.rejects(result, /身份令牌/);
+  }
 });

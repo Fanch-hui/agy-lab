@@ -11,23 +11,31 @@ function verifyEmail(label, verified) {
   }
 }
 
-function verifyIdentity(idToken, info) {
+function verifyIdentity(idToken, info, expected) {
   if (idToken == null || idToken === '') return;
   let identity;
   try {
     identity = JSON.parse(Buffer.from(idToken.split('.')[1], 'base64url').toString('utf8'));
   } catch {}
-  const expected = clientId();
   if (!identity?.sub || identity.sub !== info.sub || (expected && identity.aud !== expected) ||
       !['accounts.google.com', 'https://accounts.google.com'].includes(identity.iss)) {
     throw new Error('备份中的身份令牌与 Google 确认的账号不一致。');
   }
 }
 
-function profileFromInfo(accessToken, refreshToken, idToken, info) {
-  const expected = clientId();
-  if (expected && (info.azp ?? info.aud) !== expected) {
-    throw new Error('这份授权属于其他应用，请使用 Antigravity 个人账号备份。');
+const CLIENT_MISMATCH = 'GOOGLE_CLIENT_MISMATCH';
+
+function profileFromInfo(accessToken, refreshToken, idToken, info, nativeExchange) {
+  // Only a fresh access token from an authenticated, isolated worker may use its
+  // Google-reported client instead of the client configured for JSON imports.
+  const issuedTo = info.azp ?? info.aud;
+  const expected = nativeExchange ? issuedTo : clientId();
+  if (nativeExchange && (typeof issuedTo !== 'string' || !issuedTo.trim())) {
+    throw googleFailure('identity', 'malformed_response', 'Google 未返回原生登录的客户端信息，请稍后重试。');
+  }
+  if (!nativeExchange && expected && issuedTo !== expected) {
+    const error = new Error('这份授权属于其他应用，请使用 Antigravity 个人账号备份。');
+    throw Object.assign(error, { code: CLIENT_MISMATCH });
   }
   if (typeof info.scope !== 'string' || !info.scope.trim()) {
     throw googleFailure('scope', 'missing_scope_data', 'Google 未返回账号授权范围，请稍后重试。');
@@ -39,7 +47,7 @@ function profileFromInfo(accessToken, refreshToken, idToken, info) {
   if (!Number.isFinite(expiresIn) || expiresIn <= 0 || Date.now() + expiresIn * 1000 > 8640000000000000) {
     throw googleFailure('identity', 'invalid_expiry', 'Google 未返回有效的凭据期限，请稍后重试。');
   }
-  verifyIdentity(idToken, info);
+  verifyIdentity(idToken, info, expected);
   const email = info.email.toLowerCase();
   return {
     auth_method: 'consumer',
@@ -56,7 +64,7 @@ function profileFromInfo(accessToken, refreshToken, idToken, info) {
 
 const ACCESS_REJECTED = 'GOOGLE_ACCESS_REJECTED';
 
-async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, options = {}) {
+async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, options = {}, nativeExchange = false) {
   const { fetchImpl = proxyFetch, signal } = options;
   const { response, body: info } = await googleTokenInfo(accessToken, fetchImpl, signal);
   const { status } = response;
@@ -81,7 +89,7 @@ async function verifyAccessToken({ accessToken, refreshToken, email, idToken }, 
     throw googleFailure('identity', 'unverified_email', 'Google 未返回已验证的账号邮箱。', status);
   }
   verifyEmail(email, info.email);
-  return profileFromInfo(accessToken, refreshToken, idToken, info);
+  return profileFromInfo(accessToken, refreshToken, idToken, info, nativeExchange);
 }
 
 async function verifyBackup(text, index, options = {}) {
@@ -98,9 +106,9 @@ async function verifyRenewedGoogleProfile(profile, email, options) {
   // Check the new access token directly: a rejected token must not trigger a second renewal.
   const verified = await verifyAccessToken({
     accessToken: profile.token.access_token, email, idToken: profile.id_token,
-  }, options);
+  }, options, options?.nativeExchange === true);
   return { ...profile, id_token_email: verified.id_token_email,
     token: { ...profile.token, expiry: verified.token.expiry } };
 }
 
-module.exports = { ACCESS_REJECTED, preview, verifyBackup, verifyRenewedGoogleProfile };
+module.exports = { ACCESS_REJECTED, CLIENT_MISMATCH, preview, verifyBackup, verifyRenewedGoogleProfile };

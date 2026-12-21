@@ -155,6 +155,11 @@ function renewalFailure(auth, hasFreshToken) {
   if (/\boauth2:\s*"invalid_grant"|["']?error["']?\s*[:=]\s*["']?invalid_grant\b/i.test(message)) {
     return accountError('Google 登录授权已失效，请重新登录该账号。', { code: 'GOOGLE_REAUTH_REQUIRED' });
   }
+  if (/\boauth2:\s*"unauthorized_client"|["']?error["']?\s*[:=]\s*["']?unauthorized_client\b/i.test(message)) {
+    return accountError('Google 拒绝了原生客户端的续期请求（unauthorized_client）。请通过「添加 Google 账号」重新登录。', {
+      renewalReason: 'unauthorized', oauth: { code: 'unauthorized_client', format: 'oauth' },
+    });
+  }
   if (/context deadline exceeded|i\/o timeout|TLS handshake timeout|Client\.Timeout exceeded/i.test(message)) {
     return timedOut();
   }
@@ -298,7 +303,8 @@ function createNativeRenewal({ userData, executable, args, legacyFileMode = fals
       return verifiedNativeSession(savedProfile, renewed, userEmail);
     }
     try {
-      const { writer_id: _writerId, ...profile } = await verifyProfile(renewed, expectedEmail, { signal });
+      const nativeExchange = renewed.token.access_token !== savedProfile.token.access_token;
+      const { writer_id: _writerId, ...profile } = await verifyProfile(renewed, expectedEmail, { signal, nativeExchange });
       return profile;
     } catch (error) {
       if (signal.aborted) throw timedOut();

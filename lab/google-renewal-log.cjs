@@ -25,9 +25,10 @@ function accountId(userData, email) {
   return crypto.createHmac('sha256', key).update(email.trim().toLowerCase()).digest('hex').slice(0, 24);
 }
 
-function sanitize({ time, account, source, stage, reason, httpStatus, retryAt, oauth }) {
+function sanitize({ time, account, source, stage, reason, httpStatus, retryAt, oauth, route }) {
   return {
     time, account, oauth: safeOAuthDetails(oauth),
+    route: route === 'native' || route === 'oauth' ? route : undefined,
     source: source === 'background' ? 'background' : 'manual',
     stage: STAGES.has(stage) ? stage : 'unknown',
     reason: REASONS.has(reason) ? reason : 'unknown',
@@ -63,12 +64,12 @@ function createRenewalLogger(userData) {
   } catch {
     console.warn('[agy-lab] 无法加载 Google 续期错误记录。');
   }
-  return ({ email, error, background, retryAt }) => {
+  return ({ email, error, background, retryAt, route }) => {
     try {
       const time = Date.now();
       fs.mkdirSync(userData, { recursive: true, mode: 0o700 });
       const entry = sanitize({
-        time, account: accountId(userData, email),
+        time, account: accountId(userData, email), route,
         source: background ? 'background' : 'manual',
         stage: error?.renewalStage,
         reason: error?.renewalReason ?? (error?.code === 'GOOGLE_REAUTH_REQUIRED' ? 'reauth_required' : undefined),
