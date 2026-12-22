@@ -17,7 +17,7 @@ from bundle_base import (
     ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
     DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES,
     assert_ui_exclusive, bundle_chinese, bundle_powertools, extract_zip_safely,
-    find_asar, install_lab, patch_preload_powertools, run, sha256_file, tree_sha256,
+    find_asar, install_lab, normalize_ssh_arches, patch_preload_powertools, run, sha256_file, tree_sha256,
     verified_electron_archive, write_build_info,
 )
 from bundle_binary import elf_arch
@@ -248,9 +248,12 @@ def read_app_version(app_root):
 
 def build(
     source, archive, checksums, output, installer=None, zh_project=None, linux_server=None, ssh=True,
-    powertools_project=None, *, wsl_helpers=True, linux_server_arm64=None,
+    powertools_project=None, *, wsl_helpers=True, linux_server_arm64=None, ssh_arches=None,
 ):
     assert_ui_exclusive(zh_project is not None, powertools_project is not None)
+    requested_ssh_arches = normalize_ssh_arches(ssh_arches) if ssh_arches is not None else None
+    if not ssh and requested_ssh_arches:
+        raise ValueError("不能同时指定 --no-ssh 与非空 --ssh-arches")
     source = source.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
@@ -331,9 +334,24 @@ def build(
         # runtime selects the server that matches the chosen WSL distro.
         wsl_nat = wsl_helpers and bool(servers)
         install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh, wsl_nat=wsl_nat)
-        if servers:
-            bundle_linux_servers(servers, version, resources, app_root,
-                                 powertools_scope_bridge=powertools_project is not None)
+        bundled = (
+            bundle_linux_servers(
+                servers, version, resources, app_root,
+                powertools_scope_bridge=powertools_project is not None,
+            )
+            if servers else {}
+        )
+        if not ssh:
+            resolved_ssh_arches = []
+        elif requested_ssh_arches is not None:
+            missing_arches = [arch_name for arch_name in requested_ssh_arches if arch_name not in bundled]
+            if missing_arches:
+                raise RuntimeError(
+                    f"缺少已打包的 Linux {'、'.join(missing_arches)} 语言服务，无法确认 SSH 架构配置。"
+                )
+            resolved_ssh_arches = requested_ssh_arches
+        else:
+            resolved_ssh_arches = [arch_name for arch_name in ("x64", "arm64") if arch_name in bundled]
         package_file = app_root / "package.json"
         package = json.loads(package_file.read_text(encoding="utf-8"))
         package["productName"] = "AGY Lab"
@@ -362,6 +380,7 @@ def build(
             ssh=ssh,
             wsl=wsl_nat and all((PROJECT_ROOT / "lab" / name).is_file() for name in WSL_HELPER_FILES),
             google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
+            ssh_arches=resolved_ssh_arches if resolved_ssh_arches else None,
         )
         unpack_icon = ("--unpack", "icon.ico") if (app_root / "icon.ico").is_file() else ()
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp",
@@ -390,6 +409,7 @@ def main():
     parser.add_argument("--linux-server-arm64", type=Path,
                         help="official Linux ARM64 language server of the same version")
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
+    parser.add_argument("--ssh-arches", help="comma-separated Linux architectures targeted by SSH hosts (x64, arm64)")
     parser.add_argument("--no-wsl-helpers", dest="wsl_helpers", action="store_false",
                         help="do not include WSL integration helpers when bundling a server for SSH")
     arguments = parser.parse_args()
@@ -404,6 +424,7 @@ def main():
         arguments.ssh,
         arguments.powertools,
         wsl_helpers=arguments.wsl_helpers, linux_server_arm64=arguments.linux_server_arm64,
+        ssh_arches=arguments.ssh_arches,
     )
 
 

@@ -169,9 +169,13 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         app_root = scratch / "app"
         run(*asar, "extract", original_resources / "app.asar", app_root)
         install_lab(app_root, PROJECT_ROOT / "lab", ssh=ssh)
-        if linux_servers:
-            bundle_linux_servers(linux_servers, version, resources, app_root,
-                                 powertools_scope_bridge=powertools_project is not None)
+        bundled = (
+            bundle_linux_servers(
+                linux_servers, version, resources, app_root,
+                powertools_scope_bridge=powertools_project is not None,
+            )
+            if linux_servers else {}
+        )
         server = resources / "bin" / "language_server"
         if arch == "x64":
             patch_macos_x64_server(server, version)
@@ -201,6 +205,7 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
             ssh=ssh,
             wsl=False,
             google_import=(app_root / "dist" / "lab" / "google-oauth-client.json").is_file(),
+            ssh_arches=[arch_name for arch_name in ("x64", "arm64") if arch_name in bundled] if (ssh and bundled) else None,
         )
         run(*asar, "pack", app_root, resources / "app.asar", "--unpack-dir", "node_modules/chrome-devtools-mcp")
         sign_item(original_server, server, scratch / "server-entitlements.plist")
