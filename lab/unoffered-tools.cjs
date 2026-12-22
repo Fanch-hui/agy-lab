@@ -21,16 +21,17 @@ const planner = twoPhase + 'This turn is a planning turn: you are the planning m
 function isPlanningTurn(request, allowed) {
   if (!allowed?.has('exit_plan_mode')) return false;
   const text = plainSystemInstructionText(request.systemInstruction?.parts || []);
-  return Boolean(text?.includes(planner) && !text.includes(twoPhase + 'This turn is an execution turn:'));
+  return Boolean(text?.includes(planner) && !text.includes('This turn is an execution turn: you are the execution model'));
 }
 
-function withoutWorkspaceWrites(request) {
-  const tools = request.tools.flatMap(group => {
-    if (!Array.isArray(group?.functionDeclarations)) return [group];
-    const functionDeclarations = group.functionDeclarations.filter(tool => !workspaceWrites.has(tool?.name));
-    return functionDeclarations.length ? [{ ...group, functionDeclarations }] : [];
-  });
-  return { ...request, tools };
+// Narrow only this turn's permissions. Rewriting the cached declarations on
+// every review invalidates the shared prefix even when the host tools are identical.
+function restrictPlanningTools(request, allowed) {
+  const allowedFunctionNames = [...allowed].filter(name => !workspaceWrites.has(name));
+  if (allowedFunctionNames.length === allowed.size) return request;
+  const toolConfig = request.toolConfig || {};
+  const functionCallingConfig = { ...toolConfig.functionCallingConfig, allowedFunctionNames };
+  return { ...request, toolConfig: { ...toolConfig, functionCallingConfig } };
 }
 
 function unavailableResult(part, planning) {
@@ -171,4 +172,4 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
   };
 }
 
-module.exports = { screenReply, isPlanningTurn, withoutWorkspaceWrites };
+module.exports = { screenReply, isPlanningTurn, restrictPlanningTools };

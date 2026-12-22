@@ -19,6 +19,7 @@ function fixture(t, protocol, separateExecutor = true) {
     id: '0f1e2d3c-4b5a-4968-8776-655443322110', apiKey: 'fixture', model: 'gpt-6.3-astra',
     ...(protocol === 'subscription' ? { authType: 'siwc' } : { baseUrl: 'https://fixture.test/v1', wireApi: protocol }),
   };
+  if (protocol === 'openai') connection.baseUrl = 'https://api.openai.com/v1';
   const model = variantsFor(connection)[0].id.replace(MODEL_PREFIX, ORCHESTRATOR_EXEC_PREFIX);
   const route = createNativeRoute({
     listConnections: () => [connection], getConnection: () => connection, generate,
@@ -128,7 +129,8 @@ for (const protocol of ['chat', 'responses', 'subscription']) {
     const review = await send(toolsForReview, [...writes, 'read_file', 'run_command'], undefined, planning);
     assert.deepEqual(review.names, ['read_file', 'run_command']);
     assert.equal(review.result.unofferedCalls, writes.length);
-    assert.ok(!review.post.tools.some(tool => writes.includes(tool.name ?? tool.function?.name)));
+    assert.deepEqual(review.post.tools, exit.post.tools);
+    assert.match(JSON.stringify(review.post.messages ?? review.post.input), /not available at this step[^.]*edit_file/);
     assert.deepEqual((await send(toolsForReview, ['exit_plan_mode'], undefined, planning)).names, ['exit_plan_mode']);
     assert.deepEqual((await send(toolsForExecution, writes, undefined, execution)).names, writes);
   });
@@ -149,7 +151,7 @@ test('a shared model cache cannot restore writes on review or suppress them on e
   await send(toolsForExecution, ['edit_file'], undefined, execution);
   const review = await send(toolsForReview, ['write_file', 'exit_plan_mode'], undefined, planning);
   assert.deepEqual(review.names, ['exit_plan_mode']);
-  assert.ok(!review.post.tools.some(tool => writes.includes(tool.function.name)));
+  assert.match(review.post.messages.at(-1).content, /not available at this step[^.]*write_file/);
   const resumed = await send(toolsForReview, ['write_file'], undefined, execution);
   assert.deepEqual(resumed.names, ['write_file']);
 });
@@ -167,4 +169,39 @@ test('tool names or quoted plan messages alone do not restrict a normal turn (#5
   const quote = { parts: [{ text: '[plan review] Plan mode is on.' }] };
   assert.deepEqual((await send(toolsForReview, writes, undefined, quote)).names, writes);
   assert.deepEqual((await send(toolsForExecution, writes, undefined, planning)).names, writes);
+});
+
+for (const protocol of ['chat', 'responses', 'subscription', 'openai']) {
+  test(protocol + ' keeps the shared prefix through repeated native reviews without granting writes (#55)', async t => {
+    const send = fixture(t, protocol, false);
+    const tools = declare(['read_file', 'enter_plan_mode', 'exit_plan_mode', ...writes]);
+    let previous;
+    for (let turn = 0; turn < 8; turn++) {
+      const review = turn % 2 === 0;
+      const calls = review ? ['exit_plan_mode', ...writes] : writes;
+      const { names, post } = await send(tools, calls, undefined, review ? planning : execution);
+      assert.deepEqual(names, review ? ['exit_plan_mode'] : writes);
+      if (protocol === 'openai' && review) {
+        assert.deepEqual(post.tool_choice.tools.map(tool => tool.name), ['read_file', 'enter_plan_mode', 'exit_plan_mode']);
+      }
+      const input = post.messages ?? post.input;
+      if (previous) {
+        assert.deepEqual(post.tools, previous.tools);
+        assert.equal(post.prompt_cache_key, previous.key);
+        assert.deepEqual(input.slice(0, previous.input.length), previous.input);
+      }
+      previous = { tools: post.tools, input, key: post.prompt_cache_key };
+    }
+  });
+}
+
+test('execution with quoted planner instructions respects the current host allowlist (#55)', async t => {
+  const send = fixture(t, 'chat', false);
+  const tools = declare(['exit_plan_mode', 'enter_plan_mode', ...writes]);
+  const mixed = { parts: [...planning.parts, { text: '\n' + execution.parts[0].text.slice(protocolOpening.length) }] };
+  const restricted = { functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['edit_file', 'exit_plan_mode'] } };
+  const result = await send(tools, ['edit_file', 'write_file'], restricted, mixed);
+  assert.deepEqual(result.names, ['edit_file']);
+  const review = await send(tools, ['edit_file', 'enter_plan_mode', 'exit_plan_mode'], restricted, planning);
+  assert.deepEqual(review.names, ['exit_plan_mode']);
 });

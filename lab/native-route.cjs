@@ -9,7 +9,7 @@ const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
-const { screenReply, isPlanningTurn, withoutWorkspaceWrites } = require('./unoffered-tools.cjs');
+const { screenReply, isPlanningTurn, restrictPlanningTools } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -221,7 +221,7 @@ function createNativeRoute({
     const hostRequest = structuredClone(envelope.request || {});
     const hostTools = callableToolNames(hostRequest);
     const planning = isPlanningTurn(hostRequest, hostTools);
-    const original = planning ? withoutWorkspaceWrites(hostRequest) : hostRequest;
+    const original = planning ? restrictPlanningTools(hostRequest, hostTools) : hostRequest;
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const cacheScope = variant.orchestratorExec && includeOrchestratorExec ? `executor:${connectionId}` : connectionId;
@@ -243,9 +243,7 @@ function createNativeRoute({
       return;
     }
     if (controller.signal.aborted) return;
-    const { offered, diagnostics, cache } = prepared;
-    // A warm catalogue can still contain writes from an earlier execution turn.
-    const request = planning ? withoutWorkspaceWrites(prepared.request) : prepared.request;
+    const { request, offered, diagnostics, cache } = prepared;
     const lastUpdate = cache.historyUpdates?.at(-1);
     const systemUpdate = lastUpdate?.after === (request.contents?.length ?? 0);
     const result = {
