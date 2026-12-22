@@ -100,8 +100,10 @@ def inspect_release_zip(path, version):
             pt_files = [name.removeprefix(pt_prefix) for name in names if name.startswith(pt_prefix) and not name.endswith("/")]
             check_powertools_zip(archive, pt_prefix, pt_files, bundle.get("powertools_version"))
             zh_prefix = prefix + ZH_ROOT.as_posix() + "/"
-            has_zh = any(name.startswith(zh_prefix) and not name.endswith("/") for name in names)
-            return bundle, has_zh
+            zh_files = [name.removeprefix(zh_prefix) for name in names if name.startswith(zh_prefix) and not name.endswith("/")]
+            if zh_files:
+                verify_zh_layout(zh_files)
+            return bundle, bool(zh_files)
     except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         raise RuntimeError(f"无法验证发布资产 {path.name}：{error}") from error
 
@@ -159,12 +161,18 @@ def verify_google_oauth_component(path):
         raise RuntimeError("Google 导入组件的 client_secret 无效。")
 
 
+def verify_zh_layout(names):
+    if len(names) != len(set(names)):
+        raise RuntimeError("中文界面组件包含重复文件。")
+    for subdir in ZH_SUBDIRS:
+        if subdir in names or not any(name.startswith(subdir + "/") for name in names):
+            raise RuntimeError(f"中文界面组件缺少目录：{subdir}。")
+
+
 def verify_zh_component(path):
     with zipfile.ZipFile(path) as archive:
         _, names = strip_single_root(archive.namelist())
-    for subdir in ZH_SUBDIRS:
-        if not any(name == subdir or name.startswith(subdir + "/") for name in names):
-            raise RuntimeError(f"中文界面组件缺少目录：{subdir}。")
+    verify_zh_layout(names)
     return {"format": "zip"}
 
 
@@ -249,6 +257,8 @@ def build_manifest(
             entry = {"asset": path.name, **meta}
             if kind == "linuxServer":
                 linux_server_components.setdefault(comp_version, {})[comp_arch] = entry
+            elif kind in components:
+                raise RuntimeError(f"同一发布不能包含多个 {kind} 组件：{components[kind]['asset']}、{path.name}。")
             else:
                 components[kind] = entry
         elif path.suffix.lower() == ".zip":

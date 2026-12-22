@@ -35,7 +35,8 @@ class ReleaseSshManifestTest(unittest.TestCase):
                 for helper in release_manifest.WSL_HELPER_FILES:
                     archive.writestr("installer/lab/" + helper, "# helper")
             if zh:
-                archive.writestr("installer/bundled/zh/src/a.js", "// zh")
+                for subdir in bundled_resources.ZH_SUBDIRS:
+                    archive.writestr(f"installer/bundled/zh/{subdir}/fixture", "x")
             if "powertools_version" in bundle:
                 archive.writestr("installer/bundled/powertools/package.json", json.dumps({"version": bundle["powertools_version"]}))
         return path
@@ -115,6 +116,32 @@ class ReleaseSshManifestTest(unittest.TestCase):
                 manifest(zh, pt, self.installer(self.lite, zh=True, zh_compatible=["2.42.0"]))
             with self.assertRaisesRegex(RuntimeError, "中文界面兼容版本不一致"):
                 manifest(zh, pt, self.installer(self.google, **{**ui, "zh_compatible": ["2.41.0"]}))
+
+    def test_zh_resources_require_directories_in_components_and_installers(self):
+        core = self.installer(self.full, core=True)
+        zh = self.root / release_manifest.COMPONENT_ZH_ASSET
+        for path, prefix in ((zh, "zh/"), (core, "installer/bundled/zh/")):
+            with zipfile.ZipFile(path, "a") as archive:
+                for name in ("src/fixture", "runtime", "locales/fixture"):
+                    archive.writestr(prefix + name, "x")
+            assets = [core, zh] if path == zh else [core]
+            with self.assertRaisesRegex(RuntimeError, "缺少目录：runtime"):
+                build_manifest(assets, lab_version="1.2.0")
+
+    def test_multiple_powertools_components_cannot_overwrite_each_other(self):
+        assets = [self.installer(self.full, core=True)]
+        for version in ("2.20.5", "2.20.9"):
+            path = self.root / f"agy-component-powertools-{version}.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("package.json", json.dumps({"version": version}))
+            assets.append(path)
+
+        def verify_fixture(names, reader):
+            return json.loads(reader("package.json"))["version"], {}
+
+        with patch.object(release_manifest, "verified_powertools_payload", side_effect=verify_fixture):
+            with self.assertRaisesRegex(RuntimeError, "多个 powertools 组件"):
+                build_manifest(assets, lab_version="1.2.0")
 
     def test_component_assets_are_verified_and_emitted_without_breaking_legacy_manifests(self):
         server_raw = b"linux-server-x64-fixture"
