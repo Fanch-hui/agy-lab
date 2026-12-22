@@ -28,6 +28,24 @@ def run_node(script):
 
 
 class ModelLabelsHelpersTest(unittest.TestCase):
+    def test_model_id_keeps_separators_and_parentheses(self):
+        helpers = (SCRIPTS / "model_labels.js").read_text(encoding="utf-8")
+        result = run_node(helpers + """
+            const model = 'Vendor · Model (preview)';
+            const first = `${model} · a.example`;
+            const conflicts = agyLabBuildConflicts([first, `${model} · b.example`]);
+            console.log(JSON.stringify([
+                agyLabDisplayLabel(first, new Set()),
+                agyLabDisplayLabel(first, conflicts),
+                agyLabDisplayLabel(`${first} (High)`, conflicts),
+            ]));
+        """)
+        self.assertEqual(result, [
+            'Vendor · Model (preview)',
+            'Vendor · Model (preview) · a.example',
+            'Vendor · Model (preview) · a.example (High)',
+        ])
+
     def test_provider_stripping_speed_tiers_and_conflicts(self):
         helpers = (
             (SCRIPTS / "model_labels.js").read_text(encoding="utf-8")

@@ -4,7 +4,7 @@ function agyLabBaseLabel(label) {
 
 function agyLabStripProvider(label) {
     if (typeof label !== 'string') return label ?? '';
-    const sep = label.indexOf(' · ');
+    const sep = label.lastIndexOf(' · ');
     if (sep < 0) return label;
     const effortMatch = /\s+\([^)]+\)$/.exec(label);
     const effortSuffix = effortMatch ? effortMatch[0] : '';
@@ -61,7 +61,8 @@ function agyLabRowsConflicts(rows) {
 function agyLabDisplayLabel(label, conflicts) {
     const short = agyLabStripProvider(label);
     if (short === label) return label;
-    if (conflicts && conflicts.has(agyLabBaseLabel(short).toLowerCase())) return label;
+    // Remove the effort before the provider, as in agyLabBuildConflicts: the model ID itself may end in parentheses.
+    if (conflicts && conflicts.has(agyLabStripProvider(agyLabBaseLabel(label)).toLowerCase())) return label;
     return short;
 }
 
