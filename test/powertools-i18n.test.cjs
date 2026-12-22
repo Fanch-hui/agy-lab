@@ -677,6 +677,17 @@ test('Powertools native-panels and native-ui bridge language selection to offici
   assert.equal(mounted, 8);
   assert.equal(emitted, 8);
   assert.deepEqual(setLocaleCalls, []);
+  // Returning to the loaded language needs no request, so the old request's revision is still current.
+  let finishFrench;
+  uiCtx.request = () => new Promise(resolve => { finishFrench = resolve; });
+  await notify({ locale: 'fr', preference: 'fr' });
+  await notify({ locale: 'zh-CN', preference: null });
+  finishFrench({ pack: { lang: 'fr' } });
+  await flush();
+  assert.equal(uiCtx.options.language, 'zh-CN');
+  assert.equal(uiCtx.globalThis.__agyLocalePack.lang, 'zh-CN');
+  assert.equal(mounted, 9);
+  assert.equal(emitted, 9);
   uiCtx.offNativeI18n();
   assert.equal(unsubscribed, true);
 });

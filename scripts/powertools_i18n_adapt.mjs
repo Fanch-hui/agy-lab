@@ -84,6 +84,13 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
       'const bridgedLang = globalThis.__agyI18n?.hasNativeI18nControl?.() ? globalThis.__agyI18n.nativePanelLanguage() : null;\n      const nextLang = bridgedLang || next?.language || defaults.language;',
       'native-ui.js acceptSettings native i18n bridge language',
     );
+    // Switching back to the loaded pack does not advance the upstream settings revision.
+    src = replaceOnce(
+      src,
+      'if (revision !== settingsRevision) return;',
+      'if (revision !== settingsRevision) return;\n        if (bridgedLang && (disposed || bridgedLang !== globalThis.__agyI18n.nativePanelLanguage())) return;',
+      'native-ui.js discard stale native language packs',
+    );
     src = replaceOnce(
       src,
       'options = { ...defaults, ...next };',
@@ -269,7 +276,7 @@ export async function adaptI18nFrontend(libDir, { patchFile, replaceOnce }) {
       '        return;',
       '      }',
       '      acceptSettings({ ...options, language: nextLang }).then(() => {',
-      '        if (disposed) return;',
+      '        if (disposed || options.language !== nextLang) return;',
       '        try { applyOptions(); } catch {}',
       '        mount();',
       '        emit();',
