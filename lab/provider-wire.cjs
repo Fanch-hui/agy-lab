@@ -12,6 +12,7 @@ const { sseData, responseFrames } = require('./provider-stream.cjs');
 const { orderedJsonValue, orderedJsonObject } = require('./canonical-json.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 const { isLoopbackHost } = require('./proxy-config.cjs');
+const { isOpenAIModel } = require('./reasoning.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
@@ -451,7 +452,7 @@ async function httpError(response, apiKey, formatError, signal) {
     ? formatError(body, response.status)
     : new Error(`Model provider returned HTTP ${response.status}`);
   const problem = typeof body === 'string' ? plainTextProblem(body) : body;
-  return withProviderDetails(error, response, problem, apiKey);
+  return Object.assign(withProviderDetails(error, response, problem, apiKey), { httpStatus: response.status });
 }
 
 async function requestProviderStream(url, init, {
@@ -546,7 +547,8 @@ function isOpenRouterUrl(baseUrl) {
 // Headers that say who calls and which conversation a call belongs to. `session` is a hash,
 // never the language server's own session ID. The subscription keeps its own client headers.
 // `x-session-id` lets gateways keep a conversation on one account and group its usage;
-// third-party Responses relays also inspect `session-id` for sticky cache routing;
+// third-party Responses relays also inspect `session-id` (and Codex-style `session_id`
+// for OpenAI models) for sticky cache routing;
 // xAI keeps its prompt cache per server and routes a conversation by `x-grok-conv-id`;
 // OpenCode Go requires `x-opencode-session` on conversation requests for routing and caching,
 // and also uses `x-session-affinity` to keep sequential turns on the same upstream worker.
@@ -555,7 +557,10 @@ function clientHeaders(connection, session) {
   const headers = { 'user-agent': USER_AGENT };
   if (!session) return headers;
   headers['x-session-id'] = session;
-  if (connection.wireApi === 'responses') headers['session-id'] = session;
+  if (connection.wireApi === 'responses') {
+    headers['session-id'] = session;
+    if (isOpenAIModel(connection.model)) headers.session_id = session;
+  }
   const url = new URL(connection.baseUrl);
   if (url.origin === XAI_ORIGIN) headers['x-grok-conv-id'] = session;
   if (isOpencodeUrl(url)) {

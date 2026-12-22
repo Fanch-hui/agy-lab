@@ -722,26 +722,32 @@ test('replays compatible Responses history when the host omits or rewrites comme
   ]);
 });
 
-test('states host updates to compatible providers as a user message and sends prompt_cache_key to OpenAI Responses relays', () => {
+test('states host updates to compatible providers as a user message and sends OpenAI caching fields to OpenAI Responses relays', () => {
   const { requestFor } = require('../lab/responses.cjs');
-  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
-  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }], key: 'agy-lab-session', session: 'agy-lab-session' };
+  const request = {
+    systemInstruction: { parts: [{ text: 'System rules.' }] },
+    contents: [{ role: 'user', parts: [{ text: 'hi' }] }],
+  };
+  const update = { historyUpdates: [{ after: 1, text: 'Note from the host application.' }], key: 'agy-lab-model', session: 'agy-lab-session' };
   const nonOpenAi = requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, undefined, update);
   const relayOpenAi = requestFor({ model: 'openai/gpt-6.2-sol', wireApi: 'responses' }, request, undefined, update);
   const opencodeSession = requestFor({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses' }, request, undefined, update);
   const opencodeSessionless = requestFor({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses' }, request, undefined, { key: 'agy-lab-model' });
   const official = requestFor({ model: 'gpt-5.4' }, request, undefined, update);
+  assert.equal(nonOpenAi.input[0].role, 'system');
   assert.equal(nonOpenAi.input.at(-1).role, 'user');
   assert.equal(nonOpenAi.prompt_cache_key, undefined);
   assert.equal(nonOpenAi.include, undefined);
+  assert.equal(relayOpenAi.input[0].role, 'developer');
   assert.equal(relayOpenAi.input.at(-1).role, 'user');
   assert.equal(relayOpenAi.prompt_cache_key, 'agy-lab-session');
-  assert.equal(relayOpenAi.include, undefined);
+  assert.deepEqual(relayOpenAi.include, ['reasoning.encrypted_content']);
   assert.equal(opencodeSession.prompt_cache_key, 'agy-lab-session');
   assert.equal(opencodeSession.include, undefined);
   assert.equal(opencodeSessionless.prompt_cache_key, undefined);
+  assert.equal(official.input[0].role, 'system');
   assert.equal(official.input.at(-1).role, 'developer');
-  assert.equal(official.prompt_cache_key, 'agy-lab-session');
+  assert.equal(official.prompt_cache_key, 'agy-lab-model');
 });
 
 test('retries SSE response.failed server_error before output and preserves detail after partial output', { timeout: 2000 }, async t => {
@@ -1066,4 +1072,172 @@ test('attaches response modelVersion and responseId across Responses SSE and JSO
     assert.equal(chunk.modelVersion, 'fallback-model');
     assert.equal(Object.hasOwn(chunk, 'responseId'), false);
   }
+});
+
+test('falls back and remembers unsupported optional fields on OpenAI Responses relays', async context => {
+  const okReply = text => Response.json({
+    status: 'completed',
+    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+  });
+  const reject = (status, error) => Response.json({ error }, { status });
+  const req = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+
+  await context.test('strips only include when 400 names include and caches per route', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.include) return reject(400, { param: 'include', message: 'Unsupported field: include' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://no-include.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await generateResponses({ connection, request: req, cache: { key: 'k1' }, onChunk() {} });
+    await generateResponses({ connection, request: req, cache: { key: 'k1' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[0].prompt_cache_key, 'k1');
+    assert.equal(sent[1].include, undefined);
+    assert.equal(sent[1].prompt_cache_key, 'k1');
+    assert.equal(sent[2].include, undefined);
+    assert.equal(sent[2].prompt_cache_key, 'k1');
+  });
+
+  await context.test('strips only prompt_cache_key when 422 names prompt_cache_key', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.prompt_cache_key) return reject(422, { message: 'Extra inputs are not permitted: prompt_cache_key' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://no-cache-key.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await generateResponses({ connection, request: req, cache: { key: 'k2' }, onChunk() {} });
+    await generateResponses({ connection, request: req, cache: { key: 'k2' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1].prompt_cache_key, undefined);
+    assert.deepEqual(sent[1].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[2].prompt_cache_key, undefined);
+    assert.deepEqual(sent[2].include, ['reasoning.encrypted_content']);
+  });
+
+  await context.test('strips all optional OpenAI fields on generic 400 and caches after success', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.include || body.prompt_cache_key) return reject(400, { message: 'Invalid request payload' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://strict-generic.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await generateResponses({ connection, request: req, cache: { key: 'k3' }, onChunk() {} });
+    await generateResponses({ connection, request: req, cache: { key: 'k3' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[1].include, undefined);
+    assert.equal(sent[1].prompt_cache_key, undefined);
+    assert.equal(sent[2].include, undefined);
+    assert.equal(sent[2].prompt_cache_key, undefined);
+  });
+
+  await context.test('does not poison cache on unrelated 400 and does not retry on 401', async t => {
+    const sent = [];
+    let mode = 'bad_request';
+    mockUpstream(t, (_url, init) => {
+      sent.push(JSON.parse(init.body));
+      if (mode === 'bad_request') return reject(400, { code: 'context_length_exceeded', message: 'Too many tokens' });
+      if (mode === 'auth') return reject(401, { message: 'Invalid API key' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://unrelated-400.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    await assert.rejects(generateResponses({ connection, request: req, cache: { key: 'k4' }, onChunk() {} }), /context_length_exceeded/);
+    assert.equal(sent.length, 2);
+
+    mode = 'auth';
+    await assert.rejects(generateResponses({ connection, request: req, cache: { key: 'k4' }, onChunk() {} }), /HTTP 401/);
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent[2].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[2].prompt_cache_key, 'k4');
+
+    mode = 'ok';
+    await generateResponses({ connection, request: req, cache: { key: 'k4' }, onChunk() {} });
+    assert.deepEqual(sent[3].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[3].prompt_cache_key, 'k4');
+  });
+
+  await context.test('isolates relay capability cache per credential route', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      const auth = init.headers.authorization;
+      sent.push({ auth, body });
+      if (auth === 'Bearer key-restricted' && (body.include || body.prompt_cache_key)) {
+        return reject(400, { message: 'Unsupported optional fields for this channel' });
+      }
+      return okReply('ok');
+    });
+    const base = { baseUrl: 'https://shared-relay.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    const restricted = { ...base, id: 'conn-a', apiKey: 'key-restricted' };
+    const full = { ...base, id: 'conn-b', apiKey: 'key-full' };
+    await generateResponses({ connection: restricted, request: req, cache: { key: 'ka' }, onChunk() {} });
+    await generateResponses({ connection: restricted, request: req, cache: { key: 'ka' }, onChunk() {} });
+    await generateResponses({ connection: full, request: req, cache: { key: 'kb' }, onChunk() {} });
+    assert.equal(sent.length, 4);
+    assert.equal(sent[2].body.include, undefined);
+    assert.equal(sent[2].body.prompt_cache_key, undefined);
+    assert.deepEqual(sent[3].body.include, ['reasoning.encrypted_content']);
+    assert.equal(sent[3].body.prompt_cache_key, 'kb');
+  });
+
+  await context.test('falls back from leading developer role to system role when a relay rejects developer', async t => {
+    const sent = [];
+    mockUpstream(t, (_url, init) => {
+      const body = JSON.parse(init.body);
+      sent.push(body);
+      if (body.input[0]?.role === 'developer') return reject(400, { param: 'input.0.role', message: 'Unsupported role: developer' });
+      return okReply('ok');
+    });
+    const connection = { baseUrl: 'https://no-developer-role.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses' };
+    const sysReq = { systemInstruction: { parts: [{ text: 'System rules.' }] }, contents: req.contents };
+    await generateResponses({ connection, request: sysReq, cache: { key: 'k5', session: 's5' }, onChunk() {} });
+    await generateResponses({ connection, request: sysReq, cache: { key: 'k5', session: 's5' }, onChunk() {} });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[0].input[0].role, 'developer');
+    assert.equal(sent[1].input[0].role, 'system');
+    assert.equal(sent[1].prompt_cache_key, 's5');
+    assert.deepEqual(sent[1].include, ['reasoning.encrypted_content']);
+    assert.equal(sent[2].input[0].role, 'system');
+    assert.equal(sent[2].prompt_cache_key, 's5');
+  });
+});
+
+test('echoes x-codex-turn-state per session on OpenAI Responses relays and isolates other sessions', async context => {
+  const seenHeaders = [];
+  const replyHeaders = [
+    { 'x-codex-turn-state': 'turn-state-1' },
+    { 'x-codex-turn-state': 'turn-state-2' },
+    {},
+    { 'x-codex-turn-state': 'turn-state-other' },
+  ];
+  mockUpstream(context, (_url, init) => {
+    seenHeaders.push(init.headers);
+    const headers = replyHeaders.shift() || {};
+    return new Response(JSON.stringify({
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+    }), { status: 200, headers: { 'content-type': 'application/json', ...headers } });
+  });
+  const connection = { baseUrl: 'https://turn-state.example/v1', model: 'gpt-6.3-astra', wireApi: 'responses', apiKey: 'key-a' };
+  const otherKey = { ...connection, apiKey: 'key-b' };
+  const req = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
+  await generateResponses({ connection, request: req, cache: { key: 'k', session: 'sess-b' }, onChunk() {} });
+  await generateResponses({ connection: otherKey, request: req, cache: { key: 'k', session: 'sess-a' }, onChunk() {} });
+
+  assert.equal(seenHeaders[0]['x-codex-turn-state'], undefined);
+  assert.equal(seenHeaders[1]['x-codex-turn-state'], 'turn-state-1');
+  assert.equal(seenHeaders[2]['x-codex-turn-state'], 'turn-state-2');
+  assert.equal(seenHeaders[3]['x-codex-turn-state'], undefined);
+  assert.equal(seenHeaders[4]['x-codex-turn-state'], undefined);
 });
