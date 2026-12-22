@@ -553,6 +553,8 @@ function evaluateDesktopUpdate({
     !release.powertoolsCompatible.includes(latestSupportedAg),
   );
   const explicitNeeded = ['x64', 'arm64'].filter(arch => neededLinuxServerArches?.includes(arch));
+  const exactArches = Array.isArray(sshArches) || Array.isArray(buildInfo.sshArches);
+  const legacyServerVersions = !release.components && (release.sshServerVersion || release.sshServerArm64Version);
   function planFor(targetVersion, zhIncompatible, powertoolsIncompatible, useCache) {
     const plan = planDesktopComponents({
       buildInfo, release, targetVersion, hasLocalGoogleOAuth, desktopAssets: DESKTOP_ASSETS,
@@ -561,19 +563,23 @@ function evaluateDesktopUpdate({
       neededLinuxServerArches: explicitNeeded,
       cachedLinuxServerArches: useCache ? cachedLinuxServerArches || [] : [],
     });
-    if (plan?.fallback) return { asset: plan.fallback, componentPlan: null };
-    if (plan) return { asset: plan.missingOAuth ? null : plan.core, componentPlan: plan };
+    if (plan?.fallback) return { asset: plan.fallback, componentPlan: null, missingArches: [] };
+    if (plan) return { asset: plan.missingOAuth ? null : plan.core, componentPlan: plan, missingArches: plan.missingArches };
     const asset = selectDesktopAsset(buildInfo, release, {
       hasCachedLinuxServer: useCache && hasCachedLinuxServer, hasLocalGoogleOAuth, needsCompanionLinuxServer,
     });
-    return { asset, componentPlan: null };
+    const missingArches = legacyServerVersions && exactArches && targetVersion
+      ? explicitNeeded.filter(arch => !releaseHasLinuxServer(release, arch, targetVersion) &&
+          !(useCache && (cachedLinuxServerArches?.includes(arch) ?? hasCachedLinuxServer)))
+      : [];
+    return { asset, componentPlan: null, missingArches };
   }
   const minOk = !release.minUpdaterVersion || compareVersions(release.minUpdaterVersion, currentLab) <= 0;
   const upgrade = officialUpdateAvailable && localSource?.path && minOk
     ? planFor(latestSupportedAg, latestAgZhIncompatible, latestAgPowertoolsIncompatible, false)
     : null;
   const canUpgradeOfficial = Boolean(!sourceArchMismatch && upgrade?.asset?.sha256 &&
-    !upgrade.componentPlan?.missingArches.length);
+    !upgrade.missingArches.length);
   if (labOlder || (!labNewer && !sourceNewer)) {
     return {
       status: 'up-to-date',
@@ -629,22 +635,17 @@ function evaluateDesktopUpdate({
     !release.powertoolsCompatible.includes(sourceVersion),
   );
   const targetAg = sourceSupported ? (sourceVersion || currentAg) : latestSupportedAg;
-  const { asset, componentPlan } = sourceSupported
+  const { asset, componentPlan, missingArches: missingLinuxServerArches } = sourceSupported
     ? planFor(targetAg, zhIncompatible, powertoolsIncompatible, true)
     : upgrade;
   if (!asset?.sha256) return { status: 'asset-missing', currentLab, currentAg, release };
   const downloadSize = componentPlan ? componentPlan.totalSize : asset.size ?? null;
-  const missingLinuxServerArches = componentPlan?.missingArches || [];
   let sshServerMismatch = missingLinuxServerArches.length > 0;
   // Legacy manifests without architecture metadata predate exact SSH selections.
-  if (!release.components && sourceSupported && sourceVersion &&
-      (release.sshServerVersion || release.sshServerArm64Version)) {
+  if (legacyServerVersions && !exactArches && sourceSupported && sourceVersion) {
     const available = arch => (cachedLinuxServerArches?.includes(arch) ?? hasCachedLinuxServer) ||
       releaseHasLinuxServer(release, arch, sourceVersion);
-    if (Array.isArray(sshArches) || Array.isArray(buildInfo.sshArches)) {
-      missingLinuxServerArches.push(...explicitNeeded.filter(arch => !available(arch)));
-      sshServerMismatch = missingLinuxServerArches.length > 0;
-    } else if (wslArch) {
+    if (wslArch) {
       sshServerMismatch = !available(wslArch);
     } else if (buildInfo.ssh && buildInfo.platform !== 'linux') {
       sshServerMismatch = !available('x64') && !available('arm64');

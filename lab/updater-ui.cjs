@@ -193,7 +193,7 @@ function createNativeDialogs({ dialog, shell, getParentWindow }) {
       return response === 0;
     },
     async promptConfirmUpdate(evaluation) {
-      const totalSize = evaluation.downloadSize ?? evaluation.asset?.size;
+      const { downloadSize: totalSize = evaluation.asset?.size } = evaluation;
       const sizeText = totalSize ? `下载体积：约 ${formatBytes(totalSize)}` : '';
       const summary = formatReleaseSummary(evaluation.release.notes);
       const detail = [

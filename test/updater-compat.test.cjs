@@ -67,3 +67,32 @@ test('never count x64 from the core plan and ARM64 from an unselected full insta
   assert.equal(result.canUpdateLabOnly, false);
   assert.deepEqual(result.missingLinuxServerArches, ['arm64']);
 });
+
+test('legacy official upgrade requires the installed SSH architecture at the new version', () => {
+  const next = '2.43.0';
+  const options = {
+    buildInfo: { ...buildInfo, sshArches: ['arm64'] }, localSource,
+    neededLinuxServerArches: ['arm64'], cachedLinuxServerArches: ['arm64'],
+  };
+  const manifest = {
+    ...mixed, components: undefined, supportedAntigravity: { 'darwin-arm64': [version, next] },
+    sshServerVersion: next, sshServerArm64Version: version,
+  };
+  const current = core.evaluateDesktopUpdate({ ...options, release: core.normalizeManifest(manifest) });
+  assert.equal(current.canUpdateLabOnly, true);
+  assert.equal(current.officialUpdateAvailable, false);
+  const release = core.normalizeManifest({ ...manifest, sshServerArm64Version: next });
+  assert.equal(core.evaluateDesktopUpdate({ ...options, release }).officialUpdateAvailable, true);
+});
+
+test('confirmation does not report core size when the component total is unknown', async () => {
+  const release = core.normalizeManifest({ ...mixed, assets: { ...mixed.assets, 'core.zip': { ...asset, size: 1234 } } });
+  const evaluation = core.evaluateDesktopUpdate({ buildInfo, localSource, release, neededLinuxServerArches: ['x64'] });
+  assert.equal(evaluation.downloadSize, null);
+  let detail;
+  const dialogs = require('../lab/updater-ui.cjs').createNativeDialogs({
+    dialog: { showMessageBox: async options => { detail = options.detail; return { response: 2 }; } },
+  });
+  await dialogs.promptConfirmUpdate(evaluation);
+  assert.doesNotMatch(detail, /下载体积/);
+});
