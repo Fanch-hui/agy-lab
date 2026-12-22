@@ -9,7 +9,7 @@ const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
-const { screenReply } = require('./unoffered-tools.cjs');
+const { screenReply, isPlanningTurn, withoutWorkspaceWrites } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -218,7 +218,10 @@ function createNativeRoute({
     }
     if (controller.signal.aborted) return;
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
-    const original = structuredClone(envelope.request || {});
+    const hostRequest = structuredClone(envelope.request || {});
+    const hostTools = callableToolNames(hostRequest);
+    const planning = isPlanningTurn(hostRequest, hostTools);
+    const original = planning ? withoutWorkspaceWrites(hostRequest) : hostRequest;
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const cacheScope = variant.orchestratorExec && includeOrchestratorExec ? `executor:${connectionId}` : connectionId;
@@ -240,7 +243,9 @@ function createNativeRoute({
       return;
     }
     if (controller.signal.aborted) return;
-    const { request, offered, diagnostics, cache } = prepared;
+    const { offered, diagnostics, cache } = prepared;
+    // A warm catalogue can still contain writes from an earlier execution turn.
+    const request = planning ? withoutWorkspaceWrites(prepared.request) : prepared.request;
     const lastUpdate = cache.historyUpdates?.at(-1);
     const systemUpdate = lastUpdate?.after === (request.contents?.length ?? 0);
     const result = {
@@ -266,9 +271,9 @@ function createNativeRoute({
     };
     const startedAt = performance.now();
     const conversationId = activity && extractConversationId(envelope);
-    const allowed = offered ?? callableToolNames(original);
+    const allowed = offered ?? (planning ? callableToolNames(original) : hostTools);
     const phaseTools = {};
-    const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools });
+    const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools, planning });
     const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     let responseHeaders;
