@@ -7,6 +7,7 @@ const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-s
 const {
   normalizeBaseUrl, messagesFor, toolsFor, sseData, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, latestToolBatchUnpaired,
+  chatReasoningSignatureFor,
 } = require('./provider-wire.cjs');
 const { emptyModelOutputError, isTransientStreamProviderError, withProviderDetails } = require('./model-provider-error.cjs');
 const { isTransientStreamError } = require('./provider-transport.cjs');
@@ -75,8 +76,8 @@ function finishReasonFor(reason) {
   throw new Error(`Unsupported model finish reason: ${reason}`);
 }
 
-function toolParts(calls) {
-  return [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => {
+function toolParts(calls, reasoning) {
+  const parts = [...calls.entries()].sort(([left], [right]) => left - right).map(([, call]) => {
     if (!call.name) throw new Error('The model returned a tool call without a name');
     let args;
     try {
@@ -89,6 +90,9 @@ function toolParts(calls) {
     }
     return { functionCall: { id: call.id || `call_${randomUUID()}`, name: call.name, args } };
   });
+  const signature = parts.length ? chatReasoningSignatureFor(reasoning) : undefined;
+  if (signature) parts[0].thoughtSignature = signature;
+  return parts;
 }
 
 async function generate(options) {
@@ -134,6 +138,7 @@ function completeTrailer({ data }) {
 async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage);
+  let reasoningText = '';
   const meta = responseMetadataTracker(fallbackModel);
   const emit = chunk => onChunk(meta.attach(chunk));
   let finished = false;
@@ -174,6 +179,7 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
     if (usage?.advanced || choice?.finish_reason || texts.length || hasReasoning) providerIdle.progress();
     if (choice) {
       if (hasReasoning) {
+        reasoningText += reasoning;
         onPhase?.({ phase: 'thinking' });
         await emit(responseChunk([{ text: reasoning, thought: true }]));
       }
@@ -204,7 +210,7 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
           throw new Error('The model reported tool calls without returning any');
         }
         const finishReason = finishReasonFor(choice.finish_reason);
-        const parts = finishReason === 'STOP' ? toolParts(calls) : [];
+        const parts = finishReason === 'STOP' ? toolParts(calls, reasoningText) : [];
         emptyStop = finishReason === 'STOP' && !hasText && !parts.length;
         if (!emptyStop) await emit(responseChunk(parts, finishReason));
         finished = true;
