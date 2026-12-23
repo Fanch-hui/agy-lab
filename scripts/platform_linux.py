@@ -10,9 +10,9 @@ from pathlib import Path
 from bundle_base import (
     ANTIGRAVITY_2360_ASAR_SHA256, ANTIGRAVITY_2370_ASAR_SHA256, ANTIGRAVITY_2380_ASAR_SHA256,
     ANTIGRAVITY_2390_ASAR_SHA256, ANTIGRAVITY_2400_ASAR_SHA256, ANTIGRAVITY_2411_ASAR_SHA256,
-    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256,
+    ANTIGRAVITY_2412_ASAR_SHA256, ANTIGRAVITY_2420_ASAR_SHA256, ANTIGRAVITY_2430_ASAR_SHA256,
     ANTIGRAVITY_2390_UNPACKED_TREE_SHA256, ANTIGRAVITY_UNPACKED_TREE_SHA256,
-    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, bundle_chinese,
+    DEFAULT_CHECKSUMS, DISPLAY_NAME, PROJECT_ROOT,
     bundle_powertools, extract_zip_safely, find_asar, install_lab, patch_preload_powertools,
     run, sha256_file, tree_sha256, verified_electron_archive, write_build_info,
 )
@@ -39,6 +39,7 @@ LINUX_APP_SHA256 = {
     "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
     "2.41.2": ANTIGRAVITY_2412_ASAR_SHA256,
     "2.42.0": ANTIGRAVITY_2420_ASAR_SHA256,
+    "2.43.0": ANTIGRAVITY_2430_ASAR_SHA256,
 }
 LINUX_ARM64_APP_SHA256 = {
     "2.39.0": ANTIGRAVITY_2390_ASAR_SHA256,
@@ -46,6 +47,7 @@ LINUX_ARM64_APP_SHA256 = {
     "2.41.1": ANTIGRAVITY_2411_ASAR_SHA256,
     "2.41.2": ANTIGRAVITY_2412_ASAR_SHA256,
     "2.42.0": ANTIGRAVITY_2420_ASAR_SHA256,
+    "2.43.0": ANTIGRAVITY_2430_ASAR_SHA256,
 }
 LINUX_UNPACKED_TREE_SHA256 = {
     "2.36.0": ANTIGRAVITY_UNPACKED_TREE_SHA256,
@@ -56,6 +58,7 @@ LINUX_UNPACKED_TREE_SHA256 = {
     "2.41.1": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.41.2": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
     "2.42.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
+    "2.43.0": ANTIGRAVITY_2390_UNPACKED_TREE_SHA256,
 }
 
 
@@ -110,16 +113,13 @@ def identify_verified_source(source):
     return version
 
 
-def build(source, archive, checksums, output, zh_project=None, ssh=True, powertools_project=None, *,
+def build(source, archive, checksums, output, ssh=True, powertools_project=None, *,
           linux_server=None, linux_server_arm64=None):
-    assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     if not ssh and (linux_server is not None or linux_server_arm64 is not None):
         raise RuntimeError("Extra Linux servers are only used for SSH hosts; drop them or --no-ssh")
     source = source.resolve(strict=True)
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
-    if zh_project is not None:
-        zh_project = zh_project.resolve(strict=True)
     if powertools_project is not None:
         powertools_project = powertools_project.resolve(strict=True)
     if not output.is_relative_to((PROJECT_ROOT / "dist").resolve()):
@@ -178,8 +178,6 @@ def build(source, archive, checksums, output, zh_project=None, ssh=True, powerto
             servers.update(bundle_linux_servers(companions, version, resources, app_root,
                                                 powertools_scope_bridge=powertools_project is not None))
         write_linux_server_metadata(servers, app_root)
-        if zh_project is not None:
-            bundle_chinese(zh_project, renderer_source, scratch, app_root, server=server)
         if powertools_project is not None:
             bundle_powertools(powertools_project, renderer_source, scratch, app_root)
             patch_preload_powertools(app_root)
@@ -189,7 +187,6 @@ def build(source, archive, checksums, output, zh_project=None, ssh=True, powerto
             platform_name="linux",
             arch=arch,
             electron_version=EXPECTED_ELECTRON_VERSION,
-            zh=zh_project is not None,
             powertools=powertools_project is not None,
             ssh=ssh,
             wsl=False,
@@ -207,15 +204,14 @@ def main():
     parser.add_argument("--electron-archive", type=Path)
     parser.add_argument("--electron-checksums", type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
-    parser.add_argument("--powertools", type=Path, help="agy-powertools checkout built into the copy (mutually exclusive with --zh)")
+    parser.add_argument("--powertools", type=Path, help="agy-powertools checkout built into the copy")
     parser.add_argument("--linux-server", type=Path, help="extra Linux x64 server for SSH hosts")
     parser.add_argument("--linux-server-arm64", type=Path, help="extra Linux ARM64 server for SSH hosts")
     parser.add_argument("--no-ssh", dest="ssh", action="store_false", help="build without SSH remote hosts")
     arguments = parser.parse_args()
     build(
         arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output,
-        arguments.zh, arguments.ssh, arguments.powertools,
+        arguments.ssh, arguments.powertools,
         linux_server=arguments.linux_server, linux_server_arm64=arguments.linux_server_arm64,
     )
 

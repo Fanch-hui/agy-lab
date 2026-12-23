@@ -25,7 +25,7 @@ class ReleaseSshManifestTest(unittest.TestCase):
         self.google = "Antigravity-Lab-Installer-Google-Import.zip"
         self.lite = "Antigravity-Lab-Installer-Lite.zip"
 
-    def installer(self, name, *, core=False, zh=False, **bundle):
+    def installer(self, name, *, core=False, **bundle):
         path = self.root / name
         with zipfile.ZipFile(path, "w") as archive:
             archive.writestr("installer/package.json", json.dumps({"version": "1.2.0"}))
@@ -34,9 +34,6 @@ class ReleaseSshManifestTest(unittest.TestCase):
                 archive.writestr("installer/scripts/update_build.py", "# build")
                 for helper in release_manifest.WSL_HELPER_FILES:
                     archive.writestr("installer/lab/" + helper, "# helper")
-            if zh:
-                for subdir in bundled_resources.ZH_SUBDIRS:
-                    archive.writestr(f"installer/bundled/zh/{subdir}/fixture", "x")
             if "powertools_version" in bundle:
                 archive.writestr("installer/bundled/powertools/package.json", json.dumps({"version": bundle["powertools_version"]}))
         return path
@@ -91,12 +88,8 @@ class ReleaseSshManifestTest(unittest.TestCase):
 
     def test_separate_core_can_omit_only_component_supplied_ui(self):
         core = self.installer("core.zip", core=True)
-        ui = {"zh": True, "zh_compatible": ["2.42.0"], "powertools_version": "2.20.9"}
+        ui = {"powertools_version": "2.20.9"}
         full = self.installer(self.full, **ui)
-        zh = self.root / "agy-component-zh.zip"
-        with zipfile.ZipFile(zh, "w") as archive:
-            for subdir in bundled_resources.ZH_SUBDIRS:
-                archive.writestr(subdir + "/fixture", "x")
         pt = self.root / "agy-component-powertools-2.20.9.zip"
         with zipfile.ZipFile(pt, "w") as archive:
             archive.writestr("package.json", json.dumps({"version": "2.20.9"}))
@@ -105,28 +98,16 @@ class ReleaseSshManifestTest(unittest.TestCase):
             return build_manifest([core, full, *assets], lab_version="1.2.0", core_asset=core.name)
 
         with patch.object(release_manifest, "verified_powertools_payload", return_value=("2.20.9", {})):
-            mixed = manifest(zh, pt)
-            self.assertEqual(mixed["zhCompatible"], ["2.42.0"])
+            mixed = manifest(pt)
+            self.assertEqual(mixed["zhCompatible"], [])
             self.assertEqual(mixed["powertoolsVersion"], "2.20.9")
-            with self.assertRaisesRegex(RuntimeError, "中文界面组件"):
-                manifest(pt)
-            with self.assertRaisesRegex(RuntimeError, "Powertools"):
-                manifest(zh)
-            with self.assertRaisesRegex(RuntimeError, "Powertools"):
-                manifest(zh, pt, self.installer(self.lite, zh=True, zh_compatible=["2.42.0"]))
-            with self.assertRaisesRegex(RuntimeError, "中文界面兼容版本不一致"):
-                manifest(zh, pt, self.installer(self.google, **{**ui, "zh_compatible": ["2.41.0"]}))
-
-    def test_zh_resources_require_directories_in_components_and_installers(self):
-        core = self.installer(self.full, core=True)
-        zh = self.root / release_manifest.COMPONENT_ZH_ASSET
-        for path, prefix in ((zh, "zh/"), (core, "installer/bundled/zh/")):
-            with zipfile.ZipFile(path, "a") as archive:
-                for name in ("src/fixture", "runtime", "locales/fixture"):
-                    archive.writestr(prefix + name, "x")
-            assets = [core, zh] if path == zh else [core]
-            with self.assertRaisesRegex(RuntimeError, "缺少目录：runtime"):
-                build_manifest(assets, lab_version="1.2.0")
+            self.assertEqual(mixed["components"]["powertools"]["asset"], pt.name)
+            pt_other = self.root / "agy-component-powertools-2.19.0.zip"
+            with zipfile.ZipFile(pt_other, "w") as archive:
+                archive.writestr("package.json", json.dumps({"version": "2.19.0"}))
+            with patch.object(release_manifest, "verified_powertools_payload", side_effect=[("2.19.0", {}), ("2.20.9", {})]):
+                with self.assertRaisesRegex(RuntimeError, "Powertools"):
+                    manifest(pt_other)
 
     def test_multiple_powertools_components_cannot_overwrite_each_other(self):
         assets = [self.installer(self.full, core=True)]
@@ -149,10 +130,6 @@ class ReleaseSshManifestTest(unittest.TestCase):
         core = self.installer(self.full, core=True)
         gz_path = self.root / "agy-component-linux-server-2.42.0-x64.gz"
         gz_path.write_bytes(gzip.compress(server_raw))
-        zh_path = self.root / "agy-component-zh.zip"
-        with zipfile.ZipFile(zh_path, "w") as zf:
-            for name in ("src/a.js", "runtime/a.js", "locales/en.json"):
-                zf.writestr(name, "x")
         pt_path = self.root / "agy-component-powertools-2.20.9.zip"
         with zipfile.ZipFile(pt_path, "w") as zf:
             zf.writestr("powertools/package.json", json.dumps({"version": "2.20.9"}))
@@ -169,14 +146,14 @@ class ReleaseSshManifestTest(unittest.TestCase):
         with patch.dict(release_manifest.LINUX_X64_SERVER_SHA256, {"2.42.0": server_sha}, clear=True), \
              patch.object(release_manifest, "verified_powertools_payload", side_effect=fake_verify_pt):
             manifest = build_manifest(
-                [core, gz_path, zh_path, pt_path, oauth_path],
+                [core, gz_path, pt_path, oauth_path],
                 lab_version="1.2.0",
                 core_asset=self.full,
                 powertools_compatible=["2.42.0"],
             )
         self.assertEqual(seen_pt_names, [{"package.json", "lib/native-host.mjs"}])
+        self.assertEqual(manifest["zhCompatible"], [])
         self.assertEqual(manifest["components"]["core"], self.full)
-        self.assertEqual(manifest["components"]["zh"], {"asset": zh_path.name, "format": "zip"})
         self.assertEqual(manifest["components"]["powertools"], {"asset": pt_path.name, "format": "zip", "version": "2.20.9"})
         self.assertEqual(manifest["components"]["googleOAuth"], {"asset": oauth_path.name, "format": "json"})
         self.assertEqual(
@@ -188,7 +165,7 @@ class ReleaseSshManifestTest(unittest.TestCase):
 
         # Conflicting Powertools version between core bundle and component is rejected.
         with patch.object(release_manifest, "verified_powertools_payload", side_effect=fake_verify_pt), \
-             patch.object(release_manifest, "inspect_release_zip", return_value=({"powertools_version": "2.19.0"}, False)):
+             patch.object(release_manifest, "inspect_release_zip", return_value={"powertools_version": "2.19.0"}):
             with self.assertRaisesRegex(RuntimeError, "Powertools 组件版本不一致"):
                 build_manifest([core, pt_path], lab_version="1.2.0", core_asset=self.full)
 
@@ -201,26 +178,18 @@ class ReleaseSshManifestTest(unittest.TestCase):
 
         # Component assets without a valid core asset fail fast.
         other = self.installer("Other-Installer.zip")
-        with self.assertRaisesRegex(RuntimeError, "核心安装包"):
-            build_manifest([other, zh_path], lab_version="1.2.0")
+        with patch.dict(release_manifest.LINUX_X64_SERVER_SHA256, {"2.42.0": server_sha}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "核心安装包"):
+                build_manifest([other, gz_path], lab_version="1.2.0")
 
-    def test_component_release_without_zh_component_or_bundled_zh_emits_empty_zh_compatible(self):
-        core_path = self.installer(self.full, core=True, core_only=True)
+    def test_component_release_without_zh_component_emits_empty_zh_compatible(self):
+        core_path = self.installer(self.full, core=True)
         gz_path = self.root / "agy-component-linux-server-2.42.0-x64.gz"
         gz_path.write_bytes(gzip.compress(b"server"))
         sha = hashlib.sha256(b"server").hexdigest()
         with patch.dict(release_manifest.LINUX_X64_SERVER_SHA256, {"2.42.0": sha}, clear=True):
             manifest = build_manifest([core_path, gz_path], lab_version="1.2.0", core_asset=core_path.name)
         self.assertEqual(manifest["zhCompatible"], [])
-
-        zh_path = self.root / "agy-component-zh.zip"
-        with zipfile.ZipFile(zh_path, "w") as zf:
-            for name in ("src/a.js", "runtime/a.js", "locales/en.json"):
-                zf.writestr(name, "x")
-        with patch.dict(release_manifest.LINUX_X64_SERVER_SHA256, {"2.42.0": sha}, clear=True):
-            with_zh = build_manifest([core_path, gz_path, zh_path], lab_version="1.2.0", core_asset=core_path.name)
-        self.assertNotIn("zhCompatible", with_zh)
-        self.assertEqual(with_zh["components"]["zh"]["asset"], zh_path.name)
 
 
 class BootstrapReleaseTest(unittest.TestCase):
@@ -252,11 +221,6 @@ class BootstrapReleaseTest(unittest.TestCase):
         oauth = self.root / "agy-component-google-oauth.json"
         oauth.write_text(json.dumps({"installed": {"client_id": "fixture"}}), encoding="utf-8")
         self.components["googleOAuth"] = {"asset": oauth.name, "format": "json"}
-        zh = self.root / "agy-component-zh.zip"
-        with zipfile.ZipFile(zh, "w") as archive:
-            for subdir in bundled_resources.ZH_SUBDIRS:
-                archive.writestr(subdir + "/fixture", "x")
-        self.components["zh"] = {"asset": zh.name, "format": "zip"}
         for path in self.root.iterdir():
             data = path.read_bytes()
             self.assets[path.name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -270,7 +234,7 @@ class BootstrapReleaseTest(unittest.TestCase):
             archive.writestr("root/package.json", json.dumps({"version": "1.4.0"}))
             if name == self.cli:
                 return
-            bundle = {"component_bootstrap": True, "zh_compatible": ["2.42.0"]}
+            bundle = {"component_bootstrap": True}
             if name == self.google:
                 bundle["google_import"] = True
             if name == self.lite:
@@ -294,7 +258,7 @@ class BootstrapReleaseTest(unittest.TestCase):
     def test_bootstrap_preserves_legacy_fields_and_indexes_separate_core(self):
         manifest = self.manifest()
         self.assertEqual(manifest["components"], {**self.components, "core": self.core})
-        self.assertEqual(manifest["zhCompatible"], ["2.42.0"])
+        self.assertEqual(manifest["zhCompatible"], [])
         self.assertEqual(manifest["sshServerVersion"], "2.42.0")
         self.assertEqual(manifest["sshServerArm64Version"], "2.41.1")
         self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
@@ -343,11 +307,11 @@ class BootstrapReleaseTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, file):
                     self.manifest()
                 self.package(name)
-        zh = "agy-component-zh.zip"
+        oauth_asset = "agy-component-google-oauth.json"
         for changes in ({"labVersion": "1.3.0"}, {"components": {**self.components, "core": self.core}},
                         {"assets": {**self.assets, self.full: {}}},
-                        {"assets": {**self.assets, zh: {**self.assets[zh], "sha256": "0" * 64}}},
-                        {"assets": {**self.assets, zh: {**self.assets[zh], "size": float(self.assets[zh]["size"])}}}):
+                        {"assets": {**self.assets, oauth_asset: {**self.assets[oauth_asset], "sha256": "0" * 64}}},
+                        {"assets": {**self.assets, oauth_asset: {**self.assets[oauth_asset], "size": float(self.assets[oauth_asset]["size"])}}}):
             self.package(self.google, catalog={**self.catalog, **changes})
             with self.assertRaisesRegex(RuntimeError, "components.json"):
                 self.manifest()

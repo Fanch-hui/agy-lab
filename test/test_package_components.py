@@ -62,25 +62,20 @@ class ComponentReleaseTest(unittest.TestCase):
         return paths
 
     def test_complete_release_with_independent_components(self):
-        zh = self.root / "zh"
-        for name in ("src", "runtime", "locales"):
-            (zh / name).mkdir(parents=True)
-            (zh / name / "test.js").write_text("fixture", encoding="utf-8")
         pt = make_powertools_fixture(self.root / "pt")
         self.apply(fixture_release_pin(pt))
         x64 = self.servers("x64", ["2.42.0", "2.41.1"])
         arm64 = self.servers("arm64", ["2.42.0"])
         (pack.PROJECT_ROOT / "README.md").write_text("not committed", encoding="utf-8")
-        pack.package_components(self.output, linux_server=x64, linux_server_arm64=arm64, zh_project=zh,
-                                powertools_project=pt, zh_compatible=["2.42.0"], powertools_compatible=["2.41.1"])
+        pack.package_components(self.output, linux_server=x64, linux_server_arm64=arm64,
+                                powertools_project=pt, powertools_compatible=["2.41.1"])
         manifest = json.loads((self.output / "update-manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["tagName"], "v1.4.0")
+        self.assertEqual(manifest["zhCompatible"], [])
         self.assertIn("Antigravity-Lab-CLI-Installer.zip", manifest["assets"])
         components = manifest["components"]
         self.assertEqual(components.pop("core"), "Antigravity-Lab-Core.zip")
-        self.assertEqual(set(components), {"zh", "powertools", "linuxServer", "googleOAuth"})
-        with zipfile.ZipFile(self.output / components["zh"]["asset"]) as archive:
-            self.assertIn("src/test.js", archive.namelist())
+        self.assertEqual(set(components), {"powertools", "linuxServer", "googleOAuth"})
         with zipfile.ZipFile(self.output / components["powertools"]["asset"]) as archive:
             self.assertIn("package.json", archive.namelist())
         old = self.output / components["linuxServer"]["2.41.1"]["x64"]["asset"]
@@ -97,7 +92,7 @@ class ComponentReleaseTest(unittest.TestCase):
                 self.assertEqual(meta.get("google_import", False), name == pack.GOOGLE)
                 self.assertEqual(meta.get("ssh_disabled", False), name == pack.LITE)
                 self.assertEqual(meta["powertools_compatible"], ["2.41.1"])
-                self.assertEqual(meta["zh_compatible"], ["2.42.0"])
+                self.assertNotIn("zh_compatible", meta)
                 self.assertNotIn("powertools_version", meta)
                 if name in (pack.STANDARD, pack.GOOGLE):
                     self.assertEqual(meta["ssh_server_version"], "2.42.0")
@@ -105,7 +100,7 @@ class ComponentReleaseTest(unittest.TestCase):
                 index = json.loads(archive.read(prefix + "bundled/components.json"))
                 self.assertEqual(index["labVersion"], "1.4.0")
                 self.assertEqual(index["components"], components)
-                self.assertEqual(len(index["assets"]), 6)
+                self.assertEqual(len(index["assets"]), 5)
                 for filename, entry in index["assets"].items():
                     self.assertTrue(filename.startswith("agy-component-"))
                     data = (self.output / filename).read_bytes()
@@ -140,6 +135,13 @@ class ComponentReleaseTest(unittest.TestCase):
                   neededLinuxServerArches: ssh ? ['arm64'] : [],
                 });
                 assert.equal(result.canUpdateLabOnly, true);
+                const legacyZh = core.evaluateDesktopUpdate({
+                  release, localSource: {path:'/official', version:'2.42.0'},
+                  buildInfo: {labVersion, platform:'darwin', arch:'arm64', antigravityVersion:'2.42.0', zh: true, ssh, googleImport},
+                  neededLinuxServerArches: ssh ? ['arm64'] : [],
+                });
+                assert.equal(legacyZh.canUpdateLabOnly, true);
+                assert.equal(legacyZh.zhIncompatible, true);
                 if (labVersion === '1.3.14') {
                   assert.equal(result.asset.name, 'Antigravity-Lab-Installer' + suffix + '.zip');
                 } else {
@@ -147,6 +149,8 @@ class ComponentReleaseTest(unittest.TestCase):
                   const items = result.componentPlan.items;
                   assert.deepEqual(items.filter(i => i.kind === 'linuxServer').map(i => i.arch), ssh ? ['arm64'] : []);
                   assert.equal(items.some(i => i.kind === 'googleOAuth'), googleImport);
+                  assert.equal(items.some(i => i.kind === 'zh'), false);
+                  assert.equal(legacyZh.componentPlan.items.some(i => i.kind === 'zh'), false);
                 }
               }
             }

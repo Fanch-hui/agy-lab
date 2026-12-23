@@ -52,19 +52,22 @@ class ComponentStoreTest(unittest.TestCase):
         return entry
 
     def test_lazy_download_and_verified_reuse(self):
-        data = zipped("src/test.js")
-        self.register("zh", data)
+        data = zipped("package.json")
+        self.register("powertools", data)
         self.request.assert_not_called()
-        root = self.store.ui("zh")
-        self.assertEqual((root / "src/test.js").read_bytes(), b"fixture")
-        self.assertEqual(self.store.ui("zh"), root)
+        root = self.store.ui("powertools")
+        self.assertEqual((root / "package.json").read_bytes(), b"fixture")
+        self.assertEqual(self.store.ui("powertools"), root)
+        self.register("zh", data)
+        with self.assertRaisesRegex(ValueError, "不支持的界面组件"):
+            self.store.ui("zh")
         self.store.close()
         self.assertFalse(root.exists())
-        self.new_store().ui("zh")
+        self.new_store().ui("powertools")
         self.request.assert_called_once_with(
-            "https://github.com/Fanch-hui/agy-lab/releases/download/v1.4.0/component-zh.zip", timeout=60)
+            "https://github.com/Fanch-hui/agy-lab/releases/download/v1.4.0/component-powertools.zip", timeout=60)
         (self.cache / "components" / sha(data)).write_bytes(b"a" * len(data))
-        self.new_store().ui("zh")
+        self.new_store().ui("powertools")
         self.assertEqual(self.request.call_count, 2)
 
     def test_download_integrity_before_cache_publish(self):
@@ -78,15 +81,15 @@ class ComponentStoreTest(unittest.TestCase):
             self.assertFalse((self.cache / "components" / sha(data)).exists())
 
     def test_reject_unsafe_asset_metadata(self):
-        entry = self.register("zh", b"fixture")
+        entry = self.register("powertools", b"fixture")
         name = entry["asset"]
         entry["asset"] = "../escape.zip"
         with self.assertRaises(RuntimeError):
-            self.store.ui("zh")
+            self.store.ui("powertools")
         entry["asset"] = name
         self.index["assets"][name]["size"] = components.MAX_UI + 1
         with self.assertRaises(RuntimeError):
-            self.store.ui("zh")
+            self.store.ui("powertools")
         self.request.assert_not_called()
 
     def test_redirect_allowlist(self):
@@ -105,14 +108,14 @@ class ComponentStoreTest(unittest.TestCase):
         for names in [(link,), ("../escape",), ("/root",), ("C:/drive",), ("a\\b",), ("src/nul.txt",),
                       ("src/stream:other",), ("a/./b",), ("src/A", "src/a"), ("x", "x/file")]:
             with self.subTest(names=names), self.assertRaises(RuntimeError):
-                self.register("zh", zipped(*names))
-                self.store.ui("zh")
+                self.register("powertools", zipped(*names))
+                self.store.ui("powertools")
         compressed = io.BytesIO()
         with zipfile.ZipFile(compressed, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("src/file", b"a" * 2048)
-        self.register("zh", compressed.getvalue())
+        self.register("powertools", compressed.getvalue())
         with patch.object(components, "MAX_UI", 1024), self.assertRaisesRegex(RuntimeError, "解压体积"):
-            self.store.ui("zh")
+            self.store.ui("powertools")
 
     def test_oauth_is_normalized_and_temporary(self):
         for data in (b"not json", b'{"web":{}}', b'{"installed":{"client_id":" "}}'):

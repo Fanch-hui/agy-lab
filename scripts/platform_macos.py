@@ -10,7 +10,7 @@ from pathlib import Path
 
 from bundle_base import (
     BUNDLE_ID, DEFAULT_CHECKSUMS, DISPLAY_NAME, OFFICIAL_REQUIREMENT, PROJECT_ROOT,
-    assert_ui_exclusive, bundle_chinese, bundle_powertools, find_asar, install_lab,
+    bundle_powertools, find_asar, install_lab,
     patch_preload_powertools, run, sign_item,
     verified_electron_archive, write_build_info,
 )
@@ -115,17 +115,14 @@ def sign_desktop_bundle(app, helpers):
     run("codesign", "--verify", "--deep", "--strict", app)
 
 
-def build(source, archive, checksums, output, zh_project=None, linux_server=None, ssh=True, powertools_project=None,
+def build(source, archive, checksums, output, linux_server=None, ssh=True, powertools_project=None,
           *, linux_server_arm64=None):
-    assert_ui_exclusive(zh_project is not None, powertools_project is not None)
     if not ssh and (linux_server is not None or linux_server_arm64 is not None):
         raise RuntimeError("Linux servers are only used for SSH hosts on macOS; drop them or --no-ssh")
     source = source.resolve(strict=True)
     linux_servers = [Path(server).resolve(strict=True) for server in (linux_server, linux_server_arm64) if server]
     checksums = checksums.resolve(strict=True)
     output = output.resolve()
-    if zh_project is not None:
-        zh_project = zh_project.resolve(strict=True)
     if powertools_project is not None:
         powertools_project = powertools_project.resolve(strict=True)
     if not output.is_relative_to((PROJECT_ROOT / "dist").resolve()):
@@ -185,8 +182,6 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
         renderer_source = patch_desktop_renderer(
             server, "darwin", arch, version, powertools_scope_bridge=powertools_project is not None,
         )
-        if zh_project is not None:
-            bundle_chinese(zh_project, renderer_source, scratch, app_root, server=server)
         if powertools_project is not None:
             bundle_powertools(powertools_project, renderer_source, scratch, app_root)
             patch_preload_powertools(app_root)
@@ -200,7 +195,6 @@ def build(source, archive, checksums, output, zh_project=None, linux_server=None
             platform_name="darwin",
             arch=arch,
             electron_version="44.9.1",
-            zh=zh_project is not None,
             powertools=powertools_project is not None,
             ssh=ssh,
             wsl=False,
@@ -221,8 +215,7 @@ def main():
     parser.add_argument("--electron-archive", type=Path)
     parser.add_argument("--electron-checksums", type=Path, default=DEFAULT_CHECKSUMS)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
-    parser.add_argument("--zh", type=Path, help="antigravity-zh checkout whose Chinese UI is built into the copy")
-    parser.add_argument("--powertools", type=Path, help="agy-powertools checkout built into the copy (mutually exclusive with --zh)")
+    parser.add_argument("--powertools", type=Path, help="agy-powertools checkout built into the copy")
     parser.add_argument(
         "--linux-server", type=Path,
         help="official Linux x64 language server of the same version; enables SSH hosts",
@@ -233,7 +226,7 @@ def main():
     arguments = parser.parse_args()
     build(
         arguments.source, arguments.electron_archive, arguments.electron_checksums, arguments.output,
-        arguments.zh, arguments.linux_server, arguments.ssh, arguments.powertools,
+        arguments.linux_server, arguments.ssh, arguments.powertools,
         linux_server_arm64=arguments.linux_server_arm64,
     )
 

@@ -21,6 +21,7 @@ import install
 import installer_bootstrap as bootstrap
 import installer_components as components
 import update_build
+from test_powertools import fixture_release_pin, make_powertools_fixture
 
 
 class BootstrapTest(unittest.TestCase):
@@ -57,9 +58,9 @@ class BootstrapTest(unittest.TestCase):
 
     def build(self, command, env, **kwargs):
         self.command = command
-        if '--zh' in command:
-            self.ui = Path(command[command.index('--zh') + 1])
-            self.assertTrue((self.ui / 'src/test.js').is_file())
+        if '--powertools' in command:
+            self.ui = Path(command[command.index('--powertools') + 1])
+            self.assertTrue((self.ui / 'package.json').is_file())
         output = Path(command[command.index('--output') + 1])
         output.mkdir()
         (output / 'built').write_text('staged')
@@ -81,11 +82,14 @@ class BootstrapTest(unittest.TestCase):
         (self.bundle / 'components.json').write_text(json.dumps(self.index))
 
     def add_resources(self):
-        ui = io.BytesIO()
-        with zipfile.ZipFile(ui, 'w') as archive:
-            for name in ('src', 'runtime', 'locales'):
-                archive.writestr(name + '/test.js', 'fixture')
-        self.index['components']['zh'] = self.register('zh.zip', ui.getvalue(), 'zip')
+        pt = make_powertools_fixture(self.root / 'pt-fixture')
+        self.replace(fixture_release_pin(pt))
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, 'w') as zf:
+            for path in sorted(pt.rglob('*')):
+                if path.is_file():
+                    zf.writestr(path.relative_to(pt).as_posix(), path.read_bytes())
+        self.index['components']['powertools'] = self.register('powertools.zip', archive.getvalue(), 'zip')
         servers = {}
         for arch, registry in [('x64', components.LINUX_X64_SERVER_SHA256), ('arm64', components.LINUX_ARM64_SERVER_SHA256)]:
             data = arch.encode()
@@ -105,36 +109,43 @@ class BootstrapTest(unittest.TestCase):
         self.write_catalog(ssh_disabled=True)  # Legacy updaters can select Lite on an SSH cache hit.
         self.update('first', ['--no-zh', '--no-powertools', '--no-ssh'])
         self.assertEqual(self.requests, [])
-        self.update('second', ['--zh', '--no-powertools', '--ssh'])
-        self.assertEqual(self.requests, ['zh.zip', 'x64.gz', 'arm64.gz'])
+        self.update('second', ['--no-zh', '--powertools', '--ssh'])
+        self.assertEqual(self.requests, ['powertools.zip', 'x64.gz', 'arm64.gz'])
         self.assertFalse(self.ui.exists())
         self.requests.clear()
-        self.update('third', ['--zh', '--no-powertools', '--ssh', '--ssh-arches', 'arm64'])
+        self.update('third', ['--no-zh', '--powertools', '--ssh', '--ssh-arches', 'arm64'])
         self.assertEqual(self.requests, [])
         self.assertNotIn('--linux-server', self.command)
         self.assertIn('--linux-server-arm64', self.command)
 
+    def test_legacy_zh_flag_fails_with_native_ui_migration_message(self):
+        self.add_resources()
+        self.write_catalog(ssh_disabled=True)
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit) as risen:
+            self.update('legacy-zh', ['--zh', '--no-powertools', '--no-ssh'])
+        self.assertEqual(risen.exception.code, 1)
+        self.assertIn('当前更新包未内置中文界面资源。', out.getvalue())
+        self.assertEqual(self.requests, [])
+
     def test_modern_updater_external_paths_do_not_redownload(self):
         self.add_resources()
         self.write_catalog()
-        zh = self.root / 'provided'
-        for name in ('src', 'runtime', 'locales'):
-            (zh / name).mkdir(parents=True)
-        (zh / 'src/test.js').write_text('provided')
+        pt = make_powertools_fixture(self.root / 'provided')
         server = self.root / 'arm'
         server.write_bytes(b'arm64')
-        self.update('stage', ['--zh', '--zh-dir', str(zh), '--ssh', '--ssh-arches', 'arm64',
+        self.update('stage', ['--no-zh', '--powertools', '--powertools-dir', str(pt), '--ssh', '--ssh-arches', 'arm64',
                               '--linux-server-arm64', str(server)])
-        self.assertEqual(self.ui, zh.resolve())
+        self.assertEqual(self.ui, pt.resolve())
         self.assertEqual(self.requests, [])
 
     def test_first_install_lite_and_explicit_single_arch(self):
         self.add_resources()
         self.write_catalog(ssh_disabled=True)
-        args = argparse.Namespace(zh=None, powertools=None, no_zh=False, no_powertools=False)
+        args = argparse.Namespace(powertools=None, no_powertools=False)
         with bootstrap.open_bootstrap(self.cache) as active:
             with patch.object(install, 'ask_ui_choice', return_value='default'):
-                self.assertEqual(install.resolve_ui_selection(args, self.version, active), (None, None))
+                self.assertEqual(install.resolve_ui_selection(args, self.version, active), None)
             install.install_standalone(self.root / 'official', self.root / 'lite', version=self.version, bootstrap=active)
         self.assertIn('--no-ssh', self.command)
         self.assertEqual(self.requests, [])
@@ -169,6 +180,22 @@ class BootstrapTest(unittest.TestCase):
             active.configure_build(env, updating=False)
         self.assertNotIn(bootstrap.OAUTH_ENV, env)
         self.assertEqual(self.requests, ['client.json'])
+
+    def test_first_install_powertools_selection_downloads_only_powertools_without_ssh(self):
+        self.add_resources()
+        self.write_catalog(ssh_disabled=True)
+        args = argparse.Namespace(powertools=install.USE_BUNDLED_POWERTOOLS, no_powertools=False)
+        with bootstrap.open_bootstrap(self.cache) as active:
+            pt_dir = install.resolve_ui_selection(args, self.version, active)
+            self.assertIsInstance(pt_dir, Path)
+            self.assertTrue((pt_dir / 'package.json').is_file())
+            install.install_standalone(
+                self.root / 'official', self.root / 'lite-pt', powertools=pt_dir,
+                version=self.version, bootstrap=active,
+            )
+        self.assertIn('--no-ssh', self.command)
+        self.assertIn('--powertools', self.command)
+        self.assertEqual(self.requests, ['powertools.zip'])
 
     def test_mismatched_index_aborts_before_network(self):
         self.index['labVersion'] = '1.4.0'

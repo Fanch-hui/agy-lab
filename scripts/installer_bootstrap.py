@@ -51,14 +51,17 @@ class Bootstrap:
         self.cache_dir = cache_dir
 
     def ui_available(self, kind, version):
+        if kind != 'powertools':
+            return False
         compatible = self.manifest.get(f'{kind}_compatible')
         return kind in self.components and (compatible is None or version in compatible)
 
     def ui(self, kind, version):
+        if kind != 'powertools':
+            raise ValueError('不支持的界面组件。')
         if not self.ui_available(kind, version):
-            label = '中文界面' if kind == 'zh' else ' Agy Powertools '
-            # Prior desktop updaters recognize this message and ask before switching to English.
-            raise RuntimeError(f'当前更新包未内置{label}资源。')
+            # Prior desktop updaters recognize this message and ask before switching to native UI.
+            raise RuntimeError('当前更新包未内置 Agy Powertools 资源。')
         return self.store.ui(kind)
 
     def configure_build(self, env, *, updating):

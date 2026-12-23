@@ -23,7 +23,7 @@ AGY Lab provides a standalone **Antigravity Desktop** edition and a standalone *
 | [Desktop Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **Recommended for local workspaces.** Google sign-in, ChatGPT subscriptions, and third-party APIs; excludes SSH, WSL, and RT import. |
 | [Desktop Standard](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For **WSL 2** or **SSH remote hosts** (downloads matching Linux language servers during installation). |
 | [Desktop Google Import](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard + Google account import from Refresh Tokens or JSON backups. |
-| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.25`–`1.5.32` or `1.5.16`. |
+| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.25`–`1.5.32`, `1.6.3`, or `1.5.16`. |
 
 ---
 
@@ -39,7 +39,7 @@ Start with a supported official Antigravity version, **extract the entire deskto
 | **Windows x64 / ARM64** | Double-click `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
 | **Linux x64 / ARM64** | Run `sh Install.command` in extracted folder | `~/.local/opt/Antigravity Lab` |
 
-- Choose a UI mode during install: **Native UI (default)**, **Standalone Chinese (`antigravity-zh`)**, or **Agy Powertools**.
+- Choose a UI mode during install: **Native UI (default, with built-in official 30-language auto-detection)** or **Agy Powertools (also uses official multi-language and exposes all 30 official languages plus System default in its language selector)**.
 - Settings entry: Sidebar **AGY Lab → Accounts & Models / Environment & Tools** (in Powertools: **Powertools → Accounts & Models / Settings → AGY Lab**).
 - Updates: Use **Diagnostics & Updates → Check for updates…** (preserves your UI mode).
 - To switch Google accounts, always use **Add Google Account** / **Switch** in settings—**never use the main window's built-in sign-out button**.
@@ -66,17 +66,17 @@ Update with `agy-lab update --check` / `agy-lab update`. For ChatGPT subscriptio
 
 | Platform / Target | Supported Official Versions | Status |
 | --- | --- | --- |
-| **macOS Apple Silicon** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Verified on real hardware |
-| **macOS Intel** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Build & Rosetta launch verified; post-login unverified |
-| **Windows x64** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Build & signed-out launch verified; post-login unverified |
-| **Windows ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (real-device verification pending) |
-| **Windows WSL 2** | x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
-| **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (build & Xvfb launch verified) |
-| **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (real-device verification pending) |
-| **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0` | Experimental (unverified on real hosts) |
-| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.32` | Both `local` and `google` on macOS (Apple Silicon and Intel), Windows and Linux (x64 and ARM64). Google mode requires `1.5.32` on Intel Macs and Linux x64 musl. |
+| **macOS Apple Silicon** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Verified on real hardware |
+| **macOS Intel** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Build & Rosetta launch verified; post-login unverified |
+| **Windows x64** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Build & signed-out launch verified; post-login unverified |
+| **Windows ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (real-device verification pending) |
+| **Windows WSL 2** | x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
+| **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (build & Xvfb launch verified) |
+| **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (real-device verification pending) |
+| **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (unverified on real hosts) |
+| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.32`, `1.6.3` | Both `local` and `google` on macOS (Apple Silicon and Intel), Windows and Linux (x64 and ARM64). Google mode requires `1.5.32` on Intel Macs and Linux x64 musl (`1.6.3` supports darwin/linux/win32 x64/ARM64 only; musl is no longer published). |
 
-The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Patch verification for `2.40.0`, `2.41.1`, `2.41.2` and `2.42.0` passes on all six targets. Real accounts, UI and device-specific behavior still need testing (`2.42.0` standalone `--zh` requires an updated upstream Chinese pack). The installer does not support `2.40.1` or `2.41.0`.
+The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Patch verification for `2.40.0`, `2.41.1`, `2.41.2`, `2.42.0` and `2.43.0` passes on all six targets. Real accounts, UI and device-specific behavior still need testing. The installer does not support `2.40.1` or `2.41.0`.
 
 ---
 
@@ -95,4 +95,4 @@ The existing hardware and launch verification in the status column applies to `2
 ## Community and License
 
 - **Community**: Join [LINUX DO](https://linux.do) to discuss usage, report issues, and share configurations.
-- **License**: This project's own source code is licensed under the [MIT License](LICENSE). Antigravity, Electron, `antigravity-zh`, `agy-powertools`, and `agy-context-speed` remain subject to their respective license terms.
+- **License**: This project's own source code is licensed under the [MIT License](LICENSE). Antigravity, Electron, `agy-powertools`, and `agy-context-speed` remain subject to their respective license terms.

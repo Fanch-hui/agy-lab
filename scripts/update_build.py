@@ -12,12 +12,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bundle_base import (  # noqa: E402
-    DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, assert_ui_exclusive, normalize_ssh_arches, read_lab_version,
+    DISPLAY_NAME, PROJECT_ROOT, WSL_HELPER_FILES, normalize_ssh_arches, read_lab_version,
 )
 from bundled_resources import (  # noqa: E402
-    ZH_SUBDIRS, bundled_server, has_powertools_files, powertools_source_paths, verified_powertools_payload,
+    bundled_server, has_powertools_files, powertools_source_paths, verified_powertools_payload,
 )
-from install import bundled_powertools, bundled_zh, publish, source_version  # noqa: E402
+from install import bundled_powertools, publish, source_version  # noqa: E402
 from installer_bootstrap import open_bootstrap  # noqa: E402
 from installer_dependencies import cache_linux_server, cached_linux_server, prepare_dependencies  # noqa: E402
 from installer_host import native_architecture  # noqa: E402
@@ -110,13 +110,6 @@ def staged_desktop_arch(built):
     return macho_arch(built / "Contents" / "MacOS" / DISPLAY_NAME)
 
 
-def resolve_zh_dir(zh_dir):
-    candidate = Path(zh_dir).expanduser().resolve()
-    if not candidate.is_dir() or not all((candidate / name).is_dir() for name in ZH_SUBDIRS):
-        raise RuntimeError(f"独立中文界面资源目录无效：{candidate}")
-    return candidate
-
-
 def resolve_powertools_dir(powertools_dir):
     candidate = Path(powertools_dir).expanduser().resolve()
     if not candidate.is_dir() or not has_powertools_files(candidate):
@@ -133,7 +126,9 @@ def update_build(
     linux_server=None, linux_server_arm64=None, zh_dir=None, powertools_dir=None,
     ssh_arches=None, json_progress=False, expected_arch=None, preferred_wsl_arch=None, bootstrap=None,
 ):
-    assert_ui_exclusive(zh, powertools)
+    if zh:
+        # Retain legacy updater compatibility: pre-v1.4 --zh installs match this message and switch to native UI.
+        raise RuntimeError("当前更新包未内置中文界面资源。")
     requested_ssh_arches = parse_ssh_arches(ssh_arches)
     if not ssh and requested_ssh_arches:
         raise ValueError("不能同时指定 --no-ssh 与非空 --ssh-arches")
@@ -156,16 +151,8 @@ def update_build(
 
     if bootstrap:
         emit(json_progress, "prepare_components", "正在核验并准备所需组件…")
-        if zh and zh_dir is None:
-            zh_dir = bootstrap.ui("zh", version)
         if powertools and powertools_dir is None:
             powertools_dir = bootstrap.ui("powertools", version)
-
-    resolved_zh_dir = None
-    if zh:
-        resolved_zh_dir = resolve_zh_dir(zh_dir) if zh_dir is not None else bundled_zh()
-        if resolved_zh_dir is None:
-            raise RuntimeError("当前更新包未内置中文界面资源。")
 
     resolved_powertools_dir = None
     if powertools:
@@ -212,8 +199,6 @@ def update_build(
             "--electron-checksums", str(checksums),
             "--output", str(built),
         ]
-        if resolved_zh_dir is not None:
-            command.extend(["--zh", str(resolved_zh_dir)])
         if resolved_powertools_dir is not None:
             command.extend(["--powertools", str(resolved_powertools_dir)])
         if resolved.get("x64") is not None:
@@ -258,7 +243,7 @@ def update_build(
         "staged": str(output_staged),
         "labVersion": read_lab_version(),
         "antigravityVersion": version,
-        "zh": resolved_zh_dir is not None,
+        "zh": False,
         "powertools": resolved_powertools_dir is not None,
         "ssh": ssh,
         "sshArches": actual_ssh_arches,
@@ -281,9 +266,9 @@ def main():
     parser.add_argument("--source", type=Path, required=True, help="Official Antigravity directory")
     parser.add_argument("--cache-dir", type=Path, required=True, help="Persistent updater cache directory")
     parser.add_argument("--output-staged", type=Path, required=True, help="Staging destination for the rebuilt app")
-    parser.add_argument("--zh", dest="zh", action="store_true", help="Enable Chinese UI")
-    parser.add_argument("--no-zh", dest="zh", action="store_false", help="Disable Chinese UI")
-    parser.add_argument("--zh-dir", type=Path, help="Optional directory for an external Chinese UI component")
+    parser.add_argument("--zh", dest="zh", action="store_true", help="Ignored; standalone Chinese UI is retired")
+    parser.add_argument("--no-zh", dest="zh", action="store_false", help="Retain legacy synchronous updater compatibility")
+    parser.add_argument("--zh-dir", type=Path, help="Ignored; standalone Chinese UI is retired")
     parser.set_defaults(zh=False)
     parser.add_argument("--powertools", dest="powertools", action="store_true", help="Enable Agy Powertools UI")
     parser.add_argument("--no-powertools", dest="powertools", action="store_false", help="Disable Agy Powertools UI")

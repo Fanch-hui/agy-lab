@@ -25,6 +25,7 @@ ANTIGRAVITY_2400_ASAR_SHA256 = "2b9919d7afadf9209fecbdff9ec967cd601a68fc562a1452
 ANTIGRAVITY_2411_ASAR_SHA256 = "e9b27e4583b0809d7a9b209b09553bb65b31beb0e8b9ebc1857ca0a85fe1f123"
 ANTIGRAVITY_2412_ASAR_SHA256 = "e15441600d9bcd1e4237c83eed0981a77425f7ff1a51335685e08fb82e8bfe63"
 ANTIGRAVITY_2420_ASAR_SHA256 = "bbf8e02cfd449ce29ea0f3276dfc536150321ea5c385bf1d95a436a464961d05"
+ANTIGRAVITY_2430_ASAR_SHA256 = "817d08c3ddaf271b6f024dab73c15f6f2b05b65a6e88f840603c5c2a3b3b850f"
 ANTIGRAVITY_UNPACKED_TREE_SHA256 = "6e7ec1d5d3ec795c1690199398b7f8f54527939fe96966de786fc54628f88ecb"
 ANTIGRAVITY_2390_UNPACKED_TREE_SHA256 = "0c0da4f744eac2a9fa844fd0515382d325f276d5186c4e12b243de85f6b9df89"
 # Visible name only: the profile, keychain entries and URL scheme keep the "AGY Lab" identity.
@@ -99,32 +100,12 @@ def verified_electron_archive(archive, checksums):
         raise RuntimeError("Electron archive checksum does not match the official manifest")
 
 
-def assert_ui_exclusive(zh, powertools):
-    if zh and powertools:
-        raise RuntimeError("不能同时启用中文界面（--zh）和 Agy Powertools（--powertools），请二选一。")
-
-
 def find_node():
     # Use shutil.which so Windows .cmd/.bat shims and prepended portable Node directories resolve reliably.
     node = shutil.which("node")
     if not node:
         raise RuntimeError("需要 Node.js 才能打包界面资源，请先安装 Node.js 或通过安装脚本运行。")
     return node
-
-
-def bundle_chinese(project, renderer_source, scratch, app_root, *, server):
-    renderer = scratch / "renderer-main.js"
-    renderer.write_text(renderer_source, encoding="utf-8")
-    output = app_root / "dist" / "lab" / "zh-runtime.js"
-    args = [find_node(), PROJECT_ROOT / "scripts" / "zh_bundle.mjs", project, renderer, output]
-    if "chrome.i18n.getMessage(" in renderer_source:
-        from renderer_patch import read_renderer_catalog
-        catalog = scratch / "renderer-en.json"
-        catalog.write_bytes(read_renderer_catalog(server))
-        args.append(catalog)
-    run(*args)
-    if not output.is_file():
-        raise RuntimeError(f"中文界面打包未生成预期产物：{output}")
 
 
 def bundle_powertools(project, renderer_source, scratch, app_root):
@@ -152,11 +133,12 @@ LAB_PRELOAD_SNIPPET = f"""
         'list', 'discover', 'save-discovered', 'test', 'remove', 'gemini-external-models',
         'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'history-mode', 'set-history-mode',
+        'subagent-models', 'set-subagent-models',
         'proxy-state', 'set-proxy', 'refresh-proxy',
         'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
         'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
     ]);
-    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'open-panel']);
+    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed', 'open-panel']);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{
         invoke(command, ...args) {{
             if (!isLoopbackHttps() || !COMMANDS.has(command)) {{
@@ -800,10 +782,9 @@ def normalize_ssh_arches(arches):
 
 
 def write_build_info(
-    app_root, *, antigravity_version, platform_name, arch, electron_version, zh, ssh, wsl, google_import,
-    powertools=False, ssh_arches=None,
+    app_root, *, antigravity_version, platform_name, arch, electron_version, ssh, wsl, google_import,
+    zh=False, powertools=False, ssh_arches=None,
 ):
-    assert_ui_exclusive(zh, powertools)
     info = {
         "labVersion": read_lab_version(),
         "antigravityVersion": antigravity_version,

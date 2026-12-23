@@ -12,8 +12,8 @@ from pathlib import Path
 import release_manifest as release
 from bundle_base import PROJECT_ROOT, read_google_oauth_client, sha256_file
 from bundled_resources import (
-    MANIFEST, ZH_ROOT, find_zh_project, powertools_source_paths, resolve_ssh_server,
-    resolve_ssh_server_arm64, ssh_server_version, verified_powertools_payload, zh_files,
+    MANIFEST, powertools_source_paths, resolve_ssh_server,
+    resolve_ssh_server_arm64, ssh_server_version, verified_powertools_payload,
 )
 from package_cli_installer import PACKAGE, package_cli_installer
 from package_installer import INSTALLER_PREFIX, archive_installer, resolve_powertools_project
@@ -36,13 +36,7 @@ def release_revision():
     return revision
 
 
-def write_ui(directory, zh, powertools):
-    if zh is not None:
-        with zipfile.ZipFile(directory / release.COMPONENT_ZH_ASSET, "x", zipfile.ZIP_DEFLATED) as archive:
-            for source, relative in zh_files(zh):
-                if source.is_symlink() or not source.resolve().is_relative_to(zh.resolve()):
-                    raise RuntimeError("中文界面发布资源不能包含符号链接。")
-                archive.write(source, relative.relative_to(ZH_ROOT).as_posix())
+def write_ui(directory, powertools):
     if powertools is not None:
         version, payload = verified_powertools_payload(
             set(powertools_source_paths(powertools)), lambda name: (powertools / name).read_bytes(),
@@ -89,10 +83,8 @@ def component_index(paths, version):
     return {"labVersion": version, "assets": assets, "components": components}
 
 
-def write_desktop(directory, base, index, servers, zh_compatible, powertools_compatible):
+def write_desktop(directory, base, index, servers, powertools_compatible):
     common = {"component_bootstrap": True}
-    if zh_compatible is not None:
-        common["zh_compatible"] = release.sorted_versions(set(zh_compatible))
     if powertools_compatible is not None:
         common["powertools_compatible"] = release.sorted_versions(set(powertools_compatible))
     for name, options in (
@@ -105,8 +97,8 @@ def write_desktop(directory, base, index, servers, zh_compatible, powertools_com
             archive.writestr(INSTALLER_PREFIX + "bundled/components.json", json.dumps(index))
 
 
-def package_components(output, *, linux_server=(), linux_server_arm64=(), zh_project=None, powertools_project=None,
-                       zh_compatible=None, powertools_compatible=None, notes=""):
+def package_components(output, *, linux_server=(), linux_server_arm64=(), powertools_project=None,
+                       powertools_compatible=None, notes=""):
     if output.exists() or output.is_symlink():
         raise RuntimeError("发布输出必须为尚不存在的新目录。")
     output = output.absolute()
@@ -120,18 +112,18 @@ def package_components(output, *, linux_server=(), linux_server_arm64=(), zh_pro
             version = release.normalized_version(package.get("version"), "Git HEAD package.json")
         directory = Path(temporary) / "release"
         directory.mkdir()
-        write_ui(directory, zh_project, powertools_project)
+        write_ui(directory, powertools_project)
         client = read_google_oauth_client()
         if client is None:
             raise RuntimeError("缺少 Google 导入组件配置，请设置 AGY_LAB_GOOGLE_OAUTH_CLIENT_FILE。")
         (directory / release.COMPONENT_GOOGLE_OAUTH_ASSET).write_text(json.dumps({"installed": client}), encoding="utf-8")
         servers = write_servers(directory, linux_server, linux_server_arm64)
         index = component_index(sorted(directory.iterdir()), version)
-        write_desktop(directory, base, index, servers, zh_compatible, powertools_compatible)
+        write_desktop(directory, base, index, servers, powertools_compatible)
         package_cli_installer(directory / f"{PACKAGE}.zip")
         manifest = release.build_manifest(
             sorted(directory.iterdir()), lab_version=version, core_asset=CORE, notes=notes,
-            zh_compatible=zh_compatible, powertools_compatible=powertools_compatible,
+            powertools_compatible=powertools_compatible,
         )
         (directory / "update-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if release_revision() != revision:
@@ -144,21 +136,17 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New release directory")
     for suffix in ("", "-arm64"):
         parser.add_argument("--linux-server" + suffix, type=Path, action="append", help="Repeat for additional versions; first is default")
-    for kind in ("zh", "powertools"):
-        group = parser.add_mutually_exclusive_group()
-        group.add_argument(f"--{kind}-project", type=Path)
-        group.add_argument(f"--no-{kind}", action="store_true")
-        parser.add_argument(f"--{kind}-compatible", nargs="*")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--powertools-project", type=Path)
+    group.add_argument("--no-powertools", action="store_true")
+    parser.add_argument("--powertools-compatible", nargs="*")
     parser.add_argument("--notes-file", type=Path)
     args = parser.parse_args()
     try:
-        zh = None if args.no_zh else args.zh_project or find_zh_project()
-        if not args.no_zh and zh is None:
-            parser.error("找不到中文界面项目，请指定 --zh-project 或 --no-zh。")
         powertools = None if args.no_powertools else resolve_powertools_project(args.powertools_project)
         package_components(
             args.output, linux_server=args.linux_server, linux_server_arm64=args.linux_server_arm64,
-            zh_project=zh, powertools_project=powertools, zh_compatible=args.zh_compatible,
+            powertools_project=powertools,
             powertools_compatible=args.powertools_compatible,
             notes=args.notes_file.read_text(encoding="utf-8") if args.notes_file else "",
         )

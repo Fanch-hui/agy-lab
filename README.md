@@ -23,7 +23,7 @@ AGY Lab 提供独立运行的 **Antigravity 桌面版** 与 **终端命令 `agy-
 | [桌面精简版 Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **纯本机开发首选**。含 Google 登录、ChatGPT 订阅与第三方 API；不含 SSH、WSL、RT 导入。 |
 | [桌面标准版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 **WSL 2** 或 **SSH 远程主机** 时选用（安装时按需下载匹配版本的 Linux 语言服务）。 |
 | [桌面 Google 导入版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 标准版 + 从 Refresh Token / JSON 备份导入 Google 账号。 |
-| [独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 终端命令 `agy-lab`，需官方 agy `1.5.25`–`1.5.32` 或 `1.5.16`，独立于桌面版。 |
+| [独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 终端命令 `agy-lab`，需官方 agy `1.5.25`–`1.5.32`、`1.6.3` 或 `1.5.16`，独立于桌面版。 |
 
 ---
 
@@ -39,7 +39,7 @@ AGY Lab 提供独立运行的 **Antigravity 桌面版** 与 **终端命令 `agy-
 | **Windows x64 / ARM64** | 双击 `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
 | **Linux x64 / ARM64** | 在解压目录运行 `sh Install.command` | `~/.local/opt/Antigravity Lab` |
 
-- 安装时可选界面模式：**原版原生（默认）**、**独立汉化（`antigravity-zh`）** 或 **Agy Powertools 增强界面**。
+- 安装时可选界面模式：**原版原生（默认，内置官方多语言自动识别）** 或 **Agy Powertools 增强界面（同样跟随官方多语言，并在语言下拉中完整支持全部 30 种官方语言与跟随系统）**。
 - 常用入口：侧边栏 **AGY Lab → 账号与模型 / 环境与工具**（Powertools 模式为 **Powertools → 账号与模型 / 设置 → AGY Lab**）。
 - 更新：点击菜单中的 **检查更新…**，自动保留当前界面模式。
 - 切换 Google 账号请使用管理页的 **添加账号** / **切换**，**切勿使用主窗口自带的退出登录**。
@@ -66,17 +66,17 @@ agy-lab mode google               # 切换 Google 登录模式（切回用 mode 
 
 | 平台 / 形态 | 支持的官方原版版本 | 状态 |
 | --- | --- | --- |
-| **macOS Apple Silicon** | `2.35.1`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 已实机验收 |
-| **macOS Intel** | `2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 已验构建与 Rosetta 启动，登录待实机验收 |
-| **Windows x64** | `2.35.1`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 已验构建与未登录启动，登录后待验收 |
-| **Windows ARM64** | `2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 实验性（待真机验收） |
-| **Windows WSL 2** | x64：`2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`；ARM64：`2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 实验性（标准版 / Google 导入版，ARM64 待真机验收） |
-| **Linux x64** | `2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 实验性（已验构建与无头启动） |
-| **Linux ARM64** | `2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 实验性（待真机验收） |
-| **SSH 远程主机** | Linux x64：`2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`；ARM64：`2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0` | 实验性（待真机验收） |
-| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.32` | macOS（Apple Silicon、Intel）、Windows 和 Linux（x64、ARM64）均支持 `local` 和 `google`。Intel Mac 和 Linux x64 musl 的 `google` 模式需 `1.5.32` |
+| **macOS Apple Silicon** | `2.35.1`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 已实机验收 |
+| **macOS Intel** | `2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 已验构建与 Rosetta 启动，登录待实机验收 |
+| **Windows x64** | `2.35.1`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 已验构建与未登录启动，登录后待验收 |
+| **Windows ARM64** | `2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（待真机验收） |
+| **Windows WSL 2** | x64：`2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0`；ARM64：`2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（标准版 / Google 导入版，ARM64 待真机验收） |
+| **Linux x64** | `2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（已验构建与无头启动） |
+| **Linux ARM64** | `2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（待真机验收） |
+| **SSH 远程主机** | Linux x64：`2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0`；ARM64：`2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0` | 实验性（待真机验收） |
+| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.32`、`1.6.3` | macOS（Apple Silicon、Intel）、Windows 和 Linux（x64、ARM64）均支持 `local` 和 `google`。Intel Mac 和 Linux x64 musl 的 `google` 模式需 `1.5.32`（`1.6.3` 仅支持 darwin/linux/win32 的 x64/ARM64，不再提供 musl） |
 
-状态栏所述既有实机和启动验证来自 `2.39.0` 或更早版本。`2.40.0`、`2.41.1`、`2.41.2` 和 `2.42.0` 已完成六个平台的补丁验证，真实账号、界面及各平台功能仍待用户验收（`2.42.0` 独立 `--zh` 中文包尚待上游兼容更新）。安装器暂不支持 `2.40.1` 和 `2.41.0`。
+状态栏所述既有实机和启动验证来自 `2.39.0` 或更早版本。`2.40.0`、`2.41.1`、`2.41.2`、`2.42.0` 和 `2.43.0` 已完成六个平台的补丁验证，真实账号、界面及各平台功能仍待用户验收。安装器暂不支持 `2.40.1` 和 `2.41.0`。
 
 ---
 
@@ -95,4 +95,4 @@ agy-lab mode google               # 切换 Google 登录模式（切回用 mode 
 ## 社区与许可证
 
 - **社区**：欢迎到 [LINUX DO](https://linux.do) 交流体验、反馈问题与分享配置。
-- **许可证**：本项目自有源码采用 [MIT 许可证](LICENSE)。Antigravity、Electron、`antigravity-zh`、`agy-powertools` 与 `agy-context-speed` 仍各自遵循原有授权条款。
+- **许可证**：本项目自有源码采用 [MIT 许可证](LICENSE)。Antigravity、Electron、`agy-powertools` 与 `agy-context-speed` 仍各自遵循原有授权条款。

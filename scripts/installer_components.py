@@ -168,7 +168,7 @@ class ComponentStore:
         return path
 
     def ui(self, kind):
-        if kind not in ("zh", "powertools"):
+        if kind != "powertools":
             raise ValueError("不支持的界面组件。")
         if kind not in self._prepared:
             path = self._asset(self.components.get(kind), "zip", MAX_UI, self.downloads)
