@@ -439,12 +439,26 @@ def identify_foreign_cli(binary, versions, *, portable=False, digest=None):
     raise ValueError(f"跨平台构建需要校验匹配的官方 {' / '.join(versions)} x64 或 ARM64 CLI。")
 
 
+# Older Apple Silicon releases predate the archived input digest table.
+MACOS_ARM64_INPUT_SHA256 = {
+    "1.5.32": "1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5",
+    "1.6.3": "04122726aecd3b9da4511a490d336ef3357a3771a228763305dc5b279cf9d28e",
+}
+
+
+def verify_macos_arm64_input(binary, version, digest):
+    expected = MACOS_ARM64_INPUT_SHA256.get(version)
+    if expected and (digest or sha256_file(binary)) != expected:
+        raise ValueError(f"Apple Silicon CLI 与已核验的官方 {version} 原件不匹配。")
+
+
 def google_login_target(binary, version, *, digest=None):
     target = cli_platform(binary)
     if target == "darwin":
         if sys.platform != "darwin":
             return None
         if cli_arch(binary) == "arm64":
+            verify_macos_arm64_input(binary, version, digest)
             return target if version in MACOS_CLI_LAYOUTS else None
     if target and verified_cli_variant(target, version, digest or sha256_file(binary)):
         return target
@@ -479,6 +493,7 @@ def patch_cli(binary, version, target, *, expected_digest=None):
         return
     with binary.open("r+b") as stream:
         if target == "darwin" and cli_arch(binary) == "arm64":
+            verify_macos_arm64_input(binary, version, digest)
             patch_macos_layout(stream, MACOS_CLI_LAYOUTS[version], CLI_STORAGE_LITERALS)
             patch_macos_cap(stream, MACOS_CLI_CAP_OFFSETS[version])
         else:

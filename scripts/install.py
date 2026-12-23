@@ -38,16 +38,18 @@ def source_candidates():
         from platform_windows import DEFAULT_SOURCE
         machine_apps = dict.fromkeys(os.environ.get(key) for key in ("ProgramW6432", "ProgramFiles"))
         return [DEFAULT_SOURCE, *(Path(directory) / "Antigravity" for directory in machine_apps if directory)]
-    from platform_linux import DEFAULT_SOURCE
+    from platform_linux import DEFAULT_SOURCE, LINUX_EXECUTABLE_NAMES
     entries = [DEFAULT_SOURCE, DEFAULT_SOURCE.with_name("Antigravity-arm64"),
                PROJECT_ROOT.parent / "Antigravity-x64", PROJECT_ROOT.parent / "Antigravity-arm64",
                Path("/opt/antigravity")]
     for prefix in (Path("/opt"), install_parent()):
         entries.extend(prefix / name for name in ("Antigravity", "Antigravity-x64", "Antigravity-arm64"))
-    executable = shutil.which("antigravity")
-    if executable:
-        entries.insert(0, Path(executable).resolve().parent)
-    return entries
+    path_entries = []
+    for name in LINUX_EXECUTABLE_NAMES:
+        executable = shutil.which(name)
+        if executable:
+            path_entries.append(Path(executable).resolve().parent)
+    return list(dict.fromkeys(path_entries + entries))
 
 
 def application_file():
@@ -67,7 +69,8 @@ def source_arch(source):
         return None
     from bundle_binary import elf_arch
     from bundle_linux_server import LINUX_SERVER_NAME
-    if (source / "antigravity").is_file():
+    from platform_linux import has_linux_executable
+    if has_linux_executable(source):
         return elf_arch(source / "resources" / "bin" / LINUX_SERVER_NAME)
     return None
 

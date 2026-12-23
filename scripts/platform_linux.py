@@ -29,6 +29,7 @@ DEFAULT_SOURCE = PROJECT_ROOT / "build" / "source" / "Antigravity-x64"
 EXPECTED_ELECTRON_VERSION = "44.9.1"
 DEFAULT_ARCHIVE = PROJECT_ROOT / "build" / "source" / f"electron-v{EXPECTED_ELECTRON_VERSION}-linux-x64.zip"
 DEFAULT_OUTPUT = PROJECT_ROOT / "dist" / DISPLAY_NAME
+LINUX_EXECUTABLE_NAMES = ("antigravity-app", "antigravity")
 LINUX_APP_SHA256 = {
     "2.36.0": ANTIGRAVITY_2360_ASAR_SHA256,
     "2.37.0": ANTIGRAVITY_2370_ASAR_SHA256,
@@ -58,13 +59,17 @@ LINUX_UNPACKED_TREE_SHA256 = {
 }
 
 
+def has_linux_executable(source):
+    return any((source / name).is_file() for name in LINUX_EXECUTABLE_NAMES)
+
+
 def detect_source_arch(source):
     server = source / "resources" / "bin" / LINUX_SERVER_NAME
     return elf_arch(server) if server.is_file() else "x64"
 
 
 def identify_source_version(source):
-    if not (source / "antigravity").is_file():
+    if not has_linux_executable(source):
         raise RuntimeError("The source must be an extracted Linux Antigravity directory")
     arch = detect_source_arch(source)
     hashes = LINUX_APP_SHA256 if arch == "x64" else LINUX_ARM64_APP_SHA256

@@ -179,6 +179,22 @@ class CliInstallTest(unittest.TestCase):
 
 
 class PortableGoogleLoginTest(unittest.TestCase):
+    def test_macos_arm64_rejects_unknown_contents_even_if_staging_digest_matches(self):
+        import bundle_cli
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(sys, "platform", "darwin"):
+            binary = Path(temp) / "antigravity"
+            original = bytes.fromhex("cffaedfe0c000001") + b"fixture"
+            binary.write_bytes(original)
+            digest = bundle_cli.sha256_file(binary)
+            for version in ("1.5.32", "1.6.3"):
+                with self.assertRaisesRegex(ValueError, "Apple Silicon CLI"):
+                    bundle_cli.google_login_target(binary, version)
+                with self.assertRaisesRegex(ValueError, "Apple Silicon CLI"):
+                    bundle_cli.patch_cli(binary, version, "darwin", expected_digest=digest)
+                self.assertEqual(binary.read_bytes(), original)
+
     def test_foreign_input_must_match_a_known_official_release(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -214,6 +230,8 @@ class PortableGoogleLoginTest(unittest.TestCase):
             sources.append((version, root / "linux_x64_musl/antigravity", "agy-lab"))
             if sys.platform == "darwin":
                 sources.append((version, root / "mac_x64/antigravity", "agy-lab"))
+                if os.uname().machine == "arm64":
+                    sources.append((version, root / "mac_arm64/antigravity", "agy-lab"))
         available = [(version, source, entry) for version, source, entry in sources if source.is_file()]
         if not available:
             self.skipTest("official CLI fixtures not installed")

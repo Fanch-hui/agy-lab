@@ -264,6 +264,25 @@ test('source discovery prefers the installed architecture and retains a mismatch
   assert.equal(found.path, systemApp);
 });
 
+test('Linux updater discovers and fingerprints both 2.43 executable architectures via PATH', async t => {
+  for (const arch of ['x64', 'arm64']) {
+    const root = fs.realpathSync(makeTempDir(t));
+    makeOfficialSource(root, 'linux', arch, '2.43.0');
+    const exe = path.join(root, 'antigravity-app');
+    fs.renameSync(path.join(root, 'antigravity'), exe);
+    const options = { platform: 'linux', homeDir: root, env: { PATH: root }, expectedArch: arch };
+    assert.deepEqual(await sourceMod.findLocalSource(options), { path: root, version: '2.43.0', arch });
+    const fingerprint = () => sourceMod.fingerprintOfficialSource(root, 'linux', '2.43.0');
+    const before = fingerprint();
+    assert.ok(before);
+    fs.appendFileSync(exe, 'changed');
+    assert.notEqual(fingerprint(), before);
+    fs.unlinkSync(exe);
+    assert.equal(fingerprint(), null);
+    assert.equal(await sourceMod.inspectOfficialSource(root, 'linux'), null);
+  }
+});
+
 test('source discovery skips an incomplete saved source and finds a named ARM64 Linux installation', async t => {
   const root = makeTempDir(t);
   const saved = path.join(root, 'saved');

@@ -47,13 +47,14 @@ class BuildDispatchTest(unittest.TestCase):
                     main.assert_called_once_with()
 
     def test_macos_dispatches_linux_source_to_linux_builder(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary)
-            (source / "antigravity").touch()
-            with patch("sys.platform", "darwin"), patch("sys.argv", ["build_app.py", "--source", str(source)]), \
-                 patch("platform_linux.main") as main:
-                build_app.main()
-            main.assert_called_once_with()
+        for name in ("antigravity", "antigravity-app"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
+                source = Path(temporary)
+                (source / name).touch()
+                with patch("sys.platform", "darwin"), patch("sys.argv", ["build_app.py", "--source", str(source)]), \
+                     patch("platform_linux.main") as main:
+                    build_app.main()
+                main.assert_called_once_with()
 
 
 class InstallerPackageTest(unittest.TestCase):
@@ -411,6 +412,13 @@ class LinuxSourceTest(unittest.TestCase):
 
     def test_accepts_exact_official_inputs(self):
         self.assertEqual(identify_verified_source(self.source), "2.39.0")
+
+    def test_renamed_linux_executable_still_requires_verified_resources(self):
+        (self.source / "antigravity").rename(self.source / "antigravity-app")
+        self.assertEqual(identify_verified_source(self.source), "2.39.0")
+        self.archive.write_bytes(b"tampered")
+        with self.assertRaisesRegex(RuntimeError, r"app\.asar does not match"):
+            identify_verified_source(self.source)
 
     def test_accepts_verified_arm64_inputs(self):
         arm_header = b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 183)

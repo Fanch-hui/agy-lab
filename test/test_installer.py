@@ -20,6 +20,22 @@ from test_platform_windows import minimal_pe
 
 
 class StandaloneInstallTest(unittest.TestCase):
+    def test_linux_discovers_renamed_executable_in_path_alongside_legacy_binary(self):
+        with tempfile.TemporaryDirectory() as directory, patch("sys.platform", "linux"):
+            root = Path(directory)
+            for name, machine in (("antigravity", 62), ("antigravity-app", 183)):
+                source = root / name
+                (source / "resources/bin").mkdir(parents=True)
+                (source / "resources/app.asar").touch()
+                (source / name).touch(mode=0o755)
+                header = b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", machine)
+                (source / "resources/bin/language_server").write_bytes(header)
+            search = os.pathsep.join(str(root / name) for name in ("antigravity", "antigravity-app"))
+            with patch.dict(os.environ, {"PATH": search}):
+                for arch, name in (("x64", "antigravity"), ("arm64", "antigravity-app")):
+                    with self.subTest(arch=arch), patch.object(install, "native_architecture", return_value=arch):
+                        self.assertEqual(install.find_source(None), (root / name).resolve())
+
     def test_linux_auto_discovery_checks_elf_arch_and_explicit_source_still_works(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
