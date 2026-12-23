@@ -1,5 +1,6 @@
 'use strict';
 
+const { wireBody } = require('./wire-cache-observer.cjs');
 const { randomUUID } = require('node:crypto');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, isClaudeModel } = require('./reasoning.cjs');
 const { RESPONSE_SERVICE_TIERS, requestServiceTier } = require('./subscription-speed.cjs');
@@ -97,7 +98,7 @@ function toolParts(calls, reasoning) {
 
 async function generate(options) {
   const {
-    connection, request, signal, onChunk, onPost, onTransportFailure, onUsage, onPhase, reasoningEffort, cache,
+    connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase, reasoningEffort, cache,
     canRetryStream, streamRetries, streamRetryDelay,
   } = options;
   if (usesAnthropic(connection)) {
@@ -118,8 +119,8 @@ async function generate(options) {
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   return requestProviderStream(url, {
-    method: 'POST', headers, body: JSON.stringify(payload), signal, redirect: 'error',
-  }, { apiKey: connection.apiKey, onPost, onTransportFailure, onChunk, canRetryStream, streamRetries, streamRetryDelay },
+    method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
+  }, { apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, streamRetries, streamRetryDelay },
   (response, emitChunk, providerIdle) => readCompletions(response, emitChunk, {
     onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
   }));
