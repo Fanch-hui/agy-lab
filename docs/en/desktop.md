@@ -7,7 +7,7 @@
 | Task | Default Native UI | Agy Powertools |
 | --- | --- | --- |
 | Accounts, quota, adding and testing models | Sidebar **AGY Lab** (below **Customizations**) → **Accounts & Models** | **Powertools → Accounts & Models** |
-| Proxy, conversation/project & MCP sync, diagnostics, updates | Sidebar **AGY Lab → Environment & Tools** | **Powertools → Settings → AGY Lab** |
+| Proxy, subagent model policy, conversation/project & MCP sync, diagnostics, updates | Sidebar **AGY Lab → Environment & Tools** | **Powertools → Settings → AGY Lab** |
 
 You can also open **Accounts & Model Connections…** (*账号与模型连接…*) from the AGY Lab menu, the Windows/Linux system tray, or the Linux application launcher context menu.
 
@@ -58,6 +58,14 @@ New models start with all seven levels selected. Refreshing the model list prese
 - **Global Settings**: In account mode, open **Settings → Models → Orchestrator Settings**. Any native chat model available to your account and any added Lab model can serve as planner or executor. You can alternate between official and third-party models in the same session. File I/O, shell commands, and tool approvals remain handled by Antigravity.
 - **Per-Conversation Picker**: In the model picker's **Orchestrator** menu, pick **Orchestrator Model** (planner) and **Executor Model** (executor) independently for the current conversation. In custom mode, the composer button and menu row show `Planner / Executor` (hover for full names). Picked roles persist per conversation across reopens and restarts; unpicked roles and new conversations follow **Orchestrator Settings**. **Default (Gemini Pro)** resets both roles to official defaults. Lab holds sending with a notice if settings are still loading or a selected model is unavailable.
 - Orchestrator stores role choices as numbers. Lab assigns IDs in `M800–M1650`, keeps disabled variants’ IDs and avoids known official IDs. Picker choices take priority over execution contexts. When capacity runs out, each connection shows how many variants failed to load and how many lack some execution contexts. If you removed connections, hid levels or changed speeds in an older build, verify both saved roles after upgrading.
+- **Model Selector Display**: The composer trigger hides the provider suffix (keeping the full name in its hover tooltip). Dropdown rows and the Orchestrator submenu also omit the provider suffix when there is no name collision while attaching the full name as a tooltip, preserving canonical labels underneath for Powertools attribution and pricing.
+
+### Subagent Model Policy
+
+Configure globally allowed subagent models as needed under **Accounts & Models / Environment & Tools** (**AGY Lab → Environment & Tools** in native UI; **Powertools → Settings → AGY Lab** in Powertools mode).
+
+- Off by default, preserving standard subagent behavior. When enabled, select at least one model (grouped into Official, ChatGPT Subscription, and API Access, with filtering) or enable **Allow inherit parent model** (*允许跟随主代理 (inherit)*).
+- Saved to `subagent-models.json` in Lab’s data directory and applied immediately to subsequent requests at both request-build and experiment-flag layers without restarting Lab. Saved models that become unavailable show an **Unavailable** badge and are skipped on live requests until they return.
 
 ---
 
@@ -110,7 +118,7 @@ Open **Network Proxy** from [Settings Entry Points](#settings-entry-points):
 ### Plan-Mode Caching, Retries, and Inventory Fields
 
 - **Plan Mode & Prefix Caching**: Lab keeps instruction changes and tool restrictions at the turn where they took effect; unchanged rules between two edits appear once. Once both modes' tools are known, switching reuses the preceding prefix. Tool catalogs are isolated per conversation for all external models, with canonical JSON key ordering for tool arguments and results. Rewinds reuse the matching prefix; compaction rewriting the opening starts a new prefix.
-- **Tool Enforcement & Provider Details**: Official OpenAI Responses uses `allowed_tools`. Lab checks returned calls against the current tool list. Plan mode changes require an explicit offer. Valid calls in the same batch can proceed. When a compatible API or subscription uses a cached tool list and returns only unavailable calls, Lab can request a correction (once for subscriptions). In sessions without plan tools, small changes to Skills, plugins, or rules stay at the turn where they took effect; large non-plan rewrites rebuild the opening prompt. Third-party tool calls use placeholder signatures in session history while reasoning state stays local. Compatible Chat requests ask for streamed usage (including DeepSeek cache hits); xAI sends `x-grok-conv-id` per conversation.
+- **Tool Enforcement & Provider Details**: Official OpenAI Responses uses `allowed_tools`. Lab checks returned calls against the current tool list. Plan mode changes require an explicit offer. Valid calls in the same batch can proceed. When a compatible API or subscription uses a cached tool list and returns only unavailable calls, Lab can request a correction (once for subscriptions). In sessions without plan tools, small changes to Skills, plugins, or rules stay at the turn where they took effect; large non-plan rewrites rebuild the opening prompt. Third-party tool calls use placeholder signatures in session history while reasoning state stays local. Compatible Chat requests ask for streamed usage (including DeepSeek cache hits) and replay `reasoning_content` across tool continuations; xAI sends `x-grok-conv-id` per conversation. `recentCalls` also records redacted outbound wire prefix diagnostics (`prefixChanges`, `truncated`) without storing request bodies or auth headers.
 - **Test Calls & Best of N**: Sign-in and fetching models do not generate completions. **Test Chat** and speed tests each trigger 1 generation; **Test Tools** triggers 2 (call tool + read result), separate from the conversation inventory. With **Best of N** enabled, a single selected subscription model runs in every configured branch; subscriptions do not accept `max_output_tokens`, so host output caps cannot bound subscription usage (see [OpenAI subscription API limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)).
 - **Retries** allow up to five retries for definite delivery failures. Before Lab forwards any output, each generation has two retries for transient disconnects after possible delivery. An empty reply may use one of these retries. After output begins, Lab can signal the host to resubmit an interrupted request. Retries can consume allowance. Lab does not retry HTTP errors or user cancellations.
 - **Inventory fields** include `generations` for generation attempts including tool corrections, `postAttempts` for HTTP attempts including failed connections, and `usageReports` for attempts that returned usage. Output includes reasoning. Cache hit rates exclude `unreportedPromptTokens`, the known input without cache counts. A rate of `null` means no eligible sample.
@@ -163,10 +171,10 @@ Desktop installers and local builds offer two UI modes:
 
 ### Agy Powertools Enhanced UI
 
-Integrates [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT license) for official 30-language switching & auto-detection, compact layout, border beams, usage dashboard, session branching, and in-place message editing. One-click installers bundle verified sources; for local builds:
+Integrates [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools) (MIT license) for official 30-language switching & auto-detection, compact layout, border beams, usage dashboard, session branching, and in-place message editing. Componentized installers download and verify the standalone Powertools component on demand (reusing verified local caches); for local builds:
 
 ```sh
-git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.20.9 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 

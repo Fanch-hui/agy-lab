@@ -7,7 +7,7 @@
 | 操作目标 | 原版原生界面 | Agy Powertools 增强界面 |
 | --- | --- | --- |
 | 管理账号、查看额度、添加和测试模型 | 侧边栏 **AGY Lab → 账号与模型** | **Powertools → 账号与模型** |
-| 网络代理、对话/项目与 MCP 同步、诊断与更新 | 侧边栏 **AGY Lab → 环境与工具** | **Powertools → 设置 → AGY Lab** |
+| 网络代理、子代理模型限制、对话/项目与 MCP 同步、诊断与更新 | 侧边栏 **AGY Lab → 环境与工具** | **Powertools → 设置 → AGY Lab** |
 
 也可从系统菜单或托盘的 **账号与模型连接…** 打开；无托盘的 Linux 桌面可右键应用启动器中的 **Antigravity Lab**。
 
@@ -58,6 +58,14 @@ AGY 继续决定交接和压缩。主模型和执行模型选用同一模型、�
 - **全局配置**：在账号模式的 **Settings → Models → Orchestrator Settings** 中，当前账号可用的原生对话模型与已添加的 Lab 模型均可选作主模型（规划）或执行模型，也可在同一会话中交替使用官方与第三方模型。文件读写、命令执行与工具审批仍由 Antigravity 处理。
 - **单会话覆盖**：在模型选择器的 **Orchestrator** 菜单中，可为当前会话分别点选 **Orchestrator Model**（规划）和 **Executor Model**（执行）；自定义模式下底栏与菜单行显示「主模型 / 执行模型」（悬停查看全名）。已点选的角色随会话保存，重启后自动恢复；未点选角色与新会话跟随全局设置；选择 **Default (Gemini Pro)** 则双角色恢复官方默认。配置未就绪或所选模型不可用时，Lab 会提示并暂停发送。
 - Orchestrator 用数字保存角色选择。Lab 在 `M800–M1650` 内分配编号，保留停用档位的编号并避开已见的官方编号。优先分配普通档位，并为普通档位和编排入口预留空间。目录满时，连接旁会分别显示未加载的档位数和缺少执行上下文的档位数。旧版用户如曾删改连接或隐藏档位，请核对一次已保存的规划者与执行者。
+- **模型选择器展示**：输入框按钮隐藏供应商后缀（悬停提示保留全名）；下拉列表与 Orchestrator 编排子菜单在无同名冲突时同样省略供应商后缀并挂完整名称提示，底层保留完整标识以兼容 Powertools 分源计费与去重。
+
+### 子代理模型限制
+
+在 **账号与模型 / 环境与工具**（原生界面选 **AGY Lab → 环境与工具**；Powertools 模式选 **Powertools → 设置 → AGY Lab**）中按需配置全局子代理允许使用的模型。
+
+- 默认关闭，保持原版子代理行为。开启后需至少勾选一个模型（分官方模型、ChatGPT 订阅、API 接入三组，支持筛选）或开启 **允许跟随主代理 (inherit)**。
+- 配置保存在 Lab 数据目录的 `subagent-models.json`，保存后即时生效，后续请求在请求构建与实验开关层统一生效，无需重启 Lab。已勾选但当前不可用的模型会标注「不可用」并在实际下发时跳过，恢复可用后自动复用。
 
 ---
 
@@ -110,7 +118,7 @@ Google 与 ChatGPT 均支持保存多个账号，同一时间各生效一个「�
 ### 规划模式缓存、重试与清单字段
 
 - **规划模式与前缀缓存**：Lab 将变更的指令和工具限制保留在生效的那一轮，两次变更间的原有规则只发送一次；两种模式的工具均出现过后，切换可复用此前的请求前缀。所有外部模型的工具目录均按会话隔离，且工具参数与结果按统一键序序列化；回退时复用仍与宿主一致的部分，压缩改写历史起点时重建前缀。
-- **工具限制与兼容细节**：官方 OpenAI Responses 使用 `allowed_tools` 限制本轮工具。Lab 会按本轮工具清单检查外部模型返回的调用，只有明确允许时才放行规划模式切换。同批合法调用可以继续。兼容接口或订阅使用缓存工具清单时，模型若只调用了不可用工具，可按原有规则纠正（订阅最多一次）。无规划工具的会话中，Skills、插件或规则的小改动保留在生效处；非规划会话的大幅改写会重建开头。第三方工具调用以占位签名写入会话，推理状态保存在本机供同服务后续使用。兼容 Chat 接口请求流式用量（含 DeepSeek 缓存命中字段）；xAI 连接按会话发送 `x-grok-conv-id`。
+- **工具限制与兼容细节**：官方 OpenAI Responses 使用 `allowed_tools` 限制本轮工具。Lab 会按本轮工具清单检查外部模型返回的调用，只有明确允许时才放行规划模式切换。同批合法调用可以继续。兼容接口或订阅使用缓存工具清单时，模型若只调用了不可用工具，可按原有规则纠正（订阅最多一次）。无规划工具的会话中，Skills、插件或规则的小改动保留在生效处；非规划会话的大幅改写会重建开头。第三方工具调用以占位签名写入会话，推理状态保存在本机供同服务后续使用。兼容 Chat 接口请求流式用量（含 DeepSeek 缓存命中字段），并在工具续写中回放 `reasoning_content`；xAI 连接按会话发送 `x-grok-conv-id`。`recentCalls` 同步记录脱敏后的最终出站前缀变化（`prefixChanges`、`truncated`），不保存请求正文或认证头。
 - **测试调用与 Best of N**：登录和获取模型列表不消耗生成；**测试对话**与速度测试各发起 1 次生成；**测试工具**成功会发起 2 次（调用工具 + 读取结果），均独立于会话请求清单。开启 **Best of N** 对比时，单选一个订阅模型也会按分支数并行运行；订阅接口不接受 `max_output_tokens`，无法由宿主输出上限推算额度（参见 [OpenAI 订阅接口限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)）。
 - **重试策略**　外部模型请求明确未送达时最多补试 5 次。可能已送达且尚未向宿主输出时，每次生成因瞬时断连最多补试 2 次，空回复最多补试 1 次，共用这 2 次机会。已开始输出后，Lab 在断流时可提示宿主重新发起请求。补试可能消耗额度。HTTP 错误和用户取消不补试。
 - **请求清单字段**　`generations` 包含工具纠正，`postAttempts` 包含建连失败，`usageReports` 只统计有用量回报的请求。输出总数已含推理。缓存命中率仅用服务端上报了缓存读数的输入计算，`unreportedPromptTokens` 为其余已知输入量，`null` 表示无有效样本。
@@ -163,10 +171,10 @@ Google 与 ChatGPT 均支持保存多个账号，同一时间各生效一个「�
 
 ### Agy Powertools 增强界面
 
-集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供官方 30 种语言切换与自动识别、紧凑排版、流光动效、用量面板、会话分支与消息原位编辑等能力。一键安装器已内嵌已核验源码；本地构建命令：
+集成第三方开源项目 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)（MIT 许可证），提供官方 30 种语言切换与自动识别、紧凑排版、流光动效、用量面板、会话分支与消息原位编辑等能力。组件化安装包在安装或更新时按需下载并校验独立 Powertools 组件（复用本机已校验缓存）；本地构建命令：
 
 ```sh
-git clone --branch v2.20.3 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
+git clone --branch v2.20.9 https://github.com/WhiteBr1ck/agy-powertools.git /path/to/agy-powertools
 python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools /path/to/agy-powertools
 ```
 
