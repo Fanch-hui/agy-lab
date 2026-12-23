@@ -9,9 +9,24 @@ const { contentHashes, commonPrefixLength, prepareInstructions } = require('./pr
 const TOOL_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const MAX_SESSIONS = 100;
 
+// The host may enumerate the same subagent models in a different order. Preserve the
+// warm order only when every other field (including defaults and descriptions) agrees.
+function sameParameters(left, right, subagent) {
+  if (isDeepStrictEqual(left, right)) return true;
+  if (!subagent) return false;
+  const before = left?.properties?.Model?.enum;
+  const after = right?.properties?.Model?.enum;
+  if (!Array.isArray(before) || !Array.isArray(after) || before.length !== after.length) return false;
+  if (!before.every(value => typeof value === 'string') || !after.every(value => typeof value === 'string')) return false;
+  if (!isDeepStrictEqual([...before].sort(), [...after].sort())) return false;
+  const properties = { ...right.properties, Model: { ...right.properties.Model, enum: before } };
+  return isDeepStrictEqual(left, { ...right, properties });
+}
+
 function sameToolSchema(left, right) {
-  return isDeepStrictEqual(left.parameters, right.parameters)
-    && isDeepStrictEqual(left.parametersJsonSchema, right.parametersJsonSchema);
+  const subagent = left.name === 'invoke_subagent';
+  return sameParameters(left.parameters, right.parameters, subagent)
+    && sameParameters(left.parametersJsonSchema, right.parametersJsonSchema, subagent);
 }
 
 function updateTools(catalog, declarations, now, { freezeDescription = false } = {}) {

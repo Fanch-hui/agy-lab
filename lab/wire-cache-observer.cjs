@@ -22,12 +22,15 @@ function historyOf(payload) {
   if (Array.isArray(payload.contents)) return 'contents';
 }
 
-function compare(previous, items) {
+function compare(previous, items, prefix) {
   if (!previous) return {};
   const limit = Math.min(previous.hashes.length, items.length);
   let matched = 0;
   while (matched < limit && previous.hashes[matched] === items[matched]) matched++;
-  return { previous: previous.id, previousCount: previous.count, matched,
+  const changes = Object.keys(prefix).filter(key => prefix[key] !== previous.prefix[key]);
+  if (matched < previous.count && matched < MAX_ITEMS) changes.push('history');
+  // An empty list means no observed changes, not a provider cache guarantee.
+  return { previous: previous.id, previousCount: previous.count, matched, prefixChanges: changes,
     ...(matched === MAX_ITEMS && previous.count > matched && { truncated: true }) };
 }
 
@@ -45,14 +48,15 @@ function createWireCacheObserver() {
     const hashes = items.slice(0, MAX_ITEMS).map(hash);
     const id = ++sequence;
     const previous = scope && sessions.get(scope);
-    const record = {
-      id, field, count: items.length, ...compare(previous, hashes),
+    const prefix = {
+      field,
       tools: hash(tools), choice: hash([tool_choice, toolConfig]), options: hash(options),
       routing: hash([key, headers]),
     };
+    const record = { id, count: items.length, ...prefix, ...compare(previous, hashes, prefix) };
     if (scope && remember) {
       sessions.delete(scope);
-      sessions.set(scope, { id, count: items.length, hashes });
+      sessions.set(scope, { id, count: items.length, hashes, prefix });
       if (sessions.size > MAX_SESSIONS) sessions.delete(sessions.keys().next().value);
     }
     return record;

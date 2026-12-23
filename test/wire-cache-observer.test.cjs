@@ -39,13 +39,16 @@ test('wire history compares final messages, isolates sessions and preserves the 
   assert.equal(next.previous, first.id);
   assert.equal(next.previousCount, 2);
   assert.equal(next.matched, 2);
+  assert.deepEqual(next.prefixChanges, []);
   assert.notEqual(next.body, first.body);
   const changed = send('one', [input[0], { ...input[1], arguments: 'different' }]);
   assert.equal(changed.matched, 1);
+  assert.deepEqual(changed.prefixChanges, ['history']);
   const auth = send('one', input, 'agent', { authorization: 'private-token' });
   assert.equal(auth.routing, first.routing);
   const routed = send('one', input, 'agent', { 'x-session-affinity': 'private-session' });
   assert.notEqual(routed.routing, first.routing);
+  assert.deepEqual(routed.prefixChanges, ['routing']);
   assert.notEqual(send('one', input, 'agent', {}, { prompt_cache_key: 'private-key' }).routing, first.routing);
   assert.doesNotMatch(JSON.stringify([first, next, changed, auth, routed]), /private-/);
 });
@@ -61,7 +64,9 @@ test('all input formats detect options, tool and history changes independently',
       return result.wire[0];
     };
     const before = send({});
-    assert.notEqual(send({ tools: [{ name: 'test' }] }).tools, before.tools);
+    const changed = send({ tools: [{ name: 'test' }] });
+    assert.notEqual(changed.tools, before.tools);
+    assert.deepEqual(changed.prefixChanges, ['tools']);
     assert.notEqual(send({ max_tokens: 20 }).options, before.options);
     const after = send({ toolConfig: { mode: 'NONE' } });
     assert.equal(after.matched, 1);
