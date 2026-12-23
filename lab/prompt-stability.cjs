@@ -31,14 +31,26 @@ function updateTools(catalog, declarations, now, { freezeDescription = false } =
   return catalog.filter(item => now - item.seenAt <= TOOL_TTL_MS);
 }
 
-function allowsCheckpointTools(warmTools, callableTools) {
-  if (!warmTools?.length) return false;
-  if (!callableTools.length) return true;
+function hasPlanTools(tools) {
+  return tools.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
+}
+
+function checkpointTools(warmTools, callableTools, canExtend) {
+  if (!warmTools?.length) return;
+  if (!callableTools.length) return warmTools;
   const byName = new Map(warmTools.map(tool => [tool.name, tool]));
-  return callableTools.every(tool => {
+  const additions = [];
+  for (const tool of callableTools) {
     const warm = byName.get(tool.name);
-    return warm && sameToolSchema(warm, tool);
-  });
+    if (warm && !sameToolSchema(warm, tool)) return;
+    if (!warm) additions.push(tool);
+  }
+  if (!additions.length) return warmTools;
+  if (!canExtend) return;
+  // A mode switch can replace enter_plan_mode with exit_plan_mode. Preserve the
+  // opening + tool order, but never seed the active lane with checkpoint-only tools.
+  if (additions.length === callableTools.length && !(hasPlanTools(warmTools) && hasPlanTools(callableTools))) return;
+  return [...warmTools, ...additions];
 }
 
 function withoutToolNameFilter(toolConfig, mode) {
@@ -83,29 +95,32 @@ class PromptStability {
       : plain;
     if (!sessionId) return fallback();
 
-    const planTools = offered.some(tool => tool.name === 'enter_plan_mode' || tool.name === 'exit_plan_mode');
+    const planTools = hasPlanTools(offered);
     // Isolate plan workflows, regular tool conversations, and tool-less auxiliary calls
     // even when they share a host session ID.
     const isCheckpoint = requestType === 'checkpoint';
     const lane = planTools ? 'plan' : offered.length ? 'tools' : 'plain';
-    let session, hashes;
+    let session, hashes, tools;
     if (isCheckpoint) {
       if (!offered.length && mode && mode !== 'AUTO' && mode !== 'NONE') return plain;
       const prepared = this.checkpointHistoryFor(connectionId, sessionId, lane, request.contents, ignorePlainThoughts, callableTools);
       if (!prepared) return fallback();
-      ({ session, hashes } = prepared);
+      ({ session, hashes, tools } = prepared);
       if (!offered.length) toolConfig = withoutToolNameFilter(toolConfig, 'NONE');
+      // A gateway without allowed_tools must not be forced to choose a stale tool.
+      if (describeUnavailable && mode !== 'NONE' && (mode === 'ANY' || requested.size)) {
+        tools = tools.filter(tool => allowed.has(tool.name));
+      }
     } else {
       if (describeUnavailable && !offered.length) return plain;
       session = this.sessionFor(connectionId, sessionId, lane);
     }
 
-    let tools, unavailable;
+    let unavailable;
     const stable = prepareInstructions(session, request, {
       planTools, ignorePlainThoughts, isCheckpoint, hashes,
       unavailableFor: freezeDescription => {
-        tools = isCheckpoint ? session.lastTools
-          : this.updateSessionTools(session, offered, freezeDescription);
+        if (!isCheckpoint) tools = this.updateSessionTools(session, offered, freezeDescription);
         unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];
         // A cached tool table must not advertise a different client's search.
         // Keep the unavailable list above so stale calls are still screened.
@@ -139,15 +154,17 @@ class PromptStability {
     let best, hashes, bestLane, bestPrefix = -1;
     for (const [key, session] of this.sessions) {
       const lane = lanes.get(key);
-      if (!lane || !session.history || !allowsCheckpointTools(session.lastTools, callableTools)) continue;
+      if (!lane || !session.history) continue;
       hashes ??= contentHashes(contents, ignorePlainThoughts);
       const prefix = commonPrefixLength(session.lastHashes, hashes);
       if (prefix < bestPrefix || (prefix === bestPrefix && bestLane === preferredLane && lane !== preferredLane)) continue;
-      best = session;
+      const tools = checkpointTools(session.lastTools, callableTools, lane === preferredLane && prefix > 0);
+      if (!tools) continue;
+      best = { session, hashes, tools };
       bestLane = lane;
       bestPrefix = prefix;
     }
-    if (best) return { session: best, hashes };
+    return best;
   }
 
   sessionFor(connectionId, sessionId, lane) {
