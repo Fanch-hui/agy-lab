@@ -99,7 +99,19 @@ python3 scripts/build_app.py --source build/source/Antigravity-arm64 --output "d
 
 ## 打包一键安装包（维护者）
 
-在仓库根目录运行：
+### 组件化发布
+
+提交版本及构建改动后，在仓库根目录运行以下命令，输出目录必须尚不存在：
+
+```sh
+python3 scripts/package_components.py --output dist/release-X.Y.Z
+```
+
+- 命令从 Git `HEAD` 生成核心包、保留旧文件名的三个桌面引导包、CLI、独立组件及更新清单。将整个目录中的文件原名上传至对应 `vX.Y.Z` 的同一份 Release，检查齐全后再公开。不要单独替换同一标签下的组件，旧包已固定摘要。
+- 提供下方列出的界面源码、已获准公开分发的 Google installed 客户端配置及两种架构的 Linux 服务。`--linux-server` 和 `--linux-server-arm64` 各可重复传入多版本原件，每种架构首项供旧更新器识别。`--zh-compatible` 和 `--powertools-compatible` 指定实测兼容的原版版本。
+- 首次安装和旧版自动升级只从当前标签补齐选中功能，复用已校验缓存。标准版和导入版默认支持两种 SSH 架构，安装时可传 `--ssh-arches x64` 或 `--ssh-arches arm64`；Windows 另保留本机 WSL 需要的服务。Lite 首装不下载远程服务。
+
+### 传统整包（备用，不与引导包混发）
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip

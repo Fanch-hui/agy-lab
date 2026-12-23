@@ -26,7 +26,12 @@ from platform_windows import WINDOWS_ARM64_INPUT_SHA256, WINDOWS_INPUT_SHA256  #
 
 
 REPO_SLUG = "Fanch-hui/agy-lab"
-SSH_DESKTOP_ASSETS = {"Antigravity-Lab-Installer.zip", "Antigravity-Lab-Installer-Google-Import.zip"}
+CORE_ASSET = "Antigravity-Lab-Core.zip"
+LITE_ASSET = "Antigravity-Lab-Installer-Lite.zip"
+GOOGLE_ASSET = "Antigravity-Lab-Installer-Google-Import.zip"
+SSH_DESKTOP_ASSETS = {"Antigravity-Lab-Installer.zip", GOOGLE_ASSET}
+BOOTSTRAP_FILES = ("scripts/install.py", "scripts/installer_components.py", "scripts/installer_bootstrap.py",
+                   "bundled/components.json")
 # Single-version updaters require this exact version. Keep it until their update path is retired.
 LEGACY_CLI_SUPPORTED_VERSION = "1.5.16"
 COMPONENT_LINUX_SERVER_RE = re.compile(r"^agy-component-linux-server-(\d+\.\d+\.\d+)-(x64|arm64)\.gz$")
@@ -69,14 +74,23 @@ def installer_root(names):
     return ""
 
 
-def verify_core_files(path):
+def verify_core_files(path, catalog=None):
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         prefix = installer_root(names)
-        for name in ("scripts/update_build.py", *(f"lab/{file}" for file in WSL_HELPER_FILES)):
+        required = ("scripts/update_build.py", *(f"lab/{file}" for file in WSL_HELPER_FILES))
+        if catalog is not None:
+            required += BOOTSTRAP_FILES
+        for name in required:
             filename = prefix + name
             if names.count(filename) != 1 or not archive.getinfo(filename).file_size:
                 raise RuntimeError(f"核心安装包 {path.name} 必须恰好包含一个非空的 {name}。")
+
+        if catalog is not None:
+            actual = read_zip_json(archive, prefix + "bundled/components.json")
+            # JSON numbers must also retain their type (e.g. true != 1 and 1.0 != 1).
+            if json.dumps(actual, sort_keys=True) != json.dumps(catalog, sort_keys=True):
+                raise RuntimeError(f"{path.name} 的 bundled/components.json 与发布组件不一致。")
 
 
 def inspect_release_zip(path, version):
@@ -98,9 +112,11 @@ def inspect_release_zip(path, version):
             bundle = read_zip_json(archive, metadata) if metadata in names else {}
             pt_prefix = prefix + POWERTOOLS_ROOT.as_posix() + "/"
             pt_files = [name.removeprefix(pt_prefix) for name in names if name.startswith(pt_prefix) and not name.endswith("/")]
-            check_powertools_zip(archive, pt_prefix, pt_files, bundle.get("powertools_version"))
             zh_prefix = prefix + ZH_ROOT.as_posix() + "/"
             zh_files = [name.removeprefix(zh_prefix) for name in names if name.startswith(zh_prefix) and not name.endswith("/")]
+            if bundle.get("component_bootstrap") is True and (pt_files or zh_files or "powertools_version" in bundle):
+                raise RuntimeError("引导包的中文界面和 Powertools 资源与版本应由独立组件提供。")
+            check_powertools_zip(archive, pt_prefix, pt_files, bundle.get("powertools_version"))
             if zh_files:
                 verify_zh_layout(zh_files)
             return bundle, bool(zh_files)
@@ -222,6 +238,25 @@ def shared_ssh_version(bundles, metadata_key, arch):
     return next(iter(versions), None)
 
 
+def verify_bootstrap_release(bundles, paths, assets, catalog, core_asset):
+    if core_asset not in (None, CORE_ASSET):
+        raise RuntimeError(f"组件引导发布的核心安装包必须是 {CORE_ASSET}。")
+    required = {CORE_ASSET, LITE_ASSET, *SSH_DESKTOP_ASSETS}
+    missing = (required - bundles.keys()) | ({f"{CLI_PACKAGE}.zip"} - assets.keys())
+    if missing:
+        raise RuntimeError(f"组件引导发布缺少安装包：{', '.join(sorted(missing))}。")
+    components = catalog["components"]
+    if "googleOAuth" not in components:
+        raise RuntimeError("Google 导入引导包缺少 googleOAuth 组件。")
+    for name in required:
+        bundle = bundles[name]
+        for key, expected in (("component_bootstrap", True), ("google_import", name == GOOGLE_ASSET),
+                              ("ssh_disabled", name == LITE_ASSET)):
+            if bundle.get(key, False) is not expected:
+                raise RuntimeError(f"{name} 的 {key} 标识不正确。")
+        verify_core_files(paths[name], catalog)
+
+
 def build_manifest(
     asset_paths,
     *,
@@ -245,6 +280,7 @@ def build_manifest(
     ssh_bundles = []
     components = {}
     linux_server_components = {}
+    component_assets = {}
     for item in asset_paths:
         path = Path(item).resolve()
         if not path.is_file():
@@ -277,19 +313,40 @@ def build_manifest(
             "sha256": sha256_file(path),
             "url": f"https://github.com/{repo_slug}/releases/download/{tag}/{path.name}",
         }
+        if component_info is not None:
+            component_assets[path.name] = {key: assets[path.name][key] for key in ("size", "sha256")}
     if linux_server_components:
         components["linuxServer"] = linux_server_components
+    bootstrap = any(bundle.get("component_bootstrap") is True for bundle in desktop_bundles.values())
+    if bootstrap:
+        if min_updater_version:
+            raise RuntimeError("兼容引导发布不能设置最低更新器版本。")
+        if repo_slug != REPO_SLUG:
+            raise RuntimeError("组件引导包仅支持内置的官方发布仓库。")
+        if tag != f"v{version}":
+            raise RuntimeError(f"组件引导发布标签必须是 v{version}。")
+        catalog = {"labVersion": version, "assets": component_assets, "components": components}
+        verify_bootstrap_release(desktop_bundles, desktop_paths, assets, catalog, core_asset)
+        bundled_pt = desktop_bundles[CORE_ASSET].get("powertools_compatible")
+        if any(bundle.get("powertools_compatible") != bundled_pt for bundle in desktop_bundles.values()):
+            raise RuntimeError("引导包的 Powertools 兼容版本不一致。")
+        if bundled_pt is not None:
+            if powertools_compatible is not None and set(powertools_compatible) != set(bundled_pt):
+                raise RuntimeError("更新清单的 Powertools 兼容版本与安装包不一致。")
+            powertools_compatible = bundled_pt
+        core_asset = CORE_ASSET
     has_components = bool(components) or core_asset is not None
     pt_bundles = zh_bundles = list(desktop_bundles.values())
     if has_components:
         core_name = "Antigravity-Lab-Installer.zip" if core_asset is None else core_asset
         if core_name not in desktop_paths:
             raise RuntimeError(f"发布清单包含组件资产，但缺少有效的核心安装包：{core_name}。请检查 --core-asset。")
-        verify_core_files(desktop_paths[core_name])
+        if not bootstrap:
+            verify_core_files(desktop_paths[core_name])
         components["core"] = core_name
         core = desktop_bundles[core_name]
         # Only a separate core may omit UI resources supplied by components.
-        if core_name not in SSH_DESKTOP_ASSETS and core_name != "Antigravity-Lab-Installer-Lite.zip":
+        if not bootstrap and core_name not in SSH_DESKTOP_ASSETS and core_name != LITE_ASSET:
             legacy = [bundle for name, bundle in desktop_bundles.items() if name != core_name]
             if "powertools" in components and "powertools_version" not in core:
                 pt_bundles = legacy
@@ -319,6 +376,10 @@ def build_manifest(
         raise RuntimeError("桌面安装包未包含 Powertools，不能声明兼容版本。")
     ssh_version = shared_ssh_version(ssh_bundles, "ssh_server_version", "x64")
     ssh_arm64_version = shared_ssh_version(ssh_bundles, "ssh_server_arm64_version", "ARM64")
+    if bootstrap:
+        for arch, server_version in (("x64", ssh_version), ("arm64", ssh_arm64_version)):
+            if arch not in linux_server_components.get(server_version, {}):
+                raise RuntimeError(f"引导包声明的 Linux {arch} 语言服务版本没有对应组件。")
     manifest = {
         "schemaVersion": 1,
         "labVersion": version,

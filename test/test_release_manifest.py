@@ -223,5 +223,135 @@ class ReleaseSshManifestTest(unittest.TestCase):
         self.assertEqual(with_zh["components"]["zh"]["asset"], zh_path.name)
 
 
+class BootstrapReleaseTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.core = "Antigravity-Lab-Core.zip"
+        self.full = "Antigravity-Lab-Installer.zip"
+        self.lite = "Antigravity-Lab-Installer-Lite.zip"
+        self.google = "Antigravity-Lab-Installer-Google-Import.zip"
+        self.cli = "Antigravity-Lab-CLI-Installer.zip"
+        self.assets = {}
+        self.components = {"linuxServer": {}}
+        for arch, version, registry in (
+            ("x64", "2.42.0", release_manifest.LINUX_X64_SERVER_SHA256),
+            ("arm64", "2.41.1", release_manifest.LINUX_ARM64_SERVER_SHA256),
+        ):
+            raw = arch.encode()
+            digest = hashlib.sha256(raw).hexdigest()
+            override = patch.dict(registry, {version: digest})
+            override.start()
+            self.addCleanup(override.stop)
+            path = self.root / f"agy-component-linux-server-{version}-{arch}.gz"
+            path.write_bytes(gzip.compress(raw))
+            self.components["linuxServer"][version] = {
+                arch: {"asset": path.name, "format": "gzip", "rawSha256": digest},
+            }
+        oauth = self.root / "agy-component-google-oauth.json"
+        oauth.write_text(json.dumps({"installed": {"client_id": "fixture"}}), encoding="utf-8")
+        self.components["googleOAuth"] = {"asset": oauth.name, "format": "json"}
+        zh = self.root / "agy-component-zh.zip"
+        with zipfile.ZipFile(zh, "w") as archive:
+            for subdir in bundled_resources.ZH_SUBDIRS:
+                archive.writestr(subdir + "/fixture", "x")
+        self.components["zh"] = {"asset": zh.name, "format": "zip"}
+        for path in self.root.iterdir():
+            data = path.read_bytes()
+            self.assets[path.name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        self.catalog = {"labVersion": "1.4.0", "assets": self.assets, "components": self.components}
+        self.packages = [self.core, self.full, self.lite, self.google, self.cli]
+        for name in self.packages:
+            self.package(name)
+
+    def package(self, name, *, omit=None, catalog=None, **overrides):
+        with zipfile.ZipFile(self.root / name, "w") as archive:
+            archive.writestr("root/package.json", json.dumps({"version": "1.4.0"}))
+            if name == self.cli:
+                return
+            bundle = {"component_bootstrap": True, "zh_compatible": ["2.42.0"]}
+            if name == self.google:
+                bundle["google_import"] = True
+            if name == self.lite:
+                bundle["ssh_disabled"] = True
+            if name in (self.google, self.full):
+                bundle.update(ssh_server_version="2.42.0", ssh_server_arm64_version="2.41.1")
+            bundle.update(overrides)
+            archive.writestr("root/bundled/manifest.json", json.dumps(bundle))
+            files = {"scripts/" + file for file in ("update_build.py", "installer_components.py",
+                                                   "installer_bootstrap.py", "install.py")}
+            files.update("lab/" + file for file in release_manifest.WSL_HELPER_FILES)
+            for file in files - {omit}:
+                archive.writestr("root/" + file, "# fixture")
+            if omit != "bundled/components.json":
+                archive.writestr("root/bundled/components.json", json.dumps(self.catalog if catalog is None else catalog))
+
+    def manifest(self, skip=None, **kwargs):
+        paths = [path for path in self.root.iterdir() if path.name != skip]
+        return build_manifest(paths, lab_version="1.4.0", **kwargs)
+
+    def test_bootstrap_preserves_legacy_fields_and_indexes_separate_core(self):
+        manifest = self.manifest()
+        self.assertEqual(manifest["components"], {**self.components, "core": self.core})
+        self.assertEqual(manifest["zhCompatible"], ["2.42.0"])
+        self.assertEqual(manifest["sshServerVersion"], "2.42.0")
+        self.assertEqual(manifest["sshServerArm64Version"], "2.41.1")
+        self.assertEqual(manifest["cliSupportedVersion"], "1.5.16")
+        self.assertNotIn("minUpdaterVersion", manifest)
+        self.assertTrue(set(self.packages) <= manifest["assets"].keys())
+
+    def test_requires_all_variants_and_canonical_tag(self):
+        for name in self.packages + ["agy-component-google-oauth.json"]:
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, "缺少"):
+                self.manifest(skip=name)
+        with self.assertRaisesRegex(RuntimeError, "发布标签"):
+            self.manifest(tag_name="1.4.0")
+        with self.assertRaisesRegex(RuntimeError, "核心安装包"):
+            self.manifest(core_asset=self.full)
+
+    def test_bootstrap_rejects_inconsistent_delivery_and_compatibility(self):
+        with self.assertRaisesRegex(RuntimeError, "最低更新器"):
+            self.manifest(min_updater_version="1.3.15")
+        with self.assertRaisesRegex(RuntimeError, "仓库"):
+            self.manifest(repo_slug="other/project")
+        self.package(self.lite, powertools_compatible=[])
+        with self.assertRaisesRegex(RuntimeError, "Powertools 兼容版本"):
+            self.manifest()
+
+    def test_variant_flags_and_default_arch_versions_are_bound_to_assets(self):
+        for name, key, value in ((self.core, "component_bootstrap", False), (self.full, "google_import", True),
+                                 (self.google, "google_import", False), (self.lite, "ssh_disabled", False),
+                                 (self.google, "ssh_disabled", True)):
+            with self.subTest(name=name, key=key):
+                self.package(name, **{key: value})
+                with self.assertRaisesRegex(RuntimeError, key):
+                    self.manifest()
+                self.package(name)
+        for key, arch, wrong in (("ssh_server_version", "x64", "2.41.1"), ("ssh_server_arm64_version", "arm64", None)):
+            for name in (self.full, self.google):
+                self.package(name, **{key: wrong})
+            with self.assertRaisesRegex(RuntimeError, arch):
+                self.manifest()
+
+    def test_each_package_requires_helpers_and_exact_component_catalog(self):
+        for name, file in ((self.lite, "lab/" + next(iter(release_manifest.WSL_HELPER_FILES))),
+                           (self.google, "scripts/installer_components.py"), (self.full, "scripts/installer_bootstrap.py"),
+                           (self.core, "scripts/install.py"), (self.full, "bundled/components.json")):
+            with self.subTest(name=name, file=file):
+                self.package(name, omit=file)
+                with self.assertRaisesRegex(RuntimeError, file):
+                    self.manifest()
+                self.package(name)
+        zh = "agy-component-zh.zip"
+        for changes in ({"labVersion": "1.3.0"}, {"components": {**self.components, "core": self.core}},
+                        {"assets": {**self.assets, self.full: {}}},
+                        {"assets": {**self.assets, zh: {**self.assets[zh], "sha256": "0" * 64}}},
+                        {"assets": {**self.assets, zh: {**self.assets[zh], "size": float(self.assets[zh]["size"])}}}):
+            self.package(self.google, catalog={**self.catalog, **changes})
+            with self.assertRaisesRegex(RuntimeError, "components.json"):
+                self.manifest()
+
+
 if __name__ == "__main__":
     unittest.main()

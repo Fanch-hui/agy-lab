@@ -18,6 +18,7 @@ from bundled_resources import (  # noqa: E402
     ZH_SUBDIRS, bundled_server, has_powertools_files, powertools_source_paths, verified_powertools_payload,
 )
 from install import bundled_powertools, bundled_zh, publish, source_version  # noqa: E402
+from installer_bootstrap import open_bootstrap  # noqa: E402
 from installer_dependencies import cache_linux_server, cached_linux_server, prepare_dependencies  # noqa: E402
 from installer_host import native_architecture  # noqa: E402
 
@@ -44,33 +45,33 @@ def parse_ssh_arches(raw):
     return normalize_ssh_arches(raw)
 
 
-def resolve_remote_servers(version, requested, cache_dir, *, desktop_arch, wsl_arch, ssh, ssh_arches=None):
+def resolve_remote_servers(version, requested, cache_dir, *, desktop_arch, wsl_arch, ssh, ssh_arches=None, bootstrap=None):
     if not ssh and not wsl_arch:
         return {}
     if ssh_arches is not None:
         target_arches = set(ssh_arches)
-        if wsl_arch:
-            target_arches.add(wsl_arch)
-        if sys.platform == "linux" and desktop_arch:
-            target_arches.discard(desktop_arch)
-        resolved = {}
-        for arch in ("x64", "arm64"):
-            if arch not in target_arches:
-                continue
-            server = requested.get(arch)
-            resolved[arch] = resolve_linux_server(version, server, cache_dir, arch=arch)
-            if not resolved[arch]:
-                if wsl_arch == arch and arch not in ssh_arches:
-                    raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {arch} 语言服务，无法保留 WSL。")
-                raise RuntimeError(
-                    f"缺少与 Antigravity {version} 匹配的 Linux {arch} 语言服务，无法保留 SSH 架构配置（{', '.join(ssh_arches)}）。"
-                )
-        return resolved
+    elif bootstrap and not ssh:
+        target_arches = set()
+    else:
+        target_arches = set(requested)
+    if wsl_arch:
+        target_arches.add(wsl_arch)
+    if sys.platform == "linux" and (ssh_arches is not None or not requested.get(desktop_arch)):
+        target_arches.discard(desktop_arch)
+
     resolved = {}
     for arch, server in requested.items():
-        if sys.platform == "linux" and arch == desktop_arch and server is None:
+        if arch not in target_arches:
             continue
-        resolved[arch] = resolve_linux_server(version, server, cache_dir, arch=arch)
+        if bootstrap and server is None:
+            # v1.3.14 and older pass no component paths; v1.3.15 may have a verified cache hit.
+            resolved[arch] = bootstrap.store.server(version, arch)
+        else:
+            resolved[arch] = resolve_linux_server(version, server, cache_dir, arch=arch)
+        if not resolved[arch] and ssh_arches is not None and arch in ssh_arches:
+            raise RuntimeError(
+                f"缺少与 Antigravity {version} 匹配的 Linux {arch} 语言服务，无法保留 SSH 架构配置（{', '.join(ssh_arches)}）。"
+            )
     if wsl_arch and not resolved.get(wsl_arch):
         raise RuntimeError(f"缺少与 Antigravity {version} 匹配的 Linux {wsl_arch} 语言服务，无法保留 WSL。")
     if ssh and sys.platform != "linux" and not any(resolved.values()):
@@ -130,7 +131,7 @@ def resolve_powertools_dir(powertools_dir):
 def update_build(
     source, cache_dir, output_staged, *, zh=False, powertools=False, ssh=True, wsl=None,
     linux_server=None, linux_server_arm64=None, zh_dir=None, powertools_dir=None,
-    ssh_arches=None, json_progress=False, expected_arch=None, preferred_wsl_arch=None,
+    ssh_arches=None, json_progress=False, expected_arch=None, preferred_wsl_arch=None, bootstrap=None,
 ):
     assert_ui_exclusive(zh, powertools)
     requested_ssh_arches = parse_ssh_arches(ssh_arches)
@@ -152,6 +153,13 @@ def update_build(
     emit(json_progress, "verify_source", "正在核验原版 Antigravity…")
     version = source_version(source)
     desktop_arch = update_source_arch(source, expected_arch)
+
+    if bootstrap:
+        emit(json_progress, "prepare_components", "正在核验并准备所需组件…")
+        if zh and zh_dir is None:
+            zh_dir = bootstrap.ui("zh", version)
+        if powertools and powertools_dir is None:
+            powertools_dir = bootstrap.ui("powertools", version)
 
     resolved_zh_dir = None
     if zh:
@@ -179,11 +187,13 @@ def update_build(
     wsl_arch = (preferred_wsl_arch or native_architecture("Windows") or desktop_arch) if include_wsl else None
     resolved = resolve_remote_servers(
         version, {"x64": linux_server, "arm64": linux_server_arm64}, cache_dir,
-        desktop_arch=desktop_arch, wsl_arch=wsl_arch, ssh=ssh, ssh_arches=requested_ssh_arches,
+        desktop_arch=desktop_arch, wsl_arch=wsl_arch, ssh=ssh, ssh_arches=requested_ssh_arches, bootstrap=bootstrap,
     )
 
     emit(json_progress, "prepare_deps", "正在准备构建依赖（复用本机缓存）…")
     archive, checksums, build_env = prepare_dependencies(source, cache_dir=cache_dir, persistent_asar=True)
+    if bootstrap:
+        bootstrap.configure_build(build_env, updating=True)
     build_env["PYTHONUTF8"] = "1"
     build_env["PYTHONIOENCODING"] = "utf-8"
 
@@ -294,23 +304,25 @@ def main():
     if expected_arch is None and args.json_progress and sys.platform in {"win32", "linux"}:
         expected_arch = "x64"
     try:
-        update_build(
-            args.source,
-            args.cache_dir,
-            args.output_staged,
-            zh=args.zh,
-            powertools=args.powertools,
-            ssh=args.ssh,
-            wsl=args.wsl,
-            linux_server=args.linux_server,
-            linux_server_arm64=args.linux_server_arm64,
-            zh_dir=args.zh_dir,
-            powertools_dir=args.powertools_dir,
-            ssh_arches=args.ssh_arches,
-            json_progress=args.json_progress,
-            expected_arch=expected_arch,
-            preferred_wsl_arch=os.environ.get("AGY_LAB_UPDATE_WSL_ARCH") or None,
-        )
+        with open_bootstrap(args.cache_dir.resolve()) as bootstrap:
+            update_build(
+                args.source,
+                args.cache_dir,
+                args.output_staged,
+                bootstrap=bootstrap,
+                zh=args.zh,
+                powertools=args.powertools,
+                ssh=args.ssh,
+                wsl=args.wsl,
+                linux_server=args.linux_server,
+                linux_server_arm64=args.linux_server_arm64,
+                zh_dir=args.zh_dir,
+                powertools_dir=args.powertools_dir,
+                ssh_arches=args.ssh_arches,
+                json_progress=args.json_progress,
+                expected_arch=expected_arch,
+                preferred_wsl_arch=os.environ.get("AGY_LAB_UPDATE_WSL_ARCH") or None,
+            )
     except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
         if args.json_progress:
             emit(True, "error", str(error))

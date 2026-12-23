@@ -99,7 +99,19 @@ python3 scripts/build_app.py --source build/source/Antigravity-arm64 --output "d
 
 ## Packaging One-Click Installers (Maintainers)
 
-Run from the repository root:
+### Component releases
+
+Commit the version and build changes first. Run from the repository root into a new directory:
+
+```sh
+python3 scripts/package_components.py --output dist/release-X.Y.Z
+```
+
+- This builds the core, three desktop bootstraps with legacy filenames, CLI, components and update manifest from Git `HEAD`. Upload all files without renaming them to the same `vX.Y.Z` release before publishing. Do not replace individual assets: the bootstraps pin their hashes.
+- Supply the UI sources described below, a Google installed client configuration approved for public distribution, and both Linux architectures. Repeat `--linux-server` and `--linux-server-arm64` for additional versions; the first of each is advertised to older updaters. Specify tested host versions with `--zh-compatible` and `--powertools-compatible`.
+- Fresh installs and legacy upgrades fetch selected features from the pinned tag and reuse verified caches. Standard and Google Import default to both SSH architectures; use `--ssh-arches x64` or `--ssh-arches arm64` to narrow the selection. Windows retains the native WSL server. A fresh Lite install skips remote servers.
+
+### Traditional standalone packages (fallback, do not mix with bootstraps)
 
 ```sh
 python3 scripts/package_installer.py --output dist/installers/Antigravity-Lab-Installer.zip

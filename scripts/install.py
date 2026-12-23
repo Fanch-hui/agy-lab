@@ -13,8 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive  # noqa: E402
+from bundle_base import DISPLAY_NAME, PROJECT_ROOT, assert_ui_exclusive, normalize_ssh_arches  # noqa: E402
 from bundled_resources import POWERTOOLS_ROOT, ZH_ROOT, bundled_server, has_powertools_files, read_manifest  # noqa: E402
+from installer_bootstrap import open_bootstrap  # noqa: E402
 from installer_dependencies import prepare_dependencies  # noqa: E402
 from installer_host import native_architecture  # noqa: E402
 
@@ -179,7 +180,7 @@ def publish(built, target):
 
 
 def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, powertools=None, *,
-                       version=None, linux_server_arm64=None):
+                       version=None, linux_server_arm64=None, bootstrap=None, ssh_arches=None):
     assert_ui_exclusive(zh is not None, powertools is not None)
     if PROJECT_ROOT.is_relative_to(source):
         raise RuntimeError("请将安装器解压到原版 Antigravity 应用目录之外。")
@@ -189,7 +190,17 @@ def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, pow
     print(f"原版：Antigravity {version}（{source}）\n安装位置：{target}", flush=True)
     if ssh and linux_server is None and linux_server_arm64 is None and read_manifest().get("ssh_disabled"):
         ssh = False
-    if ssh and sys.platform != "linux":
+    if bootstrap and ssh:
+        supplied = {"x64": linux_server, "arm64": linux_server_arm64}
+        native_linux = source_arch(source) if sys.platform == "linux" else None
+        arches = ssh_arches or ["x64", "arm64"]
+        if sys.platform == "win32":
+            # Windows also needs its native WSL helper even when SSH targets a different CPU.
+            wsl_arch = native_architecture("Windows") or source_arch(source)
+            arches = normalize_ssh_arches([*arches, wsl_arch])
+        servers = bootstrap.install_servers(version, supplied, arches, native_linux)
+        linux_server, linux_server_arm64 = servers.get("x64"), servers.get("arm64")
+    elif ssh and sys.platform != "linux":
         if linux_server is None:
             linux_server = bundled_server(version, "x64")
         if linux_server_arm64 is None:
@@ -201,7 +212,11 @@ def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, pow
             linux_server = bundled_server(version, "x64")
         elif arch == "x64" and linux_server_arm64 is None:
             linux_server_arm64 = bundled_server(version, "arm64")
-    archive, checksums, build_env = prepare_dependencies(source)
+    if bootstrap:
+        archive, checksums, build_env = prepare_dependencies(source, cache_dir=bootstrap.cache_dir, persistent_asar=True)
+        bootstrap.configure_build(build_env, updating=False)
+    else:
+        archive, checksums, build_env = prepare_dependencies(source)
     dist = PROJECT_ROOT / "dist"
     dist.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".agy-installer-", dir=dist) as directory:
@@ -218,6 +233,8 @@ def install_standalone(source, parent, zh=None, linux_server=None, ssh=True, pow
             command.extend(["--linux-server-arm64", linux_server_arm64])
         if not ssh:
             command.append("--no-ssh")
+        elif ssh_arches and sys.platform == "win32":
+            command.extend(["--ssh-arches", ",".join(ssh_arches)])
         subprocess.run(command, check=True, env=build_env)
         publish(built, target)
     executable = target if sys.platform == "darwin" else target / (DISPLAY_NAME + (".exe" if sys.platform == "win32" else ""))
@@ -303,12 +320,26 @@ def ask_ui_choice(*, has_zh, has_powertools):
         print("请输入 1、2 或 3。")
 
 
-def resolve_ui_selection(args, version=None):
+def resolve_ui_selection(args, version=None, bootstrap=None):
     """Resolve mutually exclusive (zh, powertools) paths from CLI args and bundled resources."""
     zh = args.zh
     powertools = args.powertools
     if zh is not None and powertools is not None:
         raise ValueError("不能同时启用中文界面（--zh）和 Agy Powertools（--powertools），请二选一。")
+    if bootstrap:
+        if powertools is USE_BUNDLED_POWERTOOLS:
+            return None, bootstrap.ui("powertools", version)
+        if zh is not None or powertools is not None:
+            return zh, powertools
+        choice = ask_ui_choice(
+            has_zh=not args.no_zh and bootstrap.ui_available("zh", version),
+            has_powertools=not args.no_powertools and bootstrap.ui_available("powertools", version),
+        )
+        if choice == "zh":
+            return bootstrap.ui("zh", version), None
+        if choice == "powertools":
+            return None, bootstrap.ui("powertools", version)
+        return None, None
     if powertools is USE_BUNDLED_POWERTOOLS:
         powertools = bundled_powertools()
         if powertools is None:
@@ -343,6 +374,7 @@ def main():
     parser.add_argument("--linux-server", type=Path, help="可选：同版本 Linux x64 语言服务")
     parser.add_argument("--linux-server-arm64", type=Path, help="可选：同版本 Linux ARM64 语言服务")
     parser.add_argument("--no-ssh", action="store_true", help="构建不支持 SSH 远程主机的版本")
+    parser.add_argument("--ssh-arches", help="组件安装包按需选择 SSH 架构：x64、arm64 或 x64,arm64")
     args = parser.parse_args()
     if sys.version_info < (3, 9):
         parser.exit(1, "安装器需要 Python 3.9 或更高版本。请使用安装包内的启动脚本。\n")
@@ -350,17 +382,23 @@ def main():
         parser.exit(1, f"不支持的平台：{sys.platform}\n")
     source = find_source(args.source)
     version = source_version(source)
-    try:
-        zh, powertools = resolve_ui_selection(args, version)
-    except ValueError as error:
-        parser.error(str(error))
     parent = args.install_dir or install_parent()
     if sys.platform == "darwin" and not args.install_dir and (Path("/Applications") / f"{DISPLAY_NAME}.app").exists():
         parent = Path("/Applications")
-    executable = install_standalone(
-        source, parent, zh, args.linux_server, not args.no_ssh, powertools=powertools, version=version,
-        linux_server_arm64=args.linux_server_arm64,
-    )
+    try:
+        with open_bootstrap() as bootstrap:
+            arches = None
+            if args.ssh_arches is not None:
+                arches = normalize_ssh_arches(args.ssh_arches)
+                if not arches or not bootstrap or args.no_ssh or bootstrap.manifest.get("ssh_disabled"):
+                    parser.error("--ssh-arches 需要支持 SSH 的组件安装包及非空架构列表。")
+            zh, powertools = resolve_ui_selection(args, version, bootstrap)
+            executable = install_standalone(
+                source, parent, zh, args.linux_server, not args.no_ssh, powertools=powertools, version=version,
+                linux_server_arm64=args.linux_server_arm64, bootstrap=bootstrap, ssh_arches=arches,
+            )
+    except (OSError, ValueError, RuntimeError) as error:
+        parser.exit(1, f"安装失败：{error}\n")
     if sys.stdin.isatty():
         reveal_installed(executable)
 

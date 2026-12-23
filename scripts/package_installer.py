@@ -15,6 +15,18 @@ from bundled_resources import (
 )
 
 
+INSTALLER_PREFIX = "Antigravity-Lab-Installer/"
+
+
+def archive_installer(output, *, revision="HEAD", ssh=True):
+    exclusions = [] if ssh else [f":(exclude)lab/{name}" for name in WSL_HELPER_FILES]
+    subprocess.run([
+        "git", "archive", "--format=zip", f"--prefix={INSTALLER_PREFIX}", "-o", str(output), revision, "--",
+        "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "SECURITY.md",
+        "package.json", "package-lock.json", "docs", "lab", "plugins", "scripts", *exclusions,
+    ], cwd=PROJECT_ROOT, check=True)
+
+
 def package_installer(output, google_import=False, ssh_server=None, zh_project=None, ssh=True, powertools_project=None,
                       *, zh_compatible=None, ssh_server_arm64=None):
     powertools = None
@@ -31,15 +43,10 @@ def package_installer(output, google_import=False, ssh_server=None, zh_project=N
 
     output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
-    prefix = "Antigravity-Lab-Installer/"
-    exclusions = [] if ssh else [f":(exclude)lab/{name}" for name in WSL_HELPER_FILES]
+    prefix = INSTALLER_PREFIX
     with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
         staged = Path(temporary) / "installer.zip"
-        subprocess.run([
-            "git", "archive", "--format=zip", f"--prefix={prefix}", "-o", str(staged), "HEAD", "--",
-            "Install.cmd", "Install.command", "LICENSE", "README.md", "README.en.md", "SECURITY.md",
-            "package.json", "package-lock.json", "docs", "lab", "plugins", "scripts", *exclusions,
-        ], cwd=PROJECT_ROOT, check=True)
+        archive_installer(staged, ssh=ssh)
         with zipfile.ZipFile(staged, "a", compression=zipfile.ZIP_DEFLATED) as archive:
             if client is not None:
                 archive.writestr(prefix + INSTALLER_OAUTH_CONFIG.as_posix(), json.dumps({"installed": client}))
