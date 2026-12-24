@@ -844,6 +844,7 @@ test('Powertools auto-allow matches official Antigravity localized permission pr
   {
     const jaMessages = {
       '4784115256611517727': '送信',
+      '5085833610773517104': 'この操作は元に戻せません。',
       '2073993552455528047': 'スキップ',
       '8104587503264518019': 'ターボ',
       '7052872006247450196': '（エージェントに指示を入力）',
@@ -870,6 +871,10 @@ test('Powertools auto-allow matches official Antigravity localized permission pr
     });
     doc.body = card;
     runInjected(jaMessages, ctx => {
+      const prompt = makeCard({ submit: '送信', options: ['1はい、今回のみ許可します', '2いいえ'] });
+      assert.equal(ctx.classifyApprovalCard(prompt.card)?.mode, 'options');
+      prompt.card.textContent = 'この操作は元に戻せません。';
+      assert.equal(ctx.classifyApprovalCard(prompt.card), null);
       assert.equal(ctx.classifyApprovalOptionText('1はい、今回のみ許可します'), 'once');
       assert.equal(ctx.classifyApprovalOptionText('2はい、この会話で常に許可します'), 'session');
       assert.equal(ctx.classifyApprovalOptionText('3はい、常に許可します'), 'global');
@@ -889,7 +894,7 @@ test('Powertools auto-allow matches official Antigravity localized permission pr
     });
   }
 
-  // 3. German template precedence (session vs global) and non-Chinese destructive modal guards.
+  // 3. German template precedence (session vs global).
   {
     const deMessages = {
       '6243707058681449913': { message: 'Ja, und „$PATTERN$“ in dieser Unterhaltung immer zulassen', placeholders: { PATTERN: { content: '$1' } } },
@@ -904,14 +909,5 @@ test('Powertools auto-allow matches official Antigravity localized permission pr
       assert.equal(ctx.classifyApprovalOptionText('Ja, und „npm test“ immer zulassen'), 'global');
       assert.equal(ctx.classifyApprovalOptionText('Ja, example.com immer zulassen'), 'global');
     });
-
-    // Destructive prose from official ja.json ("この操作は元に戻せません。") must block matching.
-    const destructive = makeCard({
-      submit: '送信',
-      text: 'この操作は元に戻せません。',
-      options: ['1はい、今回のみ許可します', '2いいえ'],
-      turbo: 'ターボ',
-    });
-    assert.equal(mod.classifyApprovalCard(destructive.card), null);
   }
 });

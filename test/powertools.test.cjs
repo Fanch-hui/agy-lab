@@ -1631,42 +1631,39 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
 });
 
 test('bundled Powertools 2.20.21 includes approved new features within Lab risk boundaries and rebrands UI to AGY Lab', async t => {
-  if (!fs.existsSync(STAGED_POWERTOOLS)) {
-    t.skip('build/source/agy-powertools is not staged locally');
-    return;
-  }
+  const source = stagedPowertoolsFor('2.20.21');
+  if (!source) return t.skip('Powertools 2.20.21 source is not staged locally');
   const dir = makeTempDir(t);
   const fakeRenderer = path.join(dir, 'renderer.js');
   fs.writeFileSync(fakeRenderer, CLOSED_RENDERER);
   const bundledDir = path.join(dir, 'bundle');
   const { bundlePowertools } = await import(pathToFileURL(path.join(PROJECT_ROOT, 'scripts', 'powertools_bundle.mjs')).href);
-  const { version } = await bundlePowertools(STAGED_POWERTOOLS, fakeRenderer, bundledDir);
+  const { version } = await bundlePowertools(source, fakeRenderer, bundledDir);
+  assert.equal(version, '2.20.21');
   const libDir = path.join(bundledDir, 'lib');
 
   // v2.20.21 features: sidebarHideLocalMachine, confirmArchive, contextLimit 400K, remote-trajectory telemetry.
-  if (version === '2.20.21') {
-    const remoteTrajectory = path.join(libDir, 'remote-trajectory.mjs');
-    assert.ok(fs.existsSync(remoteTrajectory), 'remote-trajectory.mjs must be bundled for 2.20.21');
-    const rtMod = await import(`${pathToFileURL(remoteTrajectory).href}?t=${Date.now()}`);
-    assert.equal(rtMod.isRemoteControlConversationId('rc~build~123'), true);
-    assert.equal(rtMod.isRemoteControlConversationId('conv-123'), false);
+  const remoteTrajectory = path.join(libDir, 'remote-trajectory.mjs');
+  assert.ok(fs.existsSync(remoteTrajectory), 'remote-trajectory.mjs must be bundled for 2.20.21');
+  const rtMod = await import(`${pathToFileURL(remoteTrajectory).href}?t=${Date.now()}`);
+  assert.equal(rtMod.isRemoteControlConversationId('rc~build~123'), true);
+  assert.equal(rtMod.isRemoteControlConversationId('conv-123'), false);
 
-    const dataDir = path.join(dir, 'data');
-    const prevPaths = globalThis.__agyLabPowertoolsPaths;
-    globalThis.__agyLabPowertoolsPaths = { dataDir };
-    t.after(() => {
-      if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
-      else globalThis.__agyLabPowertoolsPaths = prevPaths;
-    });
-    const { normalizeSettings } = await import(`${pathToFileURL(path.join(libDir, 'settings.mjs')).href}?t=${Date.now()}`);
-    const defaults = normalizeSettings({});
-    assert.equal(defaults.sidebarHideLocalMachine, false, 'sidebarHideLocalMachine must default off');
-    assert.equal(defaults.confirmArchive, false, 'confirmArchive must default off');
-    assert.equal(normalizeSettings({ sidebarHideLocalMachine: true }).sidebarHideLocalMachine, true);
-    assert.equal(normalizeSettings({ confirmArchive: true }).confirmArchive, true);
-    assert.equal(normalizeSettings({ contextLimit: 400000 }).contextLimit, 0, 'unmigrated 400K contextLimit must reset to 0 in Lab');
-    assert.equal(normalizeSettings({ contextLimit: 400000, labRiskyMigrated: true }).contextLimit, 400000, '400K option must remain available after explicit opt-in');
-  }
+  const dataDir = path.join(dir, 'data');
+  const prevPaths = globalThis.__agyLabPowertoolsPaths;
+  globalThis.__agyLabPowertoolsPaths = { dataDir };
+  t.after(() => {
+    if (prevPaths === undefined) delete globalThis.__agyLabPowertoolsPaths;
+    else globalThis.__agyLabPowertoolsPaths = prevPaths;
+  });
+  const { normalizeSettings } = await import(`${pathToFileURL(path.join(libDir, 'settings.mjs')).href}?t=${Date.now()}`);
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.sidebarHideLocalMachine, false, 'sidebarHideLocalMachine must default off');
+  assert.equal(defaults.confirmArchive, false, 'confirmArchive must default off');
+  assert.equal(normalizeSettings({ sidebarHideLocalMachine: true }).sidebarHideLocalMachine, true);
+  assert.equal(normalizeSettings({ confirmArchive: true }).confirmArchive, true);
+  assert.equal(normalizeSettings({ contextLimit: 400000 }).contextLimit, 0, 'unmigrated 400K contextLimit must reset to 0 in Lab');
+  assert.equal(normalizeSettings({ contextLimit: 400000, labRiskyMigrated: true }).contextLimit, 400000, '400K option must remain available after explicit opt-in');
 
   // AGY Lab rebranding: UI labels render AGY Lab when __agyLabManaged is true, while About() keeps MIT attribution.
   const panels = fs.readFileSync(path.join(libDir, 'native-panels.js'), 'utf8');

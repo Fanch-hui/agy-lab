@@ -39,8 +39,8 @@ Start with a supported official Antigravity version, **extract the entire deskto
 | **Windows x64 / ARM64** | Double-click `Install.cmd` | `%LOCALAPPDATA%\Programs\Antigravity Lab` |
 | **Linux x64 / ARM64** | Run `sh Install.command` in extracted folder | `~/.local/opt/Antigravity Lab` |
 
-- Choose a UI mode during install: **Native UI (default, with built-in official 30-language auto-detection)** or **Agy Powertools (also uses official multi-language and exposes all 30 official languages plus System default in its language selector)**.
-- Settings entry: Sidebar **AGY Lab → Accounts & Models / Environment & Tools** (includes **Subagent Model Policy**; in Powertools: **Powertools → Accounts & Models / Settings → AGY Lab**).
+- Choose a UI mode during install: **Native UI (default, with built-in official 30-language auto-detection)** or **AGY Lab enhanced UI (also uses official multi-language and exposes all 30 official languages plus System default in its language selector)**.
+- Settings entry: Sidebar **AGY Lab → Accounts & Models / Environment & Tools** (includes **Subagent Model Policy**; in Powertools: **AGY Lab → Accounts & Models / Settings → AGY Lab**).
 - Updates: Use **Diagnostics & Updates → Check for updates…** to fetch only needed components on demand and reuse verified local caches, preserving your UI mode and feature configuration. Legacy standalone Chinese UI installs automatically prompt to switch to the official native multi-language build.
 - To switch Google accounts, always use **Add Google Account** / **Switch** in settings—**never use the main window's built-in sign-out button**.
 
