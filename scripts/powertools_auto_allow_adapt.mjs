@@ -26,7 +26,7 @@ const STATIC_REGEX_REPLACEMENTS = [
   ],
   [
     'const AUTO_ALLOW_ONCE_RE = /^(?:yes,\\s*allow(?:\\s+(?:this\\s+(?:time|download|once)|once)|\\s+downloads?\\s+from\\s+.+\\s+for\\s+this\\s+run)?|allow\\s+(?:once|this\\s+time)|是[，,]\\s*(?:仅本次允许|僅本次允許|允许此次下载|允許此次下載|本次允许.+|本次允許.+|允许|允許)|允许一次|允許一次|仅本次允许|僅本次允許)$/i;',
-    'const AUTO_ALLOW_ONCE_RE = /^(?:yes,\\s*allow(?:\\s+(?:this\\s+(?:time|download|once)|once|for\\s+this\\s+task)|\\s+downloads?\\s+from\\s+.+\\s+for\\s+this\\s+run)?|allow\\s+(?:once|this\\s+time)|是[，,]\\s*(?:仅本次允许|僅本次允許|仅允许这一次|僅允許這一次|允许此次下载|允許此次下載|这次允许|這次允許|本次允许.+|本次允許.+|在本次运行中允许.+|在這次執行期間允許.+|在此任务中允许|在此工作中允許|允许|允許)|允许一次|允許一次|仅本次允许|僅本次允許|仅允许这一次|僅允許這一次)$/i;',
+    'const AUTO_ALLOW_ONCE_RE = /^(?:yes,\\s*allow(?:\\s+(?:this\\s+(?:time|download|once)|once|for\\s+this\\s+task)|\\s+downloads?\\s+from\\s+.+\\s+for\\s+this\\s+run)?|allow\\s+(?:once|this\\s+time)|是[，,]\\s*(?:仅本次允许|僅本次允許|仅允许这一次|僅允許這一次|允许此次下载|允許此次下載|这次允许|這次允許|本次允许.+|本次允許.+|在本次运行中允许.+|在这次执行期间允许从.+下载|在這次執行期間允許.+|在此任务中允许|在此工作中允許|允许|允許)|允许一次|允許一次|仅本次允许|僅本次允許|仅允许这一次|僅允許這一次)$/i;',
     'native-auto-allow.mjs once regex',
   ],
   [
@@ -50,7 +50,7 @@ const STATIC_REGEX_REPLACEMENTS = [
   ],
   [
     'const AUTO_ALLOW_TURBO_RE = /^turbo(?:\\b|$)/i;',
-    'const AUTO_ALLOW_TURBO_RE = /^(?:turbo(?:\\b|$)|(?:极速|極速)(?:\\s|$))/i;',
+    'const AUTO_ALLOW_TURBO_RE = /^(?:turbo(?:\\b|$)|(?:极速|極速)(?:模式$|\\s|$))/i;',
     'native-auto-allow.mjs turbo regex',
   ],
   [
@@ -183,20 +183,15 @@ function autoAllowIsSkipText(text) {
   return autoAllowNativeExactMatches(clean, AUTO_ALLOW_NATIVE_IDS.skip);
 }
 
-function autoAllowIsInlineAllowText(text) {
+function autoAllowIsInlineAllowText(text, { explicit = false } = {}) {
   const clean = autoAllowStripOptionNumberPrefix(text);
   if (!clean) return false;
   if (AUTO_ALLOW_PERMANENT_RE.test(clean) || AUTO_ALLOW_GLOBAL_RE.test(clean)) return false;
-  if (autoAllowClassifyNativeOption(clean) === 'global') return false;
-  return AUTO_ALLOW_INLINE_ALLOW_RE.test(clean) || autoAllowNativeExactMatches(clean, AUTO_ALLOW_NATIVE_IDS.inlineAllow);
-}
-
-function autoAllowIsInlineAllowExplicitText(text) {
-  const clean = autoAllowStripOptionNumberPrefix(text);
-  if (!clean) return false;
-  if (AUTO_ALLOW_PERMANENT_RE.test(clean) || AUTO_ALLOW_GLOBAL_RE.test(clean)) return false;
-  if (autoAllowClassifyNativeOption(clean) === 'global') return false;
-  return AUTO_ALLOW_INLINE_ALLOW_EXPLICIT_RE.test(clean) || autoAllowNativeExactMatches(clean, AUTO_ALLOW_NATIVE_IDS.inlineAllowExplicit);
+  const kind = autoAllowClassifyNativeOption(clean);
+  if (kind && kind !== 'once') return false;
+  const pattern = explicit ? AUTO_ALLOW_INLINE_ALLOW_EXPLICIT_RE : AUTO_ALLOW_INLINE_ALLOW_RE;
+  const ids = explicit ? AUTO_ALLOW_NATIVE_IDS.inlineAllowExplicit : AUTO_ALLOW_NATIVE_IDS.inlineAllow;
+  return pattern.test(clean) || autoAllowNativeExactMatches(clean, ids);
 }
 
 function autoAllowIsInlineDenyText(text) {
@@ -285,7 +280,7 @@ export async function adaptAutoAllowI18n(libDir, { patchFile, replaceOnce }) {
       + "  return autoAllowNormalizeText(text).replace(/^[1-9](?:[\\s.)]+|(?=[A-Za-z\\u4e00-\\u9fff]))/, '').trim();\n"
       + '}',
       'function autoAllowStripOptionNumberPrefix(text) {\n'
-      + "  return autoAllowNormalizeText(text).replace(/^[1-9](?:[\\s.)]+|(?=\\p{L}|[（(]))/u, '').trim();\n"
+      + "  return autoAllowNormalizeText(text).replace(/^[1-9１-９](?:[\\s.)、．）]+|(?=\\p{L}|[（(]))/u, '').trim();\n"
       + '}',
       'native-auto-allow.mjs strip option prefix unicode letters',
     );
@@ -366,7 +361,7 @@ export async function adaptAutoAllowI18n(libDir, { patchFile, replaceOnce }) {
     src = replaceOnce(
       src,
       '        if (!AUTO_ALLOW_INLINE_ALLOW_EXPLICIT_RE.test(allowLabel) && !AUTO_ALLOW_PERMISSION_CONTEXT_RE.test(cardText)) {',
-      '        if (!autoAllowIsInlineAllowExplicitText(allowLabel) && !AUTO_ALLOW_PERMISSION_CONTEXT_RE.test(cardText)) {',
+      '        if (!autoAllowIsInlineAllowText(allowLabel, { explicit: true }) && !AUTO_ALLOW_PERMISSION_CONTEXT_RE.test(cardText)) {',
       'native-auto-allow.mjs inline dialog explicit check',
     );
 

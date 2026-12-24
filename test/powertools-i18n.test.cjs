@@ -779,6 +779,15 @@ test('Powertools auto-allow matches official Antigravity localized permission pr
   // 1. zh-CN official wording without chrome.i18n (static fallback regexes).
   {
     assert.equal(mod.classifyApprovalOptionText('1是，仅允许这一次'), 'once');
+    assert.equal(mod.classifyApprovalOptionText('１、是，仅允许这一次'), 'once');
+    assert.equal(mod.classifyApprovalOptionText('2）是，在此对话中允许'), 'session');
+    assert.equal(mod.classifyApprovalOptionText('３．是，儲存「npm test」的全域規則'), 'global');
+    assert.equal(mod.classifyApprovalOptionText('4、不要'), 'deny-weak');
+    assert.equal(mod.classifyApprovalOptionText('1. 是，在这次执行期间允许从 example.com 下载'), 'once');
+    runInjected(null, ctx => {
+      assert.equal(ctx.autoAllowIsTurboButton('极速模式', ''), true);
+      assert.equal(ctx.autoAllowIsTurboButton('极速模式已关闭', ''), false);
+    });
     assert.equal(mod.classifyApprovalOptionText('2是，并在此对话中始终允许'), 'session');
     assert.equal(mod.classifyApprovalOptionText('2是，在此对话中允许'), 'session');
     assert.equal(mod.classifyApprovalOptionText('2是，在此对话中保存针对“npm test”的规则'), 'session');
@@ -789,6 +798,12 @@ test('Powertools auto-allow matches official Antigravity localized permission pr
     assert.equal(mod.classifyApprovalOptionText('4否（告诉智能体接下来该做什么）'), 'deny-strong');
     assert.equal(mod.classifyApprovalOptionText('是，在本次运行中允许从 example.com 下载'), 'once');
     assert.equal(mod.classifyApprovalOptionText('是，在此任务中允许'), 'once');
+
+    // Ambiguous translations must not promote a session choice to a one-time button.
+    runInjected({ '3024810668491410782': 'Allow once' }, ctx => {
+      assert.equal(ctx.autoAllowIsInlineAllowText('Allow once'), false);
+      assert.equal(ctx.autoAllowIsInlineAllowText('Allow once', { explicit: true }), false);
+    });
 
     // zh-TW official wording.
     assert.equal(mod.classifyApprovalOptionText('1是，這次允許'), 'once');
@@ -875,6 +890,9 @@ test('Powertools auto-allow matches official Antigravity localized permission pr
       assert.equal(ctx.classifyApprovalCard(prompt.card)?.mode, 'options');
       prompt.card.textContent = 'この操作は元に戻せません。';
       assert.equal(ctx.classifyApprovalCard(prompt.card), null);
+      assert.equal(ctx.autoAllowIsInlineAllowText('はい、今回のみ許可します'), true);
+      assert.equal(ctx.autoAllowIsInlineAllowText('はい、この会話で常に許可します'), false);
+      assert.equal(ctx.autoAllowIsInlineAllowText('はい、常に許可します'), false);
       assert.equal(ctx.classifyApprovalOptionText('1はい、今回のみ許可します'), 'once');
       assert.equal(ctx.classifyApprovalOptionText('2はい、この会話で常に許可します'), 'session');
       assert.equal(ctx.classifyApprovalOptionText('3はい、常に許可します'), 'global');

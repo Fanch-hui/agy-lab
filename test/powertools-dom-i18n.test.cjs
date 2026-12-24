@@ -252,6 +252,13 @@ test('Powertools DOM helpers match official localized Antigravity labels across 
     assert.equal(zhCtx.__u.isTextRe('答得好', /^(?!)$/, ['5737950895296291755']), true);
     assert.equal(zhCtx.__u.isTextRe('答得不好', /^(?!)$/, ['8705735556621973123']), true);
 
+    const feedback = makeElement({
+      tagName: 'BUTTON', textContent: 'thumb_up', attrs: { 'aria-label': '答得好' },
+      querySelector: selector => selector.includes('.google-symbols') ? {} : null,
+    });
+    assert.equal(zhCtx.__u.toolbarCopy(makeElement({ closest: () => feedback })), null);
+    const copyIcon = makeElement({ tagName: 'BUTTON', textContent: 'content_copy' });
+    assert.equal(zhCtx.__u.toolbarCopy(makeElement({ closest: () => copyIcon })), copyIcon);
     const kebabZh = makeElement({ tagName: 'BUTTON', attrs: { 'aria-label': '更多选项' } });
     assert.equal(zhCtx.__u.queryKebab({ querySelector: () => null, querySelectorAll: () => [kebabZh] }), kebabZh);
     const kebabByTestId = makeElement({ tagName: 'BUTTON', attrs: { 'data-testid': 'conversation-kebab' } });

@@ -179,8 +179,8 @@ const UI_RESPONSE_HELPERS = `    const nativeUiI18nMsg = (id, subs) => {
       const testId = String(btn.getAttribute?.('data-testid') || '');
       if (testId === 'copy-button') return btn;
       const txt = String(btn.textContent || '').trim();
-      if (/^(?:Copy|复制|複製)$/i.test(txt) || /\\bcontent_copy\\b/i.test(txt)) return btn;
-      if (btn.querySelector?.('.google-symbols,.material-symbols,.material-icons,[data-icon="content_copy"]')) return btn;
+      if (/^(?:Copy|复制|複製|content_copy)$/i.test(txt)) return btn;
+      if (btn.querySelector?.('[data-icon="content_copy"]')) return btn;
       return null;
     };
 `;
