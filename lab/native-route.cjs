@@ -180,19 +180,50 @@ function createNativeRoute({
   const hostStreamRetries = new Map();
   const deepSeekHistory = createDeepSeekToolHistory();
 
+  function pruneHostStreamRetries(now) {
+    for (const [key, record] of hostStreamRetries) {
+      if (!record.active && record.expiresAt <= now) hostStreamRetries.delete(key);
+    }
+  }
+
+  function attachHostStreamRetry(fingerprint) {
+    if (!hostStreamRetries.size) return undefined;
+    pruneHostStreamRetries(performance.now());
+    const record = hostStreamRetries.get(fingerprint);
+    if (!record) return undefined;
+    record.active++;
+    return { fingerprint, record };
+  }
+
+  function releaseHostStreamRetry(attached) {
+    if (!attached) return;
+    const { fingerprint, record } = attached;
+    record.active = Math.max(0, record.active - 1);
+    if (!record.active && record.expiresAt <= performance.now() && hostStreamRetries.get(fingerprint) === record) {
+      hostStreamRetries.delete(fingerprint);
+    }
+  }
+
+  function clearHostStreamRetry(fingerprint) {
+    const record = hostStreamRetries.get(fingerprint);
+    if (!record) return;
+    record.count = 0;
+    record.expiresAt = 0;
+    if (!record.active) hostStreamRetries.delete(fingerprint);
+  }
+
   function allowHostStreamRetry(fingerprint) {
     const now = performance.now();
-    for (const [key, record] of hostStreamRetries) {
-      if (record.expiresAt <= now) hostStreamRetries.delete(key);
-    }
+    pruneHostStreamRetries(now);
     const record = hostStreamRetries.get(fingerprint);
     if (record) {
+      record.expiresAt = now + HOST_RETRY_WINDOW_MS;
       if (record.count >= MAX_HOST_STREAM_RETRIES) return false;
       record.count++;
       return true;
     }
     if (hostStreamRetries.size >= MAX_TRACKED_RETRY_KEYS) return false;
-    hostStreamRetries.set(fingerprint, { count: 1, expiresAt: now + HOST_RETRY_WINDOW_MS });
+    hostStreamRetries.set(fingerprint, { count: 1, expiresAt: now + HOST_RETRY_WINDOW_MS, active: 0 });
     return true;
   }
 
@@ -279,9 +310,13 @@ function createNativeRoute({
     const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     const wire = observeWire(result, sessionId ? digest(stabilityId, sessionId, connection.model) : undefined);
+    let cachedFingerprint;
+    const getRetryFingerprint = () => (cachedFingerprint ??= retryFingerprint());
+    let attachedRetry;
     let responseHeaders;
     let limitHit = false;
     try {
+      attachedRetry = hostStreamRetries.size ? attachHostStreamRetry(getRetryFingerprint()) : undefined;
       await generateWithOfferedTools(generate, {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
         signal: controller.signal, cache, wire, onPhase: liveActivity?.update,
@@ -294,7 +329,7 @@ function createNativeRoute({
       if (stream.draining) await stream.draining;
       controller.signal.throwIfAborted();
       response.end();
-      if (hostStreamRetries.size) hostStreamRetries.delete(retryFingerprint());
+      if (hostStreamRetries.size) clearHostStreamRetry(getRetryFingerprint());
     } catch (error) {
       if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
       if (stream.draining) await stream.draining;
@@ -309,10 +344,11 @@ function createNativeRoute({
       result.failed = true;
       const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
       const retryable = stream.canSuggestHostRetry() && error?.transientStreamFailure === true
-        && allowHostStreamRetry(retryFingerprint());
+        && allowHostStreamRetry(getRetryFingerprint());
       if (retryable) result.hostRetryHint = true;
       writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
+      releaseHostStreamRetry(attachedRetry);
       const keepalives = stream.close();
       if (Object.keys(phaseTools).length) result.phaseTools = phaseTools;
       if (keepalives) result.hostKeepalives = keepalives;
