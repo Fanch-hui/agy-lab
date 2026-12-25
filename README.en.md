@@ -23,7 +23,7 @@ AGY Lab provides a standalone **Antigravity Desktop** edition and a standalone *
 | [Desktop Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **Recommended for local workspaces** (componentized bootstrap). Google sign-in, ChatGPT subscriptions, and third-party APIs; excludes SSH, WSL, and RT import; downloads only selected components on demand and reuses verified local caches. |
 | [Desktop Standard](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | For **WSL 2** or **SSH remote hosts** (componentized bootstrap; downloads matching Linux language server components on demand, with `--ssh-arches x64` / `arm64` to narrow architectures). |
 | [Desktop Google Import](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | Standard + on-demand Google import config for importing accounts from Refresh Tokens or JSON backups. |
-| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.25`–`1.5.32`, `1.6.3`, or `1.5.16`. |
+| [Standalone CLI](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | Standalone `agy-lab` CLI; requires official agy `1.5.25`–`1.5.32`, `1.6.3`–`1.6.4`, or `1.5.16`. |
 
 ---
 
@@ -66,17 +66,17 @@ Update with `agy-lab update --check` / `agy-lab update`. For ChatGPT subscriptio
 
 | Platform / Target | Supported Official Versions | Status |
 | --- | --- | --- |
-| **macOS Apple Silicon** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Verified on real hardware |
-| **macOS Intel** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Build & Rosetta launch verified; post-login unverified |
-| **Windows x64** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Build & signed-out launch verified; post-login unverified |
-| **Windows ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (real-device verification pending) |
-| **Windows WSL 2** | x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
-| **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (build & Xvfb launch verified) |
-| **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (real-device verification pending) |
-| **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0` | Experimental (unverified on real hosts) |
-| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.32`, `1.6.3` | Both `local` and `google` on macOS (Apple Silicon and Intel), Windows and Linux (x64 and ARM64). Google mode requires `1.5.32` or `1.6.3` on Intel Macs and `1.5.32` on Linux x64 musl (`1.6.3` publishes darwin/linux/win32 x64/ARM64 only; musl is no longer published). |
+| **macOS Apple Silicon** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Verified on real hardware |
+| **macOS Intel** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Build & Rosetta launch verified; post-login unverified |
+| **Windows x64** | `2.35.1`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Build & signed-out launch verified; post-login unverified |
+| **Windows ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Experimental (real-device verification pending) |
+| **Windows WSL 2** | x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Experimental (Standard / Google Import; ARM64 unverified on real hardware) |
+| **Linux x64** | `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Experimental (build & Xvfb launch verified) |
+| **Linux ARM64** | `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Experimental (real-device verification pending) |
+| **SSH Remote Hosts** | Linux x64: `2.36.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1`; ARM64: `2.39.0`–`2.40.0`, `2.41.1`–`2.41.2`, `2.42.0`, `2.43.0`–`2.43.1` | Experimental (unverified on real hosts) |
+| **Standalone CLI (`agy-lab`)** | `1.5.16`, `1.5.25`–`1.5.32`, `1.6.3`–`1.6.4` | Both `local` and `google` on macOS (Apple Silicon and Intel), Windows and Linux (x64 and ARM64). Google mode requires `1.5.32`, `1.6.3`, or `1.6.4` on Intel Macs and `1.5.32` on Linux x64 musl (`1.6.3` and `1.6.4` publish darwin/linux/win32 x64/ARM64 only; musl is no longer published). |
 
-The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Patch verification for `2.40.0`, `2.41.1`, `2.41.2`, `2.42.0` and `2.43.0` passes on all six targets. Real accounts, UI and device-specific behavior still need testing. The installer does not support `2.40.1` or `2.41.0`.
+The existing hardware and launch verification in the status column applies to `2.39.0` or earlier. Patch verification for `2.40.0`, `2.41.1`, `2.41.2`, `2.42.0`, `2.43.0`, and `2.43.1` passes on all six targets. Real accounts, UI and device-specific behavior still need testing. The installer does not support `2.40.1` or `2.41.0`.
 
 ---
 

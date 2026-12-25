@@ -65,7 +65,7 @@ class RealRendererSubagentsTest(unittest.TestCase):
             return bundle.read("main.js").decode("utf-8")
 
     def test_real_renderers_patch_and_parse(self):
-        for version in ("2.41.1", "2.42.0", "2.43.0"):
+        for version in ("2.41.1", "2.42.0", "2.43.0", "2.43.1"):
             source = self._read_main(version)
             if source is None:
                 continue
@@ -74,7 +74,7 @@ class RealRendererSubagentsTest(unittest.TestCase):
                     source,
                     compact_model_labels=True,
                     local_gemini=True,
-                    powertools_scope_bridge=(version in ("2.42.0", "2.43.0")),
+                    powertools_scope_bridge=(version in ("2.42.0", "2.43.0", "2.43.1")),
                 )
                 self.assertIn("agyLabInvokeSubagent", patched)
                 with tempfile.NamedTemporaryFile(suffix=".js", mode="w", delete=False) as handle:
