@@ -66,13 +66,13 @@ function missingReasoning(error, status) {
 function createDeepSeekToolHistory() {
   const issued = new Map();
   return (connection, request, effort, scope) => {
-    if (effort === 'none' || !/(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model) ||
-        connection.authType === 'siwc' || isOfficialOpenAI(connection) ||
+    if (effort === 'none' || connection.authType === 'siwc' || isOfficialOpenAI(connection) ||
         usesAnthropic(connection) || usesGemini(connection)) return;
+    const deepSeek = /(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model);
     const responses = usesResponses(connection, request, effort);
     const key = call => digest(scope, responses ? 'responses' : 'chat', call.id);
     const { results, callIndex } = trailingResults(request.contents);
-    const foreign = results.length > 0 && !signedOwnBatch(request.contents, callIndex, results, responses) &&
+    const foreign = deepSeek && results.length > 0 && !signedOwnBatch(request.contents, callIndex, results, responses) &&
       results.some(result => {
         if (!result.id) return true;
         const nameHash = issued.get(key(result));
@@ -81,6 +81,7 @@ function createDeepSeekToolHistory() {
     return {
       request: foreign ? continueFromResults(request) : request,
       remember(chunk) {
+        if (!deepSeek) return;
         for (const candidate of chunk.candidates || []) {
           for (const { functionCall } of candidate.content?.parts || []) {
             if (!functionCall?.id) continue;

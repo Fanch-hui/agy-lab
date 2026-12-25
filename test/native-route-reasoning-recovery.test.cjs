@@ -644,3 +644,73 @@ test('DeepSeek Responses replays encrypted reasoning after restart and bridges o
     assert.equal(input.at(-1)?.content, prompt, label);
   }
 });
+
+test('other OpenAI-compatible chat/responses models do not pre-bridge but recover once on explicit missing reasoning 400', async context => {
+  const sent = [];
+  let mode = 'ok';
+  let unrelated400 = false;
+  mockUpstream(context, async (url, options) => {
+    sent.push({ url, body: JSON.parse(options.body) });
+    if (unrelated400) {
+      return Response.json({ error: { message: 'invalid tool schema', type: 'invalid_request_error', code: 'invalid_request_error' } }, { status: 400 });
+    }
+    if (url.endsWith('/chat/completions')) {
+      const messages = JSON.parse(options.body).messages;
+      if (mode === 'chat-recover' && messages.at(-1)?.role !== 'user') {
+        mode = 'chat-done';
+        return Response.json({ error: { message: 'thinking is enabled but reasoning_content is missing in assistant tool call message', type: 'invalid_request_error' } }, { status: 400 });
+      }
+      if (mode === 'chat-none-400') {
+        mode = 'chat-done';
+        return Response.json({ error: { message: missing, type: 'invalid_request_error' } }, { status: 400 });
+      }
+      return chatSse([{ choices: [{ index: 0, delta: { content: '完成' }, finish_reason: 'stop' }] }]);
+    }
+    if (mode === 'responses-recover' && JSON.parse(options.body).input.at(-1)?.content !== prompt) {
+      mode = 'responses-done';
+      return Response.json({ error: { message: missing, type: 'invalid_request_error', code: 'invalid_request_error' } }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '完成' }] }]);
+  });
+
+  const chatModel = {
+    id: '0f1e2d3c-4b5a-4968-8776-655443322110', model: 'moonshotai/kimi-k3',
+    baseUrl: 'https://api.moonshot.cn/v1', apiKey: 'fixture-api-key', wireApi: 'chat',
+  };
+  const chatClient = fixture(undefined, { connections: [chatModel] });
+
+  // Normal 200 request does not proactively append a bridging user turn.
+  const normal = await chatClient.send(history, 's', 'max');
+  assert.equal(normal.response.status, 200);
+  assert.equal(normal.stats.postAttempts, 1);
+  assert.equal(normal.stats.generations, 1);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'tool', tool_call_id: 'a', content: '{"output":"ok"}' });
+
+  // Explicit missing reasoning_content 400 before output triggers one recovery retry.
+  mode = 'chat-recover';
+  const recovered = await chatClient.send(history, 's', 'max');
+  assert.equal(recovered.response.status, 200);
+  assert.equal(recovered.stats.postAttempts, 2);
+  assert.equal(recovered.stats.generations, 2);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'user', content: prompt });
+
+  // Unrelated 400 errors do not retry.
+  unrelated400 = true;
+  const unrelated = await chatClient.send(history, 's', 'max');
+  assert.equal(unrelated.response.status, 400);
+  assert.equal(unrelated.stats.postAttempts, 1);
+  assert.equal(unrelated.stats.generations, 1);
+  unrelated400 = false;
+
+  const responsesModel = {
+    id: '0f1e2d3c-4b5a-4968-8776-655443322111', model: 'ep-20260301-abc',
+    baseUrl: 'https://example.test', apiKey: 'fixture-api-key', wireApi: 'responses',
+  };
+  const responsesClient = fixture(undefined, { connections: [responsesModel] });
+  mode = 'responses-recover';
+  const respRecovered = await responsesClient.send(history, 's', 'max');
+  assert.equal(respRecovered.response.status, 200);
+  assert.equal(respRecovered.stats.postAttempts, 2);
+  assert.equal(respRecovered.stats.generations, 2);
+  assert.deepEqual(sent.at(-1).body.input.at(-1), { role: 'user', content: prompt });
+});
