@@ -259,6 +259,45 @@ async function checkForkRevocation(lib) {
   assert.equal(started, 0);
 }
 
+async function checkRiskyProviderLoading(lib) {
+  const panels = fs.readFileSync(path.join(lib, 'native-panels.js'), 'utf8');
+  const needsLine = panels.match(/const needsProviders=[^\n]+/)?.[0];
+  const effectBlock = panels.match(/R\.useEffect\(\(\)=>\{\n        if\(!needsProviders\)return;[\s\S]+?\},\[needsProviders\]\);/)?.[0];
+  assert.ok(needsLine && effectBlock, 'risky provider loader block must exist in bundled native-panels.js');
+  const cases = [
+    { managed: true, enabled: true, activeCat: 'risky', searchQuery: '', expected: true },
+    { managed: true, enabled: true, activeCat: 'general', searchQuery: '', expected: false },
+    { managed: true, enabled: true, activeCat: 'general', searchQuery: 'deepseek', expected: true },
+    { managed: true, enabled: false, activeCat: 'risky', searchQuery: '', expected: false },
+    { managed: false, enabled: true, activeCat: 'beta', searchQuery: '', expected: true },
+  ];
+  for (const { managed, enabled, activeCat, searchQuery, expected } of cases) {
+    let calls = 0;
+    const providers = [{ id: 'p1', name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com', hasApiKey: true }];
+    const context = vm.createContext({
+      __agyLabManaged: managed,
+      options: { enabled },
+      activeCat,
+      searchQuery,
+      env: {
+        betaProviders: () => [],
+        betaProvidersList: async () => { calls++; return { ok: true, providers }; },
+      },
+      R: {
+        useRef: value => ({ current: value }),
+        useEffect: fn => fn(),
+      },
+      setProviderCatalog: updater => { context.providerCatalog = updater(context.providerCatalog); },
+      providerCatalog: { providers: [], revision: 0 },
+      providerLoad: { current: null },
+    });
+    vm.runInContext(`${needsLine}\n${effectBlock}`, context);
+    await yieldToTimers();
+    assert.equal(calls, expected ? 1 : 0, JSON.stringify({ managed, enabled, activeCat, searchQuery }));
+    if (expected) assert.deepEqual(context.providerCatalog.providers, providers);
+  }
+}
+
 test('bundled Powertools respects risk controls with the staged 2.20 source', { skip: !fs.existsSync(staged) }, async t => {
   const dir = tempDir(t);
   const renderer = path.join(dir, 'renderer.js');
@@ -278,6 +317,7 @@ test('bundled Powertools respects risk controls with the staged 2.20 source', { 
       sub => checkSettingsRecovery(sub, lib, path.join(dir, 'recovery')));
   }
   await t.test('dashboard polling remains local without consent, but explicit refresh works', () => checkDashboardQuota(lib));
+  await t.test('risky settings tab lazily loads saved custom providers without search', () => checkRiskyProviderLoading(lib));
   await t.test('WebDAV disable cancels queued work and prevents new requests after a late response', () => checkWebdavRevocation(lib, path.join(dir, 'data')));
   await t.test('cached Redux quota retains its account and observation time', () => checkQuotaFallback(lib));
   await t.test('fork fallback rechecks consent after the native request fails', () => checkForkRevocation(lib));
