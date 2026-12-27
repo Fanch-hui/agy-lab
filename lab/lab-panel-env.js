@@ -50,7 +50,7 @@
       disabled: true,
       dataset: { testid: 'agy-lab-review-apply' },
     });
-    const reviewCard = el('section', { className: 'agy-lab-card', dataset: { testid: 'agy-lab-review-card' } },
+    const reviewCard = el('section', { className: 'agy-lab-card', hidden: true, dataset: { testid: 'agy-lab-review-card' } },
       el('div', { className: 'agy-lab-card-head' },
         el('h2', { className: 'agy-lab-card-title' }, txt('Orchestrator 定时复核', 'Orchestrator Scheduled Review'))),
       el('div', { className: 'agy-lab-row agy-lab-field' },
@@ -154,7 +154,7 @@
     function renderReviewControls() {
       const custom = reviewPreset.value === 'custom';
       reviewCustomRow.hidden = !custom;
-      if (!reviewState) {
+      if (!reviewState || reviewState.supported === false) {
         reviewPreset.disabled = true;
         reviewCustom.disabled = true;
         reviewApply.disabled = true;
@@ -168,8 +168,14 @@
 
     function renderReviewState(state) {
       if (destroyed || !state) return;
+      const supported = state.supported !== false;
+      reviewCard.hidden = !supported;
       reviewState = state;
       reviewStatus.textContent = '';
+      if (!supported) {
+        renderReviewControls();
+        return;
+      }
       const interval = String(state.interval);
       if (REVIEW_PRESETS.has(interval)) {
         reviewPreset.value = interval;
@@ -182,6 +188,7 @@
     }
 
     async function handleReviewApply() {
+      if (!reviewState || reviewState.supported === false) return;
       const chosen = selectedReviewInterval();
       if (chosen === null) {
         reviewStatus.textContent = txt('定时复核间隔需为 30 至 60 的整数。', 'Review interval must be an integer between 30 and 60.');
@@ -192,12 +199,12 @@
         renderReviewState(next);
         if (next.interval === 30) {
           reviewStatus.textContent = next.restarted
-            ? txt('已恢复官方默认 30 次并重启语言服务。', 'Restored official default 30 steps and restarted the language service.')
-            : txt('当前使用官方默认 30 次。', 'Using official default of 30 steps.');
+            ? txt('已保存官方默认 30 次，正在重启语言服务（SSH 远端需重启语言服务后生效）。', 'Saved the official default of 30 steps; restarting the language service (restart the remote language service for SSH).')
+            : txt('已保存官方默认 30 次，语言服务启动后生效（SSH 请重启远端语言服务）。', 'Saved the official default of 30 steps; takes effect when the language service starts (restart the remote language service for SSH).');
         } else {
           reviewStatus.textContent = next.restarted
-            ? txt(`已设为 ${next.interval} 次并重启语言服务。`, `Set to ${next.interval} steps and restarted the language service.`)
-            : txt(`当前使用 ${next.interval} 次。`, `Using ${next.interval} steps.`);
+            ? txt(`已保存：每 ${next.interval} 次执行复核一次，正在重启语言服务（SSH 远端需重启语言服务后生效）。`, `Saved: review every ${next.interval} steps; restarting the language service (restart the remote language service for SSH).`)
+            : txt(`已保存：每 ${next.interval} 次执行复核一次，语言服务启动后生效（SSH 请重启远端语言服务）。`, `Saved: review every ${next.interval} steps; takes effect when the language service starts (restart the remote language service for SSH).`);
         }
       }, reviewStatus);
     }
@@ -381,7 +388,11 @@
     async function refresh() {
       if (destroyed) return;
       await Promise.all([
-        api.orchestratorReview?.().then(renderReviewState, e => { if (!destroyed) reviewStatus.textContent = cleanError(e); }),
+        api.orchestratorReview?.().then(renderReviewState, e => {
+          if (destroyed) return;
+          reviewCard.hidden = false;
+          reviewStatus.textContent = cleanError(e);
+        }),
         api.proxyState().then(renderProxyState, e => { if (!destroyed) proxySummary.textContent = cleanError(e); }),
         api.historyMode().then(renderHistoryState, () => {}),
         api.mcpSyncMode().then(renderMcpSyncState, e => { if (!destroyed) mcpStatus.textContent = cleanError(e); }),

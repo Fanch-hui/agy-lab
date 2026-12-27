@@ -8,11 +8,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const FILE_NAME = 'orchestrator-review.json';
+const BUILD_INFO_NAME = 'build-info.json';
 const ENV_NAME = 'AGY_LAB_REVIEW_INTERVAL';
 const DEFAULT_INTERVAL = 30;
 const MIN_INTERVAL = 30;
 const MAX_INTERVAL = 60;
 const RECOMMENDED_INTERVAL = 45;
+let activeInterval = null;
 
 function normalizeInterval(value) {
   let n;
@@ -70,6 +72,19 @@ function writeReviewInterval(userDataDir, value) {
   return interval;
 }
 
+function supportsReviewInterval(labDir = __dirname) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(labDir, BUILD_INFO_NAME), 'utf8'));
+    return parsed?.orchestratorReview === true;
+  } catch {
+    return false;
+  }
+}
+
+function readLaunchReviewInterval(userDataDir, labDir = __dirname) {
+  return supportsReviewInterval(labDir) ? readReviewInterval(userDataDir) : DEFAULT_INTERVAL;
+}
+
 function reviewIntervalEnvValue(interval) {
   const normalized = normalizeInterval(interval);
   return normalized !== null && normalized > DEFAULT_INTERVAL ? String(normalized) : '';
@@ -77,13 +92,47 @@ function reviewIntervalEnvValue(interval) {
 
 // Applies the configured cadence to a child-process environment. At default 30 we
 // clear any inherited override (any casing) so the server keeps official behavior.
-function applyReviewIntervalEnv(env, userDataDir) {
-  const interval = readReviewInterval(userDataDir);
+function applyReviewIntervalEnv(env, userDataDir, labDir = __dirname) {
+  const interval = readLaunchReviewInterval(userDataDir, labDir);
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === ENV_NAME.toLowerCase()) delete env[key];
   }
   if (interval > DEFAULT_INTERVAL) env[ENV_NAME] = String(interval);
+  activeInterval = interval;
   return interval;
+}
+
+function reviewState(userDataDir, labDir = __dirname) {
+  const supported = supportsReviewInterval(labDir);
+  return {
+    supported,
+    interval: supported ? readReviewInterval(userDataDir) : DEFAULT_INTERVAL,
+    active: activeInterval,
+    defaultInterval: DEFAULT_INTERVAL,
+    minInterval: MIN_INTERVAL,
+    maxInterval: MAX_INTERVAL,
+    recommendedInterval: RECOMMENDED_INTERVAL,
+  };
+}
+
+async function saveReviewInterval(value, { userDataDir, restartWith, proxyRecovery = false, labDir = __dirname } = {}) {
+  const next = normalizeInterval(value);
+  if (next === null) throw new Error('定时复核间隔需为 30 至 60 的整数。');
+  if (!supportsReviewInterval(labDir)) throw new Error('当前构建不支持调整 Orchestrator 定时复核间隔。');
+  const prev = readReviewInterval(userDataDir);
+  if (next === prev) {
+    return { ...reviewState(userDataDir, labDir), restarted: false, changed: false };
+  }
+  let restarted = false;
+  if (proxyRecovery) {
+    writeReviewInterval(userDataDir, next);
+  } else {
+    restarted = Boolean(await restartWith(async wasRunning => {
+      writeReviewInterval(userDataDir, next);
+      return wasRunning;
+    }));
+  }
+  return { ...reviewState(userDataDir, labDir), restarted, changed: true };
 }
 
 module.exports = {
@@ -96,6 +145,10 @@ module.exports = {
   normalizeInterval,
   readReviewInterval,
   writeReviewInterval,
+  supportsReviewInterval,
+  readLaunchReviewInterval,
   reviewIntervalEnvValue,
   applyReviewIntervalEnv,
+  reviewState,
+  saveReviewInterval,
 };

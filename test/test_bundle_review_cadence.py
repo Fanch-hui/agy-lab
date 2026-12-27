@@ -1,3 +1,4 @@
+import json
 import struct
 import sys
 import tempfile
@@ -7,8 +8,11 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from bundle_gemini_env import MachOTextImage
-from bundle_login import PE64Image, PE_MACHINE_ARM64, PE_MACHINE_X64, _adrp_add_target
+from bundle_base import write_build_info
+from bundle_gemini_env import LAB_BLOCK, STORAGE_LAYOUTS, MachOTextImage
+from bundle_gemini_layouts import ARM64 as EXECUTOR_ARM64, X64 as EXECUTOR_X64
+from bundle_gemini_layouts import LAYOUTS as EXECUTOR_LAYOUTS
+from bundle_login import STORAGE_LITERALS, literal_block, PE64Image, PE_MACHINE_ARM64, PE_MACHINE_X64, _adrp_add_target
 from bundle_review_cadence import (
     ARM64_MISS,
     ARM64_MOD30,
@@ -149,6 +153,7 @@ class ReviewCadencePatchTest(unittest.TestCase):
                     data = make_elf(vaddr=0, filesz=0x1000)
                     if arch == "arm64":
                         struct.pack_into("<H", data, 18, 183)
+                    struct.pack_into("<H", data, 0x44, 5)  # PF_R | PF_X
                     data.extend(bytes(max(0, 0x1000 - len(data))))
                     mod30, envs = 0x200, 0x600
                     layout = ReviewCadenceLayout(mod30, envs, 0x800, 0x00)
@@ -194,6 +199,68 @@ class ReviewCadencePatchTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "occupied"):
                     patch_review_cadence(binary, *key)
             self.assertEqual(binary.read_bytes(), bytes(data))
+
+    def test_rejects_non_executable_review_cave_for_linux(self):
+        mod30, envs = 0x200, 0x600
+        key = ("linux", "fixture")
+        layout = ReviewCadenceLayout(mod30, envs, 0x800, 0x00)
+        for arch in ("arm64", "x64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                data = make_elf(vaddr=0, filesz=0x1000)
+                if arch == "arm64":
+                    struct.pack_into("<H", data, 18, 183)
+                data.extend(bytes(0x1000 - len(data)))
+                put_anchors(data, arch, mod30)
+                binary = Path(tmp) / "language_server"
+                binary.write_bytes(data)
+                with patch.dict(LAYOUTS, {(*key[:1], arch, key[1]): layout}):
+                    with self.assertRaisesRegex(ValueError, "executable"):
+                        patch_review_cadence(binary, "linux", arch, "fixture")
+                self.assertEqual(binary.read_bytes(), bytes(data))
+
+    def test_linux_review_caves_do_not_overlap_other_patch_regions(self):
+        for key, layout in LAYOUTS.items():
+            platform, arch, version = key
+            if platform != "linux" or layout.pad_rva is None:
+                continue
+            with self.subTest(key=key):
+                stub_size = ARM64_STUB_SIZE if arch == "arm64" else len(build_x64_stub(0, 0, 0))
+                review_region = (layout.pad_rva, layout.pad_rva + stub_size)
+                storage = STORAGE_LAYOUTS[(platform, arch)][version]
+                cave = storage.cave_offset if (platform, arch) == ("darwin", "arm64") else storage.cave_rva
+                active = {entry.literal for entry in storage.loads} | {entry.literal for entry in storage.pointers}
+                prefix, _ = literal_block(STORAGE_LITERALS, active)
+                storage_region = (cave, cave + len(prefix) + len(LAB_BLOCK))
+                executor_pad = EXECUTOR_LAYOUTS[key][0]
+                executor_size = len(EXECUTOR_ARM64) if arch == "arm64" else len(EXECUTOR_X64)
+                executor_region = (executor_pad, executor_pad + executor_size)
+                for name, (start, end) in (("login", storage_region), ("executor", executor_region)):
+                    overlap = review_region[0] < end and start < review_region[1]
+                    self.assertFalse(
+                        overlap,
+                        f"{key} review cave {review_region[0]:#x}..{review_region[1]:#x} "
+                        f"overlaps {name} {start:#x}..{end:#x}",
+                    )
+
+    def test_build_info_records_review_capability_from_registered_layouts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app_root = Path(tmp)
+            (app_root / "dist" / "lab").mkdir(parents=True)
+            for version, expected in (("2.40.0", False), ("2.43.1", True)):
+                for platform in ("darwin", "win32", "linux"):
+                    with self.subTest(platform=platform, version=version):
+                        write_build_info(
+                            app_root,
+                            antigravity_version=version,
+                            platform_name=platform,
+                            arch="arm64",
+                            electron_version="44.9.1",
+                            ssh=False,
+                            wsl=False,
+                            google_import=False,
+                        )
+                        info = json.loads((app_root / "dist" / "lab" / "build-info.json").read_text(encoding="utf-8"))
+                        self.assertIs(info["orchestratorReview"], expected)
 
     def test_unsupported_older_versions_are_noop(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -26,7 +26,6 @@ for rel in GEMINI.md skills config/skills; do
 done`;
 
 const FORWARDED_AUTH_APP = 'ANTIGRAVITY_AUTH_SUCCESS_APP/u';
-const FORWARDED_REVIEW_INTERVAL = 'AGY_LAB_REVIEW_INTERVAL/u';
 let warnedUnreachable = false;
 let active = false;
 
@@ -57,9 +56,6 @@ function forwardEnv(env) {
   const key = Object.keys(env).find(name => name.toLowerCase() === 'wslenv') || 'WSLENV';
   const entries = (env[key] || '').split(':').filter(Boolean);
   if (!entries.includes(FORWARDED_AUTH_APP)) entries.push(FORWARDED_AUTH_APP);
-  if (String(env.AGY_LAB_REVIEW_INTERVAL || '').length > 0 && !entries.includes(FORWARDED_REVIEW_INTERVAL)) {
-    entries.push(FORWARDED_REVIEW_INTERVAL);
-  }
   env[key] = entries.join(':');
 }
 

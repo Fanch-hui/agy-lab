@@ -31,9 +31,9 @@ test('forwardEnv appends without clobbering or duplicating entries', () => {
 
   const reviewed = { AGY_LAB_REVIEW_INTERVAL: '45' };
   forwardEnv(reviewed);
-  assert.equal(reviewed.WSLENV, `${forwarded}:AGY_LAB_REVIEW_INTERVAL/u`);
+  assert.equal(reviewed.WSLENV, forwarded);
   forwardEnv(reviewed);
-  assert.equal(reviewed.WSLENV, `${forwarded}:AGY_LAB_REVIEW_INTERVAL/u`);
+  assert.equal(reviewed.WSLENV, forwarded);
 });
 
 test('forwardEnv leaves the existing WSL proxy configuration intact', () => {

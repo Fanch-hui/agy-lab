@@ -378,6 +378,11 @@ def patch_review_cadence(binary_path, platform: str, arch: str, version: str) ->
             if layout.pad_rva % 4:
                 raise ValueError("pad_rva must be 4-byte aligned")
             code = build_stub(layout.pad_rva, layout.mod30_rva, layout.envs_rva)
+            if platform == "linux":
+                pad_end = layout.pad_rva + len(code)
+                if not any(vaddr <= layout.pad_rva and pad_end <= vaddr + filesz
+                           for vaddr, _, filesz in image.executable_segments):
+                    raise ValueError(f"review cadence pad at {layout.pad_rva:#x} is outside an executable segment")
             if image.read_rva(layout.pad_rva, len(code)) != bytes([layout.empty_byte]) * len(code):
                 raise ValueError(f"review cadence pad at {layout.pad_rva:#x} is occupied")
             image.write_rva(layout.pad_rva, code)

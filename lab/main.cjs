@@ -54,7 +54,6 @@ const showErrorExport = require('./error-export.cjs').installErrorExport();
 const settingsFile = path.join(__dirname, 'connections.html');
 let settingsWindow;
 let proxyRecovery = false;
-let activeReviewInterval;
 let pendingTest;
 let pendingSignIn;
 const siwc = require('./siwc.cjs');
@@ -288,41 +287,18 @@ register('set-subagent-models', input => {
   broadcastUiEvent('agy-lab:subagent-models-changed', policy);
   return { policy, availableModels: require('./cloud-desktop.cjs').availableSubagentModels() };
 });
-function reviewState(userData) {
-  if (activeReviewInterval === undefined) activeReviewInterval = orchestratorReview.readReviewInterval(userData);
-  return {
-    interval: orchestratorReview.readReviewInterval(userData),
-    active: activeReviewInterval,
-    defaultInterval: orchestratorReview.DEFAULT_INTERVAL,
-    minInterval: orchestratorReview.MIN_INTERVAL,
-    maxInterval: orchestratorReview.MAX_INTERVAL,
-    recommendedInterval: orchestratorReview.RECOMMENDED_INTERVAL,
-  };
-}
-register('orchestrator-review', () => reviewState(app.getPath('userData')));
+register('orchestrator-review', () => orchestratorReview.reviewState(app.getPath('userData')));
 register('set-orchestrator-review', async value => {
-  const next = orchestratorReview.normalizeInterval(value);
-  if (next === null) throw new Error('定时复核间隔需为 30 至 60 的整数。');
-  const userData = app.getPath('userData');
-  const prev = orchestratorReview.readReviewInterval(userData);
-  if (proxyRecovery) {
-    orchestratorReview.writeReviewInterval(userData, next);
-    activeReviewInterval = next;
-    const state = reviewState(userData);
-    broadcastUiEvent('agy-lab:orchestrator-review-changed', state);
-    return { ...state, restarted: false };
-  }
-  if (activeReviewInterval === undefined) activeReviewInterval = prev;
-  if (next === prev && activeReviewInterval === next) {
-    return { ...reviewState(userData), restarted: false };
-  }
-  await restarter.restartWith(() => {
-    orchestratorReview.writeReviewInterval(userData, next);
-    activeReviewInterval = next;
+  const result = await orchestratorReview.saveReviewInterval(value, {
+    userDataDir: app.getPath('userData'),
+    proxyRecovery,
+    restartWith: proxyRecovery ? undefined : restarter.restartWith,
   });
-  const state = reviewState(userData);
-  broadcastUiEvent('agy-lab:orchestrator-review-changed', state);
-  return { ...state, restarted: true };
+  if (result.changed) {
+    const { changed, restarted, ...state } = result;
+    broadcastUiEvent('agy-lab:orchestrator-review-changed', state);
+  }
+  return result;
 });
 async function saveProxy(input, { onlyRestartIfChanged = false } = {}) {
   const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery, onlyRestartIfChanged });
