@@ -972,7 +972,7 @@ new file mode 100644
 index 0000000..45ecd34
 --- /dev/null
 +++ agy-context-speed/sidecars/monitor/lab-speed-core.mjs
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,189 @@
 +// Shared with the standalone Context & Speed patch; keep that embedded copy in sync.
 +export const SPEED_SAMPLE = 20;
 +export const MIN_STREAM_MS = 500;
@@ -1034,6 +1034,10 @@ index 0000000..45ecd34
 +
 +function median(values) {
 +  return values.length ? quantile([...values].sort((a, b) => a - b), 0.5) : null;
++}
++
++function mean(values) {
++  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
 +}
 +
 +function isTailBurst(m) {
@@ -1138,7 +1142,7 @@ index 0000000..45ecd34
 +    return { ...item, usedDurationMs, tps: round(item.out * 1000 / usedDurationMs) };
 +  });
 +  const tps = sample.length
-+    ? round(median(sample.map(item => item.out * 1000 / item.usedDurationMs)))
++    ? round((streaming ? mean : median)(sample.map(item => item.out * 1000 / item.usedDurationMs)))
 +    : null;
 +  if (!streaming && sample.length) peak = Math.max(...sample.map(item => item.tps));
 +  const last = calls.at(-1);
