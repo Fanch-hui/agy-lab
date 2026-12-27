@@ -408,6 +408,10 @@ exports.languageServerProxyEnv = async ({ env, cloudEndpoint }) => {
 };
 exports.applyEnv = (env, descriptor) => Object.assign(env, descriptor.env);
 """, encoding="utf-8")
+            (runtime / "lab" / "orchestrator-review.cjs").write_text(
+                "exports.applyReviewIntervalEnv = (env, userData) => {"
+                " delete env.AGY_LAB_REVIEW_INTERVAL; return 30; };", encoding="utf-8",
+            )
             (runtime / "lab" / "wsl.cjs").write_text("""
 exports.sessions = [];
 exports.prepareServer = async (...requested) => {

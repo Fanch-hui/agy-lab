@@ -135,11 +135,12 @@ LAB_PRELOAD_SNIPPET = f"""
         'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'history-mode', 'set-history-mode',
         'subagent-models', 'set-subagent-models',
+        'orchestrator-review', 'set-orchestrator-review',
         'proxy-state', 'set-proxy', 'refresh-proxy',
         'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
         'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
     ]);
-    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed', 'open-panel']);
+    const EVENTS = new Set(['google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed', 'orchestrator-review-changed', 'open-panel']);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{
         invoke(command, ...args) {{
             if (!isLoopbackHttps() || !COMMANDS.has(command)) {{
@@ -438,7 +439,8 @@ def patch_language_server(app_root, *, wsl_nat=False):
             source,
             "        const env = { ...process.env, ...loginShellEnv };",
             f"""        const env = labLaunchEnv ?? {{ ...process.env, ...loginShellEnv }};
-        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = '{AUTH_SUCCESS_APP}';""",
+        env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = '{AUTH_SUCCESS_APP}';
+        require('./lab/orchestrator-review.cjs').applyReviewIntervalEnv(env, require('electron').app.getPath('userData'));""",
             "language-server environment",
         )
         source = replace_once(
