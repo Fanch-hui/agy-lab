@@ -50,6 +50,20 @@ function isClaudeAdaptiveModel(model) {
   return /^claude-(?:(?:opus|sonnet|haiku)-(?:[5-9]|4[.-][6-9])|(?:[5-9]|4[.-][6-9])[.-](?:opus|sonnet|haiku))/.test(normalizedModelName(model));
 }
 
+function claudeOutputTokens(model) {
+  const name = normalizedModelName(model);
+  if (/^claude-3[-.]5(?:[-.]|$)/.test(name)) return 8192;
+  if (/^claude-3(?:[-.]0)?-(?:opus|sonnet|haiku)(?:[-.]|$)/.test(name)) return 4096;
+  if (/^claude-(?:opus-(?:4[.-][6-9]|[5-9])|(?:4[.-][6-9]|[5-9])[.-]opus|(?:sonnet|haiku)-(?:4[.-][7-9]|[5-9])|(?:4[.-][7-9]|[5-9])[.-](?:sonnet|haiku))(?:[-.]|$)/.test(name)) {
+    return 128000;
+  }
+  if (/^claude-(?:3[.-]7|(?:sonnet|haiku)-4|4(?:[.-]\d+)?[.-](?:sonnet|haiku)|opus-4[.-][2-5]|4[.-][2-5][.-]opus)(?:[-.]|$)/.test(name)) {
+    return 64000;
+  }
+  if (/^claude-(?:opus-4|4(?:[.-][01])?[.-]opus)(?:[-.]|$)/.test(name)) return 32000;
+  return undefined;
+}
+
 function geminiModelName(model) {
   return normalizedModelName(model).replace(/^models\//, '');
 }
@@ -150,5 +164,5 @@ function usesGemini(connection) {
 
 module.exports = {
   WIRE_APIS, effortsFor, usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, wireApiChoosable,
-  isOpenAIModel, isDeepSeekModel, isClaudeModel, isClaudeAdaptiveModel, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
+  isOpenAIModel, isDeepSeekModel, isClaudeModel, isClaudeAdaptiveModel, claudeOutputTokens, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
 };

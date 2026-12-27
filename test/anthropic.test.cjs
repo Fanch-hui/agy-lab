@@ -92,6 +92,7 @@ test('maps thinking effort for adaptive Claude and legacy budget Claude, and enf
   const base = { baseUrl: 'https://api.anthropic.com', wireApi: 'anthropic' };
   const adaptive = requestFor({ ...base, model: 'claude-sonnet-4-5' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'high');
   assert.deepEqual(adaptive.thinking, { type: 'enabled', budget_tokens: 24576 });
+  assert.equal(adaptive.max_tokens, 64000);
 
   const claude47 = requestFor({ ...base, model: 'claude-sonnet-4-7' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'xhigh');
   assert.deepEqual(claude47.thinking, { type: 'adaptive', display: 'summarized' });
@@ -99,6 +100,20 @@ test('maps thinking effort for adaptive Claude and legacy budget Claude, and enf
 
   const claude46 = requestFor({ ...base, model: 'claude-opus-4-6' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'xhigh');
   assert.deepEqual(claude46.output_config, { effort: 'high' });
+  assert.equal(claude46.max_tokens, 128000);
+
+  const claude45Max = requestFor({ ...base, model: 'claude-sonnet-4-5' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'max');
+  assert.equal(claude45Max.max_tokens, 64000);
+  assert.deepEqual(claude45Max.thinking, { type: 'enabled', budget_tokens: 49152 });
+
+  const claude41 = requestFor({ ...base, model: 'claude-opus-4-1' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] }, 'high');
+  assert.equal(claude41.max_tokens, 32000);
+
+  const claude35 = requestFor({ ...base, model: 'claude-3-5-sonnet-20241022' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] });
+  assert.equal(claude35.max_tokens, 8192);
+
+  const claude3 = requestFor({ ...base, model: 'claude-3-opus' }, { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] });
+  assert.equal(claude3.max_tokens, 4096);
 
   const request = {
     contents: [{ role: 'user', parts: [{ text: 'call tool' }] }],

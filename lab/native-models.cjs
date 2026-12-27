@@ -5,7 +5,7 @@
 // are persisted so the same selection keeps its enum across restarts.
 const { OPENAI_ICON_DETAILS, iconDetailsFor } = require('./native-model-icons.cjs');
 const { SlotTable, placeholderNumber } = require('./native-model-slots.cjs');
-const { effortsFor } = require('./reasoning.cjs');
+const { effortsFor, claudeOutputTokens } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
 const {
   HOST_OUTPUT_RESERVE, MAX_CONTEXT_TOKENS, executionLimit, executionWindows, plannerLimits,
@@ -49,18 +49,25 @@ const GPT_OUTPUT_TOKENS = 128000;
 const REASONING_OUTPUT_TOKENS = 65536;
 
 function outputTokensFor(connection, contextTokens) {
-  const name = String(connection.model || '').toLowerCase().split('/').pop();
-  if (connection.wireApi === 'anthropic') {
-    if (/^claude-3[-.]5(?:[-.]|$)/.test(name)) return Math.min(8192, Math.floor(contextTokens / 2));
-    if (/^claude-3(?:[-.]0)?-(?:opus|sonnet|haiku)(?:[-.]|$)/.test(name)) {
-      return Math.min(4096, Math.floor(contextTokens / 2));
-    }
+  let limit;
+  const reported = connection.providerOutputTokens;
+  if (Number.isSafeInteger(reported) && reported >= 1024 && reported <= 1000000) {
+    limit = reported;
+  } else {
+    limit = claudeOutputTokens(connection.model);
   }
-  const geminiName = name.replace(/^models\//, '');
-  let limit = OUTPUT_TOKENS;
-  if (/^gpt-([5-9]|\d{2,})(?:[-._]|$)/.test(name)) limit = GPT_OUTPUT_TOKENS;
-  else if (/^deepseek-(?:flash|v4)/.test(name) || /^gemini-(?:2\.5|(?:[3-9]|\d{2,})(?:\.\d+)?|helium)(?:-|$)/.test(geminiName)) {
-    limit = REASONING_OUTPUT_TOKENS;
+  if (limit === undefined) {
+    const name = String(connection.model || '').toLowerCase().split('/').pop().replace(/^models\//, '');
+    if (/^gpt-([5-9]|\d{2,})(?:[-._]|$)/.test(name)) limit = GPT_OUTPUT_TOKENS;
+    else if (/^o(?:3|4-mini)(?:[-._]|$)/.test(name)) limit = 100000;
+    else if (/^deepseek-(?:flash|v4)/.test(name) || /^gemini-(?:2\.5|(?:[3-9]|\d{2,})(?:\.\d+)?|helium)(?:-|$)/.test(name) ||
+        /^glm-5(?:\.|$|-)/.test(name) || /^kimi-k3(?:[-._]|$)/.test(name) || /^qwen(?:3\.8|4)(?:[-._]|$)/.test(name) ||
+        /^minimax-m3(?:\.|$|-)/.test(name) || /^grok-(?:4\.[5-9]|[5-9])(?:[-._]|$)/.test(name) ||
+        /^doubao-seed-(?:2|evolving)/.test(name)) {
+      limit = REASONING_OUTPUT_TOKENS;
+    } else {
+      limit = OUTPUT_TOKENS;
+    }
   }
   return Math.min(limit, Math.floor(contextTokens / 2));
 }

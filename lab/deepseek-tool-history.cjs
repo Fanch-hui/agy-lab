@@ -86,9 +86,8 @@ function createDeepSeekToolHistory() {
         usesAnthropic(connection) || usesGemini(connection)) return;
     const deepSeek = isDeepSeekModel(connection.model);
     const responses = usesResponses(connection, request, effort);
-    const endpointKey = responses
-      ? digest(connection.id || '', connection.baseUrl || '', connection.model || '', 'responses') : '';
-    const proactive = deepSeek && (!responses || isOfficialDeepSeek(connection) || requiredBridge.has(endpointKey));
+    const endpointKey = digest(connection.id || '', connection.baseUrl || '', connection.model || '', responses ? 'responses' : 'chat');
+    const proactive = (deepSeek && (!responses || isOfficialDeepSeek(connection))) || requiredBridge.has(endpointKey);
     const key = call => digest(scope, responses ? 'responses' : 'chat', call.id);
     const { results, callIndex } = trailingResults(request.contents);
     // Third-party Responses relays often accept stateless function_call_output turns without
@@ -102,7 +101,6 @@ function createDeepSeekToolHistory() {
     return {
       request: foreign ? continueFromResults(request) : request,
       remember(chunk) {
-        if (!deepSeek) return;
         for (const candidate of chunk.candidates || []) {
           for (const { functionCall } of candidate.content?.parts || []) {
             if (!functionCall?.id) continue;
@@ -116,7 +114,7 @@ function createDeepSeekToolHistory() {
       recover(current, error, status) {
         // Only the unchanged first continuation can lose previously known state.
         if (current !== request || !results.length || !missingReasoning(error, status)) return;
-        if (deepSeek && responses) rememberRequiredBridge(endpointKey);
+        rememberRequiredBridge(endpointKey);
         return continueFromResults(request);
       },
     };

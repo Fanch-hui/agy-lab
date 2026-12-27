@@ -65,8 +65,8 @@ function signatureFrom(signature, { allowPlainReasoning = false } = {}) {
 }
 
 // OpenAI's own endpoints return only these item types and always encrypt reasoning. Other
-// providers may add item types of their own; compatible DeepSeek Responses endpoints may
-// send plain reasoning that can be preserved and replayed.
+// providers may add item types of their own; compatible Responses endpoints may send plain
+// reasoning that can be preserved and replayed.
 function toolParts(output, openai, { allowPlainReasoning = false } = {}) {
   const parts = [];
   let prefix = [];

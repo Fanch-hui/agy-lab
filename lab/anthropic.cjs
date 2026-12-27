@@ -7,7 +7,7 @@ const {
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory, parseDataImageUrl, isPlainObject,
 } = require('./provider-wire.cjs');
 const { orderedJsonValue } = require('./canonical-json.cjs');
-const { isClaudeAdaptiveModel } = require('./reasoning.cjs');
+const { isClaudeAdaptiveModel, claudeOutputTokens } = require('./reasoning.cjs');
 const { readAnthropic, anthropicSignatureFrom } = require('./anthropic-output.cjs');
 
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -28,10 +28,7 @@ function normalizedModel(model) {
 }
 
 function defaultMaxTokens(model) {
-  const name = normalizedModel(model);
-  if (/^claude-3[-.]5(?:[-.]|$)/.test(name)) return 8192;
-  if (/^claude-3(?:[-.]0)?-(?:opus|sonnet|haiku)(?:[-.]|$)/.test(name)) return 4096;
-  return 16384;
+  return claudeOutputTokens(model) ?? 32768;
 }
 
 function isClaude46(model) {

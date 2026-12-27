@@ -117,7 +117,7 @@ test('streams tool calls and replays encrypted reasoning with tool results', asy
   assert.equal(received[0].path, '/v1/responses');
   assert.equal(received[0].authorization, 'Bearer provider-key');
   assert.equal(received[0].googleKey, undefined);
-  assert.deepEqual(received[0].payload.reasoning, { effort: 'high' });
+  assert.deepEqual(received[0].payload.reasoning, { effort: 'high', summary: 'auto' });
   assert.equal(received[0].payload.store, false);
   assert.equal(received[0].payload.parallel_tool_calls, undefined);
   assert.equal(received[0].payload.tools[0].parameters.properties.path.type, 'string');
@@ -716,7 +716,8 @@ test('replays compatible Responses history when the host omits or rewrites comme
   contents.push({ role: 'model', parts: [{ text: '宿主保留的说明。' }, secondPart] }, readResult('file B'));
   await send();
 
-  assert.deepEqual(received[1].input, [{ role: 'user', content: 'Read the files.' }, first, providerResult(1, 'file A')]);
+  const plainReasoning = { id: 'rs_plain', type: 'reasoning', content: [{ type: 'reasoning_text', text: '想一想' }] };
+  assert.deepEqual(received[1].input, [{ role: 'user', content: 'Read the files.' }, plainReasoning, first, providerResult(1, 'file A')]);
   assert.deepEqual(received[2].input, [
     ...received[1].input, { role: 'assistant', content: '宿主保留的说明。' }, second, providerResult(2, 'file B'),
   ]);
@@ -749,10 +750,15 @@ test('states host updates to compatible providers as a user message and sends pr
   const opencodeNone = requestFor({ baseUrl: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash', wireApi: 'responses' }, request, 'none', update);
   const nonOpenAiHigh = requestFor({ model: 'glm-5.3', wireApi: 'responses' }, request, 'high', update);
   assert.deepEqual(relayOpenAiHigh.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(relayOpenAiHigh.reasoning, { effort: 'high', summary: 'auto' });
   assert.equal(relayOpenAiNone.include, undefined);
   assert.deepEqual(opencodeHigh.include, ['reasoning.encrypted_content']);
   assert.equal(opencodeNone.include, undefined);
-  assert.equal(nonOpenAiHigh.include, undefined);
+  assert.deepEqual(nonOpenAiHigh.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(nonOpenAiHigh.reasoning, { effort: 'high' });
+  const officialHigh = requestFor({ baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' }, request, 'high', update);
+  assert.deepEqual(officialHigh.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(officialHigh.reasoning, { effort: 'high', summary: 'auto' });
 });
 
 function responsesSse(output) {
@@ -813,13 +819,13 @@ test('replays plain reasoning for compatible DeepSeek Responses and keeps offici
     }), /encrypted reasoning/i);
   }
 
-  // Generic compatible relays without DeepSeek keep dropping plain reasoning.
+  // Generic compatible relays now preserve and replay plain reasoning across tool turns.
   const genericSent = [];
   mockUpstream(context, async (_url, options) => {
     genericSent.push(JSON.parse(options.body));
     if (genericSent.length === 1) {
       return responsesSse([
-        { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'ignore me' }] },
+        { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'preserve me' }] },
         { type: 'function_call', call_id: 'call_generic', name: 'read_file', arguments: '{}' },
       ]);
     }
@@ -834,7 +840,9 @@ test('replays plain reasoning for compatible DeepSeek Responses and keeps offici
     { role: 'model', parts: [genericCall] },
     { role: 'model', parts: [{ functionResponse: { name: 'read_file', response: { output: 'ok' } } }] },
   ] }, onChunk() {} });
-  assert.equal(genericSent[1].input.some(item => item.type === 'reasoning'), false);
+  assert.deepEqual(genericSent[1].input.find(item => item.type === 'reasoning'), {
+    type: 'reasoning', content: [{ type: 'reasoning_text', text: 'preserve me' }],
+  });
 });
 
 test('subscription requests auto reasoning summaries when enabled and downgrade once for unsupported accounts', async context => {
@@ -907,6 +915,56 @@ test('subscription requests auto reasoning summaries when enabled and downgrade 
   await generateResponses({ connection: unrelatedConn, request, reasoningEffort: 'high', onChunk() {} });
   assert.equal(sent.length, 2);
   assert.deepEqual(sent[1].reasoning, { effort: 'high', summary: 'auto' });
+});
+
+test('downgrades unsupported include and reasoning.summary once per endpoint and remembers them', async context => {
+  const sent = [];
+  mockUpstream(context, async (_url, options) => {
+    const payload = JSON.parse(options.body);
+    sent.push(payload);
+    if (payload.include) {
+      return Response.json({
+        error: { message: 'Invalid parameter: include is not supported for this endpoint', type: 'invalid_request_error' },
+      }, { status: 400 });
+    }
+    if (payload.reasoning?.summary) {
+      return Response.json({
+        error: { message: 'Your organization must be verified to use reasoning.summary', type: 'invalid_request_error' },
+      }, { status: 400 });
+    }
+    return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }]);
+  });
+  const request = { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] };
+
+  // Compatible OpenAI-family relay rejects include first, then summary: degrades both and remembers.
+  const relayOpenAi = {
+    id: 'downgrade-relay', baseUrl: 'https://relay.example/v1', model: 'gpt-6.2-sol', wireApi: 'responses',
+  };
+  await generateResponses({ connection: relayOpenAi, request, reasoningEffort: 'high', onChunk() {} });
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+  assert.deepEqual(sent[0].reasoning, { effort: 'high', summary: 'auto' });
+  assert.equal(sent[1].include, undefined);
+  assert.deepEqual(sent[1].reasoning, { effort: 'high', summary: 'auto' });
+  assert.equal(sent[2].include, undefined);
+  assert.deepEqual(sent[2].reasoning, { effort: 'high' });
+
+  // Second call remembers both downgrades without retrying.
+  sent.length = 0;
+  await generateResponses({ connection: relayOpenAi, request, reasoningEffort: 'high', onChunk() {} });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].include, undefined);
+  assert.deepEqual(sent[0].reasoning, { effort: 'high' });
+
+  // A different compatible relay still sends include and retains its non-OpenAI reasoning shape.
+  sent.length = 0;
+  const otherRelay = { id: 'other-relay', baseUrl: 'https://other.example/v1', model: 'glm-5.3', wireApi: 'responses' };
+  await generateResponses({ connection: otherRelay, request, reasoningEffort: 'high', onChunk() {} });
+  assert.equal(sent.length, 2);
+  assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+  assert.deepEqual(sent[0].reasoning, { effort: 'high' });
+  assert.equal(sent[1].include, undefined);
+  assert.deepEqual(sent[1].reasoning, { effort: 'high' });
 });
 
 test('retries SSE response.failed server_error before output and preserves detail after partial output', { timeout: 2000 }, async t => {

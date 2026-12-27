@@ -700,7 +700,7 @@ test('DeepSeek Responses replays encrypted reasoning after restart and bridges o
   }
 });
 
-test('other OpenAI-compatible chat/responses models do not pre-bridge but recover once on explicit missing reasoning 400', async context => {
+test('compatible non-DeepSeek models skill-bridge foreign handoffs after a missing reasoning 400 and isolate own tool calls', async context => {
   const sent = [];
   let mode = 'ok';
   let unrelated400 = false;
@@ -749,6 +749,12 @@ test('other OpenAI-compatible chat/responses models do not pre-bridge but recove
   assert.equal(recovered.stats.generations, 2);
   assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'user', content: prompt });
 
+  // Subsequent foreign handoffs proactively bridge without another 400.
+  const afterRecovered = await chatClient.send(history, 's', 'max');
+  assert.equal(afterRecovered.response.status, 200);
+  assert.equal(afterRecovered.stats.postAttempts, 1);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1), { role: 'user', content: prompt });
+
   // Unrelated 400 errors do not retry.
   unrelated400 = true;
   const unrelated = await chatClient.send(history, 's', 'max');
@@ -756,6 +762,17 @@ test('other OpenAI-compatible chat/responses models do not pre-bridge but recove
   assert.equal(unrelated.stats.postAttempts, 1);
   assert.equal(unrelated.stats.generations, 1);
   unrelated400 = false;
+
+  // Own tool calls on the learned endpoint are still recognized and not bridged.
+  const ownHistory = [
+    user,
+    { role: 'model', parts: [{ functionCall: { id: 'own-a', name: 'read_file', args: {} }, thoughtSignature: chatReasoningSignatureFor('own thinking') }] },
+    { role: 'model', parts: [{ functionResponse: { id: 'own-a', name: 'read_file', response: { output: 'ok' } } }] },
+  ];
+  const ownTurn = await chatClient.send(ownHistory, 's', 'max');
+  assert.equal(ownTurn.response.status, 200);
+  assert.equal(ownTurn.stats.postAttempts, 1);
+  assert.deepEqual(sent.at(-1).body.messages.at(-1).role, 'tool');
 
   const responsesModel = {
     id: '0f1e2d3c-4b5a-4968-8776-655443322111', model: 'ep-20260301-abc',
@@ -767,6 +784,13 @@ test('other OpenAI-compatible chat/responses models do not pre-bridge but recove
   assert.equal(respRecovered.response.status, 200);
   assert.equal(respRecovered.stats.postAttempts, 2);
   assert.equal(respRecovered.stats.generations, 2);
+  assert.deepEqual(sent.at(-1).body.input.at(-1), { role: 'user', content: prompt });
+
+  // Subsequent Responses handoff on the same model bridges proactively too.
+  mode = 'ok';
+  const respProactive = await responsesClient.send(history, 's', 'max');
+  assert.equal(respProactive.response.status, 200);
+  assert.equal(respProactive.stats.postAttempts, 1);
   assert.deepEqual(sent.at(-1).body.input.at(-1), { role: 'user', content: prompt });
 });
 
