@@ -274,8 +274,18 @@ function contextTokensOf(value) {
   return Number.isInteger(number) && number >= MIN_CONTEXT_TOKENS && number <= MAX_CONTEXT_TOKENS ? number : undefined;
 }
 
+// New models default to DEFAULT_CONTEXT_TOKENS (512K) and only cap downward when
+// the provider's reported maximum context window is smaller than 512K.
+function initialContextTokens(details) {
+  const ceiling = [details?.providerContextTokens, details?.contextTokens].find(
+    value => Number.isSafeInteger(value) && value > 0,
+  );
+  const valid = contextTokensOf(ceiling);
+  return valid && valid < DEFAULT_CONTEXT_TOKENS ? valid : undefined;
+}
+
 module.exports = {
   DEFAULT_CONTEXT_TOKENS, MODEL_PREFIX, OPENAI_ICON_DETAILS,
   ORCHESTRATOR_EXEC_PREFIX, SUPPORTED_MIME_TYPES, SlotTable, connectionLabel, contextTokensOf, groupsFor, iconDetailsFor,
-  injectCatalogue, resolveVariant, skippedLevels, variantsFor,
+  injectCatalogue, initialContextTokens, resolveVariant, skippedLevels, variantsFor,
 };
