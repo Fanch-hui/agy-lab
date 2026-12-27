@@ -87,6 +87,7 @@ function withProviderDetails(error, response, body, apiKey, diagnostics = []) {
   return Object.assign(new ModelProviderError([message, ...extras].join(' · ')), {
     code: error.code,
     ...(providerParam && { providerParam }),
+    ...(description && { hasProviderMessage: true }),
     ...(error.syscall && { syscall: error.syscall }),
     ...(error.cause && { cause: error.cause }),
     ...(error.transientStream === true && { transientStream: true }),

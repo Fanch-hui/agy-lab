@@ -42,17 +42,22 @@ function rememberUnsupported(scopes, scope) {
 function downgradableCapability(error, status, { includeSummary, includeEncrypted }) {
   if (status !== 400) return undefined;
   const param = error?.providerParam;
-  if (param) {
+  if (param && param !== 'reasoning') {
     if (includeEncrypted && /^include(?:\[\d+\]|\.\d+)?$/i.test(param)) return 'include';
     if (includeSummary && param === 'reasoning.summary') return 'summary';
     return undefined;
   }
+  // The subscription API can reject the optional summary with only a capability code.
+  if (includeSummary && !param && !error?.hasProviderMessage &&
+      error?.code === 'subscription_sharing_unsupported_capability') return 'summary';
   const message = error?.message || '';
   if (!/unsupported|not supported|unknown|unrecognized|invalid parameter|not allowed|must be verified|extra inputs are not permitted/i.test(message)) {
     return undefined;
   }
-  if (includeSummary && /\breasoning\.summary\b/i.test(message)) return 'summary';
-  if (includeEncrypted && /\binclude\b/i.test(message)) {
+  if (includeSummary && /\breasoning(?:\.|\s+)summar(?:y|ies)\b/i.test(message)) return 'summary';
+  if (param === 'reasoning' || !includeEncrypted) return undefined;
+  if (/\breasoning\.encrypted_content\b/i.test(message)) return 'include';
+  if (/\binclude\b/i.test(message)) {
     const namedField = /\b(?:parameter|field|argument|key|unsupported|unknown|unrecognized)[:\s'"`]+include\b/i;
     const rejectedField = /\binclude\b['"`\s:]*(?:is |was )?(?:not supported|unsupported|not allowed|unknown|unrecognized|extra inputs are not permitted)/i;
     if (namedField.test(message) || rejectedField.test(message)) return 'include';

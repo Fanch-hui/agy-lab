@@ -1398,6 +1398,8 @@ test('does not retry unrelated Responses parameter errors or input validation er
   const connection = { baseUrl: 'https://unrelated.example/v1', model: 'gpt-5', wireApi: 'responses' };
   for (problem of [
     { code: 'unsupported_parameter', param: 'temperature', message: 'Unsupported parameter: temperature' },
+    { param: 'reasoning', message: 'Unsupported reasoning effort' },
+    { param: 'temperature', message: 'Unsupported parameter with reasoning summaries' },
     { message: 'Input must include a valid summary' },
     { message: 'Unsupported tool. Please include a valid tool definition.' },
     { param: 'input[0].encrypted_content', message: 'Invalid encrypted_content' },
@@ -1406,4 +1408,49 @@ test('does not retry unrelated Responses parameter errors or input validation er
     await assert.rejects(generateResponses({ connection, request: {}, reasoningEffort: 'high', onChunk() {} }), /HTTP 400/);
     assert.equal(posts, 1);
   }
+});
+
+const summaryRelay = { baseUrl: 'https://summary.example/v1', wireApi: 'responses' };
+const sharingCode = 'subscription_sharing_unsupported_capability';
+for (const [name, endpoint, problem, removed] of [
+  ['organization verification', { baseUrl: 'https://api.openai.com/v1' },
+    { code: 'unsupported_value', param: null, message: 'Your organization must be verified to generate reasoning summaries.' }, 'summary'],
+  ['parent reasoning parameter', summaryRelay,
+    { param: 'reasoning', message: 'Unsupported parameter: reasoning.summary' }, 'summary'],
+  ['encrypted content value', summaryRelay,
+    { param: null, message: "Unsupported value: 'reasoning.encrypted_content'" }, 'include'],
+  ['subscription capability code alone', { authType: 'siwc', siwcAccountId: 'code-only' },
+    { code: sharingCode }, 'summary'],
+]) {
+  test(`retries only the rejected Responses field and remembers it for ${name}`, async context => {
+    const sent = [];
+    mockUpstream(context, async (_url, options) => {
+      sent.push(JSON.parse(options.body));
+      if (sent.length === 1) return Response.json({ error: problem }, { status: 400 });
+      return responsesSse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'OK' }] }]);
+    });
+    const connection = { ...endpoint, id: name, model: 'gpt-5' };
+    const request = { tools: [{ functionDeclarations: [{ name: 'inspect' }] }] };
+    const send = () => generateResponses({ connection, request, reasoningEffort: 'high', onChunk() {} });
+    await send();
+    await send();
+    assert.equal(sent.length, 3);
+    assert.equal(sent[0].reasoning.summary, 'auto');
+    assert.deepEqual(sent[0].include, ['reasoning.encrypted_content']);
+    const expected = structuredClone(sent[0]);
+    if (removed === 'summary') delete expected.reasoning.summary;
+    else delete expected.include;
+    assert.deepEqual(sent.slice(1), [expected, expected]);
+  });
+}
+
+test('does not remove subscription summaries for a different rejected capability', async context => {
+  let posts = 0;
+  mockUpstream(context, async () => {
+    posts++;
+    return Response.json({ error: { code: sharingCode, message: 'Unsupported tool type' } }, { status: 400 });
+  });
+  const connection = { authType: 'siwc', siwcAccountId: 'unsupported-tool', model: 'gpt-5' };
+  await assert.rejects(generateResponses({ connection, request: {}, reasoningEffort: 'high', onChunk() {} }), /Unsupported tool/);
+  assert.equal(posts, 1);
 });
