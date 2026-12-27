@@ -131,6 +131,14 @@ for (const protocol of ['chat', 'responses', 'subscription']) {
     assert.equal(review.result.unofferedCalls, writes.length);
     assert.deepEqual(review.post.tools, exit.post.tools);
     assert.match(JSON.stringify(review.post.messages ?? review.post.input), /not available at this step[^.]*edit_file/);
+    assert.match(
+      JSON.stringify(review.post.messages ?? review.post.input),
+      /restricted only during this read-only planning step; the execution model has them after exit_plan_mode/,
+    );
+    const planningNotices = (JSON.stringify(review.post.messages ?? review.post.input).match(
+      /restricted only during this read-only planning step/g,
+    ) || []).length;
+    assert.equal(planningNotices, 1);
     assert.deepEqual((await send(toolsForReview, ['exit_plan_mode'], undefined, planning)).names, ['exit_plan_mode']);
     assert.deepEqual((await send(toolsForExecution, writes, undefined, execution)).names, writes);
   });
@@ -204,4 +212,17 @@ test('execution with quoted planner instructions respects the current host allow
   assert.deepEqual(result.names, ['edit_file']);
   const review = await send(tools, ['edit_file', 'enter_plan_mode', 'exit_plan_mode'], restricted, planning);
   assert.deepEqual(review.names, ['exit_plan_mode']);
+});
+
+test('non-planning unavailable tools omit the planning read-only clarification', async t => {
+  const send = fixture(t, 'chat');
+  const tools = declare(['read_file', 'edit_file']);
+  const restricted = { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['read_file'] } };
+  const result = await send(tools, ['read_file'], restricted, execution);
+  assert.deepEqual(result.names, ['read_file']);
+  const payload = JSON.stringify(result.post.messages);
+  assert.match(payload, /not available at this step[^.]*edit_file/);
+  assert.doesNotMatch(payload, /restricted only during this read-only planning step/);
+  const repeated = await send(tools, ['read_file'], restricted, execution);
+  assert.equal((JSON.stringify(repeated.post.messages).match(/not available at this step/g) || []).length, 1);
 });

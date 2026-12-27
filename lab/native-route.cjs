@@ -10,7 +10,7 @@ const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-mode
 const { createWireCacheObserver } = require('./wire-cache-observer.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
-const { screenReply, isPlanningTurn, restrictPlanningTools } = require('./unoffered-tools.cjs');
+const { WORKSPACE_WRITES, screenReply, isPlanningTurn, restrictPlanningTools } = require('./unoffered-tools.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
@@ -143,7 +143,7 @@ function callableToolNames(request) {
 // Sends a stable per-session tool list and system prompt, stating changes after the history.
 // Official OpenAI Responses limits callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-async function cacheFor(connection, request, effort, stability, scope, requestType) {
+async function cacheFor(connection, request, effort, stability, scope, requestType, planning = false) {
   const { connectionId, stabilityId, sessionId } = scope;
   // Some providers route a conversation's calls to one cache only by a session header
   // (`provider-wire.clientHeaders`); scoping `prompt_cache_key` to the session as well avoids
@@ -161,6 +161,7 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
   if (!serverLimitsTools && !request.tools?.length && requestType !== 'checkpoint') return plain;
   const stable = await stability.apply(stabilityId, request, {
     sessionId, requestType, describeUnavailable: !serverLimitsTools, ignorePlainThoughts,
+    planningReadOnly: planning ? WORKSPACE_WRITES : undefined,
   });
   if (!stable.allowedTools) return plain;
   return {
@@ -273,7 +274,7 @@ function createNativeRoute({
       }, original.contents);
       adaptHistoryAttachments(original.contents, variant.supportsImages === true);
       prepared = await cacheFor(connection, original, variant.effort, stability,
-        { connectionId: cacheScope, stabilityId, sessionId }, envelope.requestType);
+        { connectionId: cacheScope, stabilityId, sessionId }, envelope.requestType, planning);
     } catch (error) {
       if (controller.signal.aborted) return;
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);

@@ -11,7 +11,7 @@ const { plainSystemInstructionText, chatReasoningSignatureFor, chatReasoningSign
 // The native plan_mode_gate checks these names even if the request declares them.
 // An automatic review can change roles without an enter_plan_mode call. Inspect only
 // the current host protocol, before prefix caching adds earlier instructions.
-const workspaceWrites = new Set([
+const WORKSPACE_WRITES = new Set([
   'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'edit_file',
 ]);
 const twoPhase = 'This conversation runs in two phases, on two models, and each phase is a turn. ';
@@ -27,7 +27,7 @@ function isPlanningTurn(request, allowed) {
 // Narrow only this turn's permissions. Rewriting the cached declarations on
 // every review invalidates the shared prefix even when the host tools are identical.
 function restrictPlanningTools(request, allowed) {
-  const allowedFunctionNames = [...allowed].filter(name => !workspaceWrites.has(name));
+  const allowedFunctionNames = [...allowed].filter(name => !WORKSPACE_WRITES.has(name));
   if (allowedFunctionNames.length === allowed.size) return request;
   const toolConfig = request.toolConfig || {};
   const functionCallingConfig = { ...toolConfig.functionCallingConfig, allowedFunctionNames };
@@ -36,7 +36,7 @@ function restrictPlanningTools(request, allowed) {
 
 function unavailableResult(part, planning) {
   const { id, name } = part.functionCall;
-  const error = planning && workspaceWrites.has(name)
+  const error = planning && WORKSPACE_WRITES.has(name)
     ? 'This planning turn is read-only. Finish the plan and call exit_plan_mode to hand changes to the execution model.'
     : `Tool ${name} is not available at this step.`;
   return { functionResponse: { id, name, response: { error } } };
@@ -183,4 +183,4 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
   };
 }
 
-module.exports = { screenReply, isPlanningTurn, restrictPlanningTools };
+module.exports = { WORKSPACE_WRITES, screenReply, isPlanningTurn, restrictPlanningTools };
