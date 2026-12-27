@@ -7,7 +7,8 @@ const {
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory, parseDataImageUrl, isPlainObject,
 } = require('./provider-wire.cjs');
 const { orderedJsonValue } = require('./canonical-json.cjs');
-const { isClaudeAdaptiveModel, providerOutputTokensOf, claudeOutputTokens } = require('./reasoning.cjs');
+const { outputTokensFor } = require('./output-tokens.cjs');
+const { isClaudeAdaptiveModel } = require('./reasoning.cjs');
 const { readAnthropic, anthropicSignatureFrom } = require('./anthropic-output.cjs');
 
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -25,10 +26,6 @@ function anthropicBaseUrl(baseUrl) {
 
 function normalizedModel(model) {
   return String(model || '').toLowerCase().split('/').pop();
-}
-
-function defaultMaxTokens(model) {
-  return claudeOutputTokens(model) ?? 32768;
 }
 
 function isClaude46(model) {
@@ -173,11 +170,10 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
     if (!tools.length) throw new Error('No requested tool is available for this model');
   }
 
-  const reported = providerOutputTokensOf(connection.providerOutputTokens);
-  const requested = config.maxOutputTokens ?? reported ?? defaultMaxTokens(connection.model);
+  const limit = outputTokensFor(connection);
   const payload = {
     model: connection.model,
-    max_tokens: reported === undefined ? requested : Math.min(requested, reported),
+    max_tokens: Math.min(config.maxOutputTokens ?? limit, limit),
     messages,
     stream: true,
   };
@@ -209,9 +205,6 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
       payload.output_config = { effort };
     } else {
       const budget = BUDGET_TOKENS[reasoningEffort] ?? BUDGET_TOKENS.low;
-      if (reported === undefined && config.maxOutputTokens == null && payload.max_tokens <= budget) {
-        payload.max_tokens = budget + 8192;
-      }
       if (payload.max_tokens > 1024) {
         payload.thinking = {
           type: 'enabled',

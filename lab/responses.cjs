@@ -39,30 +39,37 @@ function rememberUnsupported(scopes, scope) {
   }
 }
 
+// Read the rejected field next to the refusal, never the diagnostics or a list of supported fields.
+function rejectedField(description) {
+  const text = description.toLowerCase().replace(/['"`]/g, '').replace(/\s+/g, ' ').trim();
+  const before = /\b(?:unsupported|unknown|unrecognized|invalid parameter|does not support|must be verified to (?:use|generate))\b/;
+  const after = /^(?:(?:is|was|are) )?(?:not supported|unsupported|not allowed|unknown|unrecognized|extra inputs are not permitted)\b/;
+  const prefix = before.exec(text);
+  const fields = /(?:^|[ :])((?:body\.)?(?:include(?:\[\d+\]|\.\d+)?|reasoning\.(?:summary|encrypted_content)|reasoning summar(?:y|ies)))[: ]+/g;
+  for (const match of text.matchAll(fields)) {
+    if (prefix && match.index >= prefix.index) break;
+    if (after.test(text.slice(match.index + match[0].length))) return match[1];
+  }
+  if (!prefix) return undefined;
+  const tail = text.slice(prefix.index + prefix[0].length)
+    .replace(/^(?: (?:request )?(?:parameter|argument|field|key|value)(?: supplied)?)?[: ]*/, '');
+  return /^(?:reasoning summar(?:y|ies)\b|[\w.[\]-]+)/.exec(tail)?.[0].replace(/\.$/, '');
+}
+
 function downgradableCapability(error, status, { includeSummary, includeEncrypted }) {
   if (status !== 400) return undefined;
-  const param = error?.providerParam;
-  if (param && param !== 'reasoning') {
-    if (includeEncrypted && /^include(?:\[\d+\]|\.\d+)?$/i.test(param)) return 'include';
-    if (includeSummary && param === 'reasoning.summary') return 'summary';
-    return undefined;
-  }
-  // The subscription API can reject the optional summary with only a capability code.
-  if (includeSummary && !param && !error?.hasProviderMessage &&
+  const param = error?.providerParam?.toLowerCase().replace(/^body\./, '');
+  const message = error?.providerMessage;
+  if (includeSummary && !param && !message &&
       error?.code === 'subscription_sharing_unsupported_capability') return 'summary';
-  const message = error?.message || '';
-  if (!/unsupported|not supported|unknown|unrecognized|invalid parameter|not allowed|must be verified|extra inputs are not permitted/i.test(message)) {
-    return undefined;
-  }
-  if (includeSummary && /\breasoning(?:\.|\s+)summar(?:y|ies)\b/i.test(message)) return 'summary';
+
+  const field = param && param !== 'reasoning' ? param : rejectedField(message || '')?.replace(/^body\./, '');
+  if (!field) return undefined;
+  if (includeSummary && /^(?:reasoning\.summary|reasoning summar(?:y|ies))$/.test(field)) return 'summary';
   if (param === 'reasoning' || !includeEncrypted) return undefined;
-  if (/\breasoning\.encrypted_content\b/i.test(message)) return 'include';
-  if (/\binclude\b/i.test(message)) {
-    const namedField = /\b(?:parameter|field|argument|key|unsupported|unknown|unrecognized)[:\s'"`]+include\b/i;
-    const rejectedField = /\binclude\b['"`\s:]*(?:is |was )?(?:not supported|unsupported|not allowed|unknown|unrecognized|extra inputs are not permitted)/i;
-    if (namedField.test(message) || rejectedField.test(message)) return 'include';
+  if (/^include(?:\[\d+\]|\.\d+)?$/.test(field) || (!param && field === 'reasoning.encrypted_content')) {
+    return 'include';
   }
-  return undefined;
 }
 
 function signatureForCall(call, allowPlainReasoning = false) {

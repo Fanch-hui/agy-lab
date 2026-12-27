@@ -489,3 +489,20 @@ test('caps Anthropic output and thinking at the discovered limit even with expli
   assert.equal(small.max_tokens, 1024);
   assert.equal(small.thinking, undefined);
 });
+
+test('Anthropic shares the catalogue output budget even when the host omits maxOutputTokens', () => {
+  const { variantsFor } = require('../lab/native-models.cjs');
+  for (const providerOutputTokens of [undefined, 128000, 8192]) {
+    const connection = { id: 'test', model: 'claude-sonnet-4-5', baseUrl: 'https://relay.example/v1',
+      wireApi: 'anthropic', contextTokens: 64000, providerOutputTokens };
+    const [variant] = variantsFor(connection);
+    assert.equal(variant.outputTokens, providerOutputTokens === 8192 ? 8192 : 32000);
+    for (const maxOutputTokens of [undefined, 96000, 4096]) {
+      const payload = requestFor(connection, {
+        contents: [{ role: 'user', parts: [{ text: 'hi' }] }], generationConfig: { maxOutputTokens },
+      }, 'max');
+      assert.equal(payload.max_tokens, Math.min(variant.outputTokens, maxOutputTokens ?? Infinity));
+      assert.ok(payload.thinking.budget_tokens < payload.max_tokens);
+    }
+  }
+});

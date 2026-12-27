@@ -8,14 +8,14 @@ const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const { REASONING_EFFORTS } = require('./model-discovery.cjs');
 const { SIWC_RESOURCE_URL } = require('./siwc.cjs');
 const { contextTokensOf } = require('./native-models.cjs');
-const { effortsFor, WIRE_APIS, isOfficialOpenAI } = require('./reasoning.cjs');
+const { effortsFor, providerOutputTokensOf, WIRE_APIS, isOfficialOpenAI } = require('./reasoning.cjs');
 const { SUBSCRIPTION_SPEEDS, supportsSpeed } = require('./subscription-speed.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 
 const CONFIG_FILE = 'connections.json';
 const SPEEDS_FILE = 'connection-speeds.json';
 const SPEED_FIELDS = SUBSCRIPTION_SPEEDS.map(({ field }) => field);
-const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens',
+const FIELDS = new Set(['id', 'model', 'label', 'auth', 'baseUrl', 'apiKeyEnv', 'wireApi', 'contextTokens', 'providerOutputTokens',
   'effortOverride', 'reasoningEfforts', 'supportsImages', ...SPEED_FIELDS]);
 const CLI_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 // A ChatGPT subscription connection uses the signed-in account instead of an address and key.
@@ -93,6 +93,9 @@ function parseConnection(value, index) {
   if (value.contextTokens !== undefined && !contextTokensOf(value.contextTokens)) {
     throw invalid('的 contextTokens 需为 8000 至 10000000 的整数。');
   }
+  if (value.providerOutputTokens !== undefined && !providerOutputTokensOf(value.providerOutputTokens)) {
+    throw invalid('的 providerOutputTokens 需为 1024 至 1000000 的整数。');
+  }
   if (value.supportsImages !== undefined && typeof value.supportsImages !== 'boolean') {
     throw invalid('的 supportsImages 必须是布尔值。');
   }
@@ -110,6 +113,7 @@ function parseConnection(value, index) {
     ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
     ...(connection.wireApi && connection.wireApi !== 'chat' ? { wireApi: connection.wireApi } : {}),
     ...(value.contextTokens !== undefined ? { contextTokens: contextTokensOf(value.contextTokens) } : {}),
+    ...(value.providerOutputTokens !== undefined && { providerOutputTokens: value.providerOutputTokens }),
     ...(value.supportsImages !== undefined ? { supportsImages: value.supportsImages } : {}),
     ...(value.effortOverride !== undefined ? { effortOverride: [...value.effortOverride] } : {}),
     ...(value.reasoningEfforts?.length ? { reasoningEfforts: [...value.reasoningEfforts] } : {}),

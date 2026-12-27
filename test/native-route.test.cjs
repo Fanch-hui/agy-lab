@@ -1649,3 +1649,22 @@ test('suggests bounded host retries on malformed tool JSON after streamed output
   assert.equal(third.code, 400);
   assert.equal(third.status, 'FAILED_PRECONDITION');
 });
+
+test('uses the selected executor context for Anthropic without changing the saved connection', async () => {
+  const connection = { id: CONNECTION_ID, model: 'claude-sonnet-4-5', wireApi: 'anthropic',
+    baseUrl: 'https://relay.example/v1', contextTokens: 128000, effortOverride: [] };
+  const budgets = [];
+  const route = createNativeRoute({
+    listConnections: () => [connection], getConnection: () => connection,
+    signatures: { track: async () => ({ conceal: async () => {} }) },
+    async generate(options) {
+      budgets.push(require('../lab/anthropic.cjs').requestFor(options.connection, options.request).max_tokens);
+    },
+  });
+  const exec = GROUP.replace('agy-ext-', ORCHESTRATOR_EXEC_PREFIX) + '--ctx32000';
+  for (const model of [exec, GROUP]) {
+    await route.handle({ model, request: { contents: [{ role: 'user', parts: [{ text: 'hi' }] }] } },
+      { on() {}, end() {}, writeHead() {} });
+  }
+  assert.deepEqual(budgets, [16000, 64000]);
+});

@@ -1400,6 +1400,9 @@ test('does not retry unrelated Responses parameter errors or input validation er
     { code: 'unsupported_parameter', param: 'temperature', message: 'Unsupported parameter: temperature' },
     { param: 'reasoning', message: 'Unsupported reasoning effort' },
     { param: 'temperature', message: 'Unsupported parameter with reasoning summaries' },
+    { message: 'Unsupported parameter: temperature. Supported fields: reasoning.summary, reasoning.encrypted_content.' },
+    { message: 'Unsupported value: input[0].reasoning.encrypted_content' },
+    { message: 'Unsupported parameter: temperature', request_id: 'reasoning.summary' },
     { message: 'Input must include a valid summary' },
     { message: 'Unsupported tool. Please include a valid tool definition.' },
     { param: 'input[0].encrypted_content', message: 'Invalid encrypted_content' },
@@ -1413,6 +1416,13 @@ test('does not retry unrelated Responses parameter errors or input validation er
 const summaryRelay = { baseUrl: 'https://summary.example/v1', wireApi: 'responses' };
 const sharingCode = 'subscription_sharing_unsupported_capability';
 for (const [name, endpoint, problem, removed] of [
+  ['error prefix', summaryRelay, { message: 'Error: Unsupported parameter: reasoning.summary' }, 'summary'],
+  ['suffix rejection', summaryRelay, { message: "The field 'include' is unsupported." }, 'include'],
+  ['argument supplied', summaryRelay, { message: 'Unrecognized request argument supplied: include' }, 'include'],
+  ['summary wording', summaryRelay, { message: 'This model does not support reasoning summaries.' }, 'summary'],
+  ['encrypted wording', summaryRelay, { message: 'This model does not support reasoning.encrypted_content.' }, 'include'],
+  ['qualified summary', summaryRelay, { param: 'body.reasoning.summary', message: 'Unsupported parameter' }, 'summary'],
+  ['qualified include', summaryRelay, { param: 'body.include', message: 'Unsupported parameter' }, 'include'],
   ['organization verification', { baseUrl: 'https://api.openai.com/v1' },
     { code: 'unsupported_value', param: null, message: 'Your organization must be verified to generate reasoning summaries.' }, 'summary'],
   ['parent reasoning parameter', summaryRelay,
