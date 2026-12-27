@@ -15,13 +15,20 @@ const WORKSPACE_WRITES = new Set([
   'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'write_file', 'edit_file',
 ]);
 const twoPhase = 'This conversation runs in two phases, on two models, and each phase is a turn. ';
+const executionMarker = 'This turn is an execution turn: you are the execution model';
 const planner = twoPhase + 'This turn is a planning turn: you are the planning model ' +
   '(the strongest and most expensive one), and plan mode is on.';
+const executor = twoPhase + executionMarker;
+
+function turnPhase(request, allowed) {
+  const text = plainSystemInstructionText(request.systemInstruction?.parts || []);
+  if (!text) return;
+  if (allowed?.has('exit_plan_mode') && text.includes(planner) && !text.includes(executionMarker)) return 'planning';
+  if (allowed?.has('enter_plan_mode') && text.includes(executor)) return 'execution';
+}
 
 function isPlanningTurn(request, allowed) {
-  if (!allowed?.has('exit_plan_mode')) return false;
-  const text = plainSystemInstructionText(request.systemInstruction?.parts || []);
-  return Boolean(text?.includes(planner) && !text.includes('This turn is an execution turn: you are the execution model'));
+  return turnPhase(request, allowed) === 'planning';
 }
 
 // Narrow only this turn's permissions. Rewriting the cached declarations on
@@ -190,4 +197,4 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
   };
 }
 
-module.exports = { screenReply, isPlanningTurn, restrictPlanningTools };
+module.exports = { screenReply, turnPhase, isPlanningTurn, restrictPlanningTools };

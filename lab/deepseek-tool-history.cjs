@@ -11,12 +11,14 @@ const CONTINUE = '请根据以上工具结果继续完成任务。';
 const MAX_CALLS = 4096;
 const MAX_SCOPES = 256;
 
-function trailingResults(contents) {
+function trailingResults(contents, responses) {
   const results = [];
   const list = contents || [];
   let callIndex = list.length - 1;
   for (; callIndex >= 0; callIndex--) {
-    const parts = list[callIndex]?.parts;
+    const item = list[callIndex];
+    const parts = item?.role === 'model' ? upstreamModelParts(item, responses) : item?.parts;
+    if (item?.role === 'model' && !parts.length) continue;
     if (!parts?.length || !parts.every(part => part.functionResponse)) break;
     for (const part of parts) results.push(part.functionResponse);
   }
@@ -38,10 +40,11 @@ function hasResponsesReasoning(part) {
 // extend a batch. A user turn, a result or new commentary ends it.
 function trailingCalls(contents, index, count, responses) {
   const calls = [];
-  for (; index >= 0 && calls.length < count; index--) {
+  for (; index >= 0 && calls.length <= count; index--) {
     const item = contents[index];
-    if (item.role !== 'model') break;
+    if (item?.role !== 'model') break;
     const parts = upstreamModelParts(item, responses);
+    if (!parts.length) continue;
     if (parts.some(part => part.functionResponse)) break;
     const batch = parts.filter(part => part.functionCall);
     if (!batch.length || (calls.length && batch.some(part => !part.functionCall.id))) break;
@@ -61,7 +64,7 @@ function signedOwnBatch(contents, callIndex, results, responses) {
   if (results.length !== callParts.length) return false;
   const calls = callParts.map(part => ({ hostId: part.functionCall.id, name: part.functionCall.name }));
   const matches = matchToolResults(calls, results);
-  return matches.every(Boolean) && new Set(matches).size === calls.length;
+  return new Set(matches.filter(Boolean)).size === calls.length;
 }
 
 function continueFromResults(request) {
@@ -103,7 +106,7 @@ function createDeepSeekToolHistory() {
     const endpointKey = digest(connection.id || '', connection.baseUrl || '', connection.model || '', responses ? 'responses' : 'chat');
     const proactive = (deepSeek && (!responses || isOfficialDeepSeek(connection))) || requiredBridge.has(endpointKey);
     const key = call => digest(scope, responses ? 'responses' : 'chat', call.id);
-    const { results, callIndex } = trailingResults(request.contents);
+    const { results, callIndex } = trailingResults(request.contents, responses);
     // Third-party Responses relays often accept stateless function_call_output turns without
     // reasoning items; only bridge proactively when required or learned from a 400 refusal.
     const foreign = proactive && results.length > 0 && !signedOwnBatch(request.contents, callIndex, results, responses) &&
