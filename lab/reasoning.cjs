@@ -50,6 +50,10 @@ function isClaudeAdaptiveModel(model) {
   return /^claude-(?:(?:opus|sonnet|haiku)-(?:[5-9]|4[.-][6-9])|(?:[5-9]|4[.-][6-9])[.-](?:opus|sonnet|haiku))/.test(normalizedModelName(model));
 }
 
+function providerOutputTokensOf(value) {
+  return Number.isSafeInteger(value) && value >= 1024 && value <= 1000000 ? value : undefined;
+}
+
 function claudeOutputTokens(model) {
   const name = normalizedModelName(model);
   if (/^claude-3[-.]5(?:[-.]|$)/.test(name)) return 8192;
@@ -164,5 +168,5 @@ function usesGemini(connection) {
 
 module.exports = {
   WIRE_APIS, effortsFor, usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, wireApiChoosable,
-  isOpenAIModel, isDeepSeekModel, isClaudeModel, isClaudeAdaptiveModel, claudeOutputTokens, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
+  isOpenAIModel, isDeepSeekModel, isClaudeModel, isClaudeAdaptiveModel, providerOutputTokensOf, claudeOutputTokens, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
 };

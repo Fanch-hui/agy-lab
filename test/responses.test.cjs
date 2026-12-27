@@ -1361,3 +1361,49 @@ test('handles whitespace-only tool arguments and retries malformed tool JSON onc
   });
   assert.equal(afterReasoningPosts, 1);
 });
+
+test('replays reasoning and original call ID after blank tool arguments', async context => {
+  const reasoning = { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'check' }] };
+  const call = { type: 'function_call', call_id: 'original', name: 'inspect', arguments: '   ' };
+  mockUpstream(context, async () => responsesSse([reasoning, call]));
+  const connection = { baseUrl: 'https://relay.example/v1', model: 'custom', wireApi: 'responses' };
+  const chunks = [];
+  await generateResponses({ connection, request: {}, onChunk: chunk => chunks.push(chunk) });
+  const part = replyParts(chunks).find(item => item.functionCall);
+  assert.deepEqual(part.functionCall.args, {});
+  const { signatureFrom, signatureFor } = require('../lab/responses-output.cjs');
+  const options = { allowPlainReasoning: true };
+  assert.equal(signatureFrom(part.thoughtSignature, options).call.arguments, '{}');
+  delete part.functionCall.id;
+  const legacy = signatureFor(call, [reasoning], options);
+  for (const thoughtSignature of [part.thoughtSignature, legacy]) {
+    const { input } = requestFor(connection, { contents: [
+      { role: 'model', parts: [{ ...part, thoughtSignature }] },
+      { role: 'model', parts: [{ functionResponse: { name: 'inspect', response: { ok: true } } }] },
+    ] });
+    assert.deepEqual(input, [
+      reasoning, { ...call, arguments: '{}' },
+      { type: 'function_call_output', call_id: 'original', output: '{"ok":true}' },
+    ]);
+  }
+});
+
+test('does not retry unrelated Responses parameter errors or input validation errors', async context => {
+  let posts = 0;
+  let problem;
+  mockUpstream(context, async () => {
+    posts++;
+    return Response.json({ error: problem }, { status: 400 });
+  });
+  const connection = { baseUrl: 'https://unrelated.example/v1', model: 'gpt-5', wireApi: 'responses' };
+  for (problem of [
+    { code: 'unsupported_parameter', param: 'temperature', message: 'Unsupported parameter: temperature' },
+    { message: 'Input must include a valid summary' },
+    { message: 'Unsupported tool. Please include a valid tool definition.' },
+    { param: 'input[0].encrypted_content', message: 'Invalid encrypted_content' },
+  ]) {
+    posts = 0;
+    await assert.rejects(generateResponses({ connection, request: {}, reasoningEffort: 'high', onChunk() {} }), /HTTP 400/);
+    assert.equal(posts, 1);
+  }
+});

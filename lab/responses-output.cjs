@@ -44,6 +44,12 @@ function isReplayableReasoning(item, allowPlainReasoning = false) {
   return item?.type === 'reasoning' && (Boolean(item.encrypted_content) || (allowPlainReasoning && hasPlainReasoning(item)));
 }
 
+function normalizeCallArguments(call) {
+  if (call.arguments != null && typeof call.arguments !== 'string') return call;
+  const normalized = call.arguments?.trim() || '{}';
+  return normalized === call.arguments ? call : { ...call, arguments: normalized };
+}
+
 function signatureFor(call, prefix, { allowPlainReasoning = false } = {}) {
   if (prefix.some(item => item.type === 'reasoning' && !isReplayableReasoning(item, allowPlainReasoning))) {
     throw new Error('The model provider did not return encrypted reasoning for the tool call');
@@ -61,6 +67,8 @@ function signatureFrom(signature, { allowPlainReasoning = false } = {}) {
         item.type !== 'message' && !isReplayableReasoning(item, allowPlainReasoning))) {
     throw new Error('The conversation contains invalid encrypted reasoning');
   }
+  // Older sessions can contain whitespace even though the host executed an empty object.
+  metadata.call = normalizeCallArguments(metadata.call);
   return metadata;
 }
 
@@ -81,12 +89,11 @@ function toolParts(output, openai, { allowPlainReasoning = false } = {}) {
       throw new Error('The model returned an unsupported output item');
     }
     if (!item.call_id || !item.name) throw new Error('The model returned an incomplete function call');
-    const rawArgs = item.arguments == null ? '{}'
-      : (typeof item.arguments === 'string' ? (item.arguments.trim() || '{}') : null);
+    const call = normalizeCallArguments(item);
     let args;
     try {
-      if (rawArgs === null) throw new Error();
-      args = JSON.parse(rawArgs);
+      if (typeof call.arguments !== 'string') throw new Error();
+      args = JSON.parse(call.arguments);
     } catch {
       throw invalidToolArgumentsError('The model returned invalid JSON arguments for a tool call');
     }
@@ -94,7 +101,7 @@ function toolParts(output, openai, { allowPlainReasoning = false } = {}) {
       throw new Error('The model returned non-object arguments for a tool call');
     }
     const part = { functionCall: { id: item.call_id, name: item.name, args } };
-    part.thoughtSignature = signatureFor(item, prefix, { allowPlainReasoning: !openai && allowPlainReasoning });
+    part.thoughtSignature = signatureFor(call, prefix, { allowPlainReasoning: !openai && allowPlainReasoning });
     prefix = [];
     parts.push(part);
   }

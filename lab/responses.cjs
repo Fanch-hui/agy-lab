@@ -41,16 +41,21 @@ function rememberUnsupported(scopes, scope) {
 
 function downgradableCapability(error, status, { includeSummary, includeEncrypted }) {
   if (status !== 400) return undefined;
-  const code = error?.code || '';
-  const message = error?.message || '';
-  if (includeEncrypted && /\binclude\b|encrypted_content/i.test(message)) return 'include';
-  if (includeSummary && (code === 'subscription_sharing_unsupported_capability' ||
-      /\b(?:reasoning\.summary|summary)\b|organization must be verified/i.test(message))) {
-    return 'summary';
+  const param = error?.providerParam;
+  if (param) {
+    if (includeEncrypted && /^include(?:\[\d+\]|\.\d+)?$/i.test(param)) return 'include';
+    if (includeSummary && param === 'reasoning.summary') return 'summary';
+    return undefined;
   }
-  if (/unsupported_parameter|unknown_parameter|unrecognized request argument/i.test(message)) {
-    if (includeSummary) return 'summary';
-    if (includeEncrypted) return 'include';
+  const message = error?.message || '';
+  if (!/unsupported|not supported|unknown|unrecognized|invalid parameter|not allowed|must be verified|extra inputs are not permitted/i.test(message)) {
+    return undefined;
+  }
+  if (includeSummary && /\breasoning\.summary\b/i.test(message)) return 'summary';
+  if (includeEncrypted && /\binclude\b/i.test(message)) {
+    const namedField = /\b(?:parameter|field|argument|key|unsupported|unknown|unrecognized)[:\s'"`]+include\b/i;
+    const rejectedField = /\binclude\b['"`\s:]*(?:is |was )?(?:not supported|unsupported|not allowed|unknown|unrecognized|extra inputs are not permitted)/i;
+    if (namedField.test(message) || rejectedField.test(message)) return 'include';
   }
   return undefined;
 }

@@ -1,4 +1,5 @@
 'use strict';
+const { providerOutputTokensOf } = require('./reasoning.cjs');
 const { proxyFetch } = require('./proxy-transport.cjs');
 
 const { normalizeBaseUrl, clientHeaders } = require('./provider-wire.cjs');
@@ -33,10 +34,6 @@ function reportedReasoningEfforts(model) {
 
 function providerContextTokensOf(value) {
   return Number.isSafeInteger(value) && value > 0 ? value : undefined;
-}
-
-function providerOutputTokensOf(value) {
-  return Number.isSafeInteger(value) && value >= 1024 && value <= 1000000 ? value : undefined;
 }
 
 function reportedOutput(model) {

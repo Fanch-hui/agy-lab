@@ -5,7 +5,7 @@
 // are persisted so the same selection keeps its enum across restarts.
 const { OPENAI_ICON_DETAILS, iconDetailsFor } = require('./native-model-icons.cjs');
 const { SlotTable, placeholderNumber } = require('./native-model-slots.cjs');
-const { effortsFor, claudeOutputTokens } = require('./reasoning.cjs');
+const { effortsFor, providerOutputTokensOf, claudeOutputTokens } = require('./reasoning.cjs');
 const { speedsFor } = require('./subscription-speed.cjs');
 const {
   HOST_OUTPUT_RESERVE, MAX_CONTEXT_TOKENS, executionLimit, executionWindows, plannerLimits,
@@ -49,13 +49,7 @@ const GPT_OUTPUT_TOKENS = 128000;
 const REASONING_OUTPUT_TOKENS = 65536;
 
 function outputTokensFor(connection, contextTokens) {
-  let limit;
-  const reported = connection.providerOutputTokens;
-  if (Number.isSafeInteger(reported) && reported >= 1024 && reported <= 1000000) {
-    limit = reported;
-  } else {
-    limit = claudeOutputTokens(connection.model);
-  }
+  let limit = providerOutputTokensOf(connection.providerOutputTokens) ?? claudeOutputTokens(connection.model);
   if (limit === undefined) {
     const name = String(connection.model || '').toLowerCase().split('/').pop().replace(/^models\//, '');
     if (/^gpt-([5-9]|\d{2,})(?:[-._]|$)/.test(name)) limit = GPT_OUTPUT_TOKENS;

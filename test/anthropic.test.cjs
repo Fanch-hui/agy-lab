@@ -474,3 +474,18 @@ test('defers Anthropic tool input validation until STOP and rejects explicit non
   ]), chunk => omitted.push(chunk), {});
   assert.deepEqual(omitted.find(chunk => chunk.candidates).candidates[0].content.parts[0].functionCall.args, {});
 });
+
+test('caps Anthropic output and thinking at the discovered limit even with explicit generation settings', () => {
+  const contents = [{ role: 'user', parts: [{ text: 'Hi' }] }];
+  for (const model of ['claude-sonnet-4-6', 'custom']) {
+    const connection = { model, providerOutputTokens: 8192 };
+    for (const maxOutputTokens of [undefined, 4096, 32768]) {
+      const payload = requestFor(connection, { contents, generationConfig: { maxOutputTokens } }, 'max');
+      assert.equal(payload.max_tokens, maxOutputTokens === 4096 ? 4096 : 8192);
+      if (model === 'custom') assert.equal(payload.thinking.budget_tokens, payload.max_tokens - 1024);
+    }
+  }
+  const small = requestFor({ model: 'custom', providerOutputTokens: 1024 }, { contents }, 'high');
+  assert.equal(small.max_tokens, 1024);
+  assert.equal(small.thinking, undefined);
+});
