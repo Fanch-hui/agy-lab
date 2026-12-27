@@ -69,6 +69,17 @@ test('adds each reasoning effort as a grouped model on an unused placeholder', c
   // The host compacts at maxTokens - max(maxOutputTokens, 40000): that is the connection's size.
   assert.equal(again.models[ids[0]].maxTokens, 512000 + 40000);
   assert.equal(again.models[ids[0]].maxOutputTokens, 32768);
+  for (const [modelName, expectedOutput] of [
+    ['deepseek-v4.1-flash', 65536], ['deepseek/deepseek-v4', 65536],
+    ['openai/gpt-6.2-sol', 128000], ['gemini-4-neon', 65536],
+    ['google/gemini-helium', 65536], ['o3', 32768],
+  ]) {
+    const row = { ...connection, id: 'b'.repeat(36), model: modelName };
+    const built = injectCatalogue(officialCatalogue(), [row], new SlotTable(file)).catalogue;
+    const entry = built.models[variantsFor(row)[0].id];
+    assert.equal(entry.maxOutputTokens, expectedOutput, modelName);
+    assert.equal(entry.maxTokens - Math.max(entry.maxOutputTokens, 40000), 512000, modelName);
+  }
 
   const small = injectCatalogue(officialCatalogue(), [{ ...connection, contextTokens: 32000 }], new SlotTable(file)).catalogue;
   assert.equal(small.models[ids[0]].maxTokens, 32000 + 40000);

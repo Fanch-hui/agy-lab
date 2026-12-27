@@ -46,6 +46,7 @@ const MIN_CONTEXT_TOKENS = 8000;
 const OUTPUT_TOKENS = 32768;
 // OpenAI lists 128K output for GPT-5 and later (GPT-6.2 Sol/Astra checked 2026-11-26).
 const GPT_OUTPUT_TOKENS = 128000;
+const REASONING_OUTPUT_TOKENS = 65536;
 
 function outputTokensFor(connection, contextTokens) {
   const name = String(connection.model || '').toLowerCase().split('/').pop();
@@ -55,7 +56,12 @@ function outputTokensFor(connection, contextTokens) {
       return Math.min(4096, Math.floor(contextTokens / 2));
     }
   }
-  const limit = /^gpt-([5-9]|\d{2,})/i.test(connection.model) ? GPT_OUTPUT_TOKENS : OUTPUT_TOKENS;
+  const geminiName = name.replace(/^models\//, '');
+  let limit = OUTPUT_TOKENS;
+  if (/^gpt-([5-9]|\d{2,})(?:[-._]|$)/.test(name)) limit = GPT_OUTPUT_TOKENS;
+  else if (/^deepseek-(?:flash|v4)/.test(name) || /^gemini-(?:2\.5|(?:[3-9]|\d{2,})(?:\.\d+)?|helium)(?:-|$)/.test(geminiName)) {
+    limit = REASONING_OUTPUT_TOKENS;
+  }
   return Math.min(limit, Math.floor(contextTokens / 2));
 }
 

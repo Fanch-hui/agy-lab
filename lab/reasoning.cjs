@@ -38,6 +38,10 @@ function isOpenAIModel(model) {
   return /^(?:gpt-[456]|o[134]|chatgpt-|codex-)/.test(normalizedModelName(model));
 }
 
+function isDeepSeekModel(model) {
+  return /(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(String(model || ''));
+}
+
 function isClaudeModel(model) {
   return /^claude(?:[-.]|$)/.test(normalizedModelName(model));
 }
@@ -146,5 +150,5 @@ function usesGemini(connection) {
 
 module.exports = {
   WIRE_APIS, effortsFor, usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, wireApiChoosable,
-  isOpenAIModel, isClaudeModel, isClaudeAdaptiveModel, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
+  isOpenAIModel, isDeepSeekModel, isClaudeModel, isClaudeAdaptiveModel, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
 };

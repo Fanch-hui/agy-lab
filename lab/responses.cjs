@@ -4,7 +4,7 @@ const { wireBody } = require('./wire-cache-observer.cjs');
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory, isOpencodeUrl } = require('./provider-wire.cjs');
-const { isOpenAIModel } = require('./reasoning.cjs');
+const { isOpenAIModel, isDeepSeekModel, isOfficialOpenAI } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
@@ -14,9 +14,37 @@ function isCompatible(connection) {
   return connection.wireApi === 'responses';
 }
 
-function signatureForCall(call) {
+function allowsPlainReasoning(connection) {
+  return isCompatible(connection) && connection.authType !== 'siwc' &&
+    !isOfficialOpenAI(connection) && isDeepSeekModel(connection?.model);
+}
+
+const MAX_UNSUPPORTED_SUMMARY_SCOPES = 64;
+const unsupportedSiwcSummary = new Set();
+
+function siwcSummaryScope(connection) {
+  return `${connection.siwcAccountId || connection.id || ''}\0${connection.model || ''}`;
+}
+
+function rememberUnsupportedSiwcSummary(scope) {
+  unsupportedSiwcSummary.delete(scope);
+  unsupportedSiwcSummary.add(scope);
+  if (unsupportedSiwcSummary.size > MAX_UNSUPPORTED_SUMMARY_SCOPES) {
+    unsupportedSiwcSummary.delete(unsupportedSiwcSummary.keys().next().value);
+  }
+}
+
+function isUnsupportedSummaryError(error, status = error?.httpStatus) {
+  if (status !== 400) return false;
+  const code = error?.code || '';
+  const message = error?.message || '';
+  return code === 'subscription_sharing_unsupported_capability' ||
+    /\b(?:reasoning\.summary|summary)\b|organization must be verified|unsupported_parameter/i.test(message);
+}
+
+function signatureForCall(call, allowPlainReasoning = false) {
   try {
-    const metadata = signatureFrom(toolCallSignature(call));
+    const metadata = signatureFrom(toolCallSignature(call), { allowPlainReasoning });
     if (metadata?.call.name !== call.function.name) return;
     if (isDeepStrictEqual(JSON.parse(metadata.call.arguments || '{}'), JSON.parse(call.function.arguments))) return metadata;
   } catch {
@@ -136,7 +164,7 @@ function consumeMergedPrefix(input, content, signatures) {
   return consumePrefixText(input, content, messages);
 }
 
-function inputFor(messages) {
+function inputFor(messages, allowPlainReasoning = false) {
   const originalCallIds = new Map();
   const input = [];
   for (const message of messages) {
@@ -157,7 +185,7 @@ function inputFor(messages) {
     }
     let content = message.content;
     const calls = message.tool_calls || [];
-    const metadataByCall = calls.map(signatureForCall);
+    const metadataByCall = calls.map(call => signatureForCall(call, allowPlainReasoning));
     const merged = consumeMergedPrefix(input, content, metadataByCall);
     for (const [index, call] of calls.entries()) {
       const metadata = metadataByCall[index];
@@ -210,7 +238,7 @@ function toolFields(request, allowedTools) {
 
 // `cache` carries the prompt-cache key, callable tools for a stable tool superset,
 // and checkpointed instruction updates to insert at history boundaries.
-function requestFor(connection, request, effort, cache = {}, serviceTier) {
+function requestFor(connection, request, effort, cache = {}, serviceTier, { includeSummary = true } = {}) {
   if (!connection?.model) throw new Error('A model name is required');
   if (request.generationConfig?.responseMimeType &&
       request.generationConfig.responseMimeType !== 'text/plain') {
@@ -220,10 +248,10 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   const updateRole = isCompatible(connection) ? 'user' : 'developer';
   const isSiwc = connection.authType === 'siwc';
   const messages = messagesFor(request, cache.historyUpdates, updateRole, { ignorePlainThoughts: true });
-  const input = inputFor(messages);
+  const input = inputFor(messages, allowsPlainReasoning(connection));
   const tools = toolFields(request, cache.allowedTools);
   const singleToolCall = Boolean(tools.tools) && tools.tool_choice !== 'none' && latestToolBatchUnpaired(messages);
-  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall);
+  if (isSiwc) return subscriptionRequest(connection, input, effort, tools, cache.key, serviceTier, singleToolCall, { includeSummary });
   const payload = {
     model: connection.model,
     input,
@@ -234,15 +262,20 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
   // Compatible gateways may reject OpenAI's optional request fields. OpenAI/Codex models on
-  // third-party Responses relays still receive `prompt_cache_key` for sticky caching; any
-  // encrypted reasoning they return is still replayed with the corresponding tool call.
+  // third-party Responses relays and OpenCode Zen receive `include` for reasoning replay;
+  // other compatible relays stay untouched.
   if (!isCompatible(connection)) {
     payload.include = ['reasoning.encrypted_content'];
     if (cache.key) payload.prompt_cache_key = cache.key;
-  } else if (cache.key && isOpenAIModel(connection.model)) {
-    payload.prompt_cache_key = cache.key;
-  } else if (cache.session && isOpencodeUrl(connection.baseUrl)) {
-    payload.prompt_cache_key = cache.session;
+  } else {
+    if (effort && effort !== 'none' && (isOpenAIModel(connection.model) || isOpencodeUrl(connection.baseUrl))) {
+      payload.include = ['reasoning.encrypted_content'];
+    }
+    if (cache.key && isOpenAIModel(connection.model)) {
+      payload.prompt_cache_key = cache.key;
+    } else if (cache.session && isOpencodeUrl(connection.baseUrl)) {
+      payload.prompt_cache_key = cache.session;
+    }
   }
   if (effort) payload.reasoning = { effort };
   if (request.generationConfig?.maxOutputTokens != null) {
@@ -255,12 +288,14 @@ function requestFor(connection, request, effort, cache = {}, serviceTier) {
 // `prompt_cache_options` (tested 2026-11-26); reasoning replay applies only when tools are
 // sent. The system prompt goes in a leading developer message: from GPT-6.2 on, top-level
 // `instructions` follow the input and are never cached.
-function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier, singleToolCall) {
+function subscriptionRequest(connection, input, effort, tools, cacheKey, serviceTier, singleToolCall, { includeSummary = true } = {}) {
   if (input[0]?.role === 'system') input[0] = { ...input[0], role: 'developer' };
   const payload = { model: connection.model, input, store: false, stream: true };
   const tier = requestServiceTier(connection, serviceTier);
   if (tier) payload.service_tier = tier;
-  if (effort) payload.reasoning = { effort };
+  if (effort) {
+    payload.reasoning = effort !== 'none' && includeSummary ? { effort, summary: 'auto' } : { effort };
+  }
   if (cacheKey) payload.prompt_cache_key = cacheKey;
   if (tools.tools) {
     if (singleToolCall) payload.parallel_tool_calls = false;
@@ -276,8 +311,8 @@ async function generateResponses({
 }) {
   const isSiwc = connection?.authType === 'siwc';
   const openai = !isCompatible(connection);
+  const allowPlainReasoning = allowsPlainReasoning(connection);
   const url = (isSiwc ? SIWC_RESOURCE_URL : normalizeBaseUrl(connection?.baseUrl)) + '/responses';
-  const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier);
   const headers = {
     'content-type': 'application/json',
     accept: 'text/event-stream',
@@ -285,17 +320,36 @@ async function generateResponses({
   };
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   const formatError = isSiwc ? (body, status) => formatSiwcError(body, status, serviceTier) : undefined;
-  const outcome = await requestProviderStream(url, {
-    method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
-  }, {
-    apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
-  }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
-    openai, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
-    subscription: isSiwc, providerIdle, wire,
-    callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
-  }));
-  return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+  const summaryScope = isSiwc && reasoningEffort && reasoningEffort !== 'none' ? siwcSummaryScope(connection) : '';
+  const allowSummary = Boolean(summaryScope && !unsupportedSiwcSummary.has(summaryScope));
+  let lastStatus;
+  const recordFailure = failure => {
+    if (failure?.stage === 'http_response' && Number.isInteger(failure.httpStatus)) lastStatus = failure.httpStatus;
+    onTransportFailure?.(failure);
+  };
+  async function send(includeSummary) {
+    lastStatus = undefined;
+    const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier, { includeSummary });
+    const outcome = await requestProviderStream(url, {
+      method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
+    }, {
+      apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure: recordFailure, onResponseHeaders,
+      onChunk, canRetryStream, streamRetries, streamRetryDelay,
+    }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
+      openai, allowPlainReasoning, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
+      subscription: isSiwc, providerIdle, wire,
+      callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
+    }));
+    return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+  }
+  try {
+    return await send(allowSummary);
+  } catch (error) {
+    if (!allowSummary || signal?.aborted || !isUnsupportedSummaryError(error, lastStatus ?? error?.httpStatus)) throw error;
+    const outcome = await send(false);
+    rememberUnsupportedSiwcSummary(summaryScope);
+    return outcome;
+  }
 }
 
 module.exports = { generateResponses, requestFor };

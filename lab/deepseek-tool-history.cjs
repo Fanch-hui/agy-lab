@@ -1,10 +1,10 @@
 'use strict';
 
 const { isDeepStrictEqual } = require('node:util');
-const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
+const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, isDeepSeekModel } = require('./reasoning.cjs');
 const { digest } = require('./prefix-shape.cjs');
 const { chatReasoningSignatureFrom } = require('./provider-wire.cjs');
-const { signatureFrom } = require('./responses-output.cjs');
+const { signatureFrom, hasPlainReasoning } = require('./responses-output.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 
 const CONTINUE = '请根据以上工具结果继续完成任务。';
@@ -25,10 +25,10 @@ function trailingResults(contents) {
 
 function hasResponsesReasoning(part) {
   try {
-    const metadata = signatureFrom(part.thoughtSignature);
+    const metadata = signatureFrom(part.thoughtSignature, { allowPlainReasoning: true });
     if (!metadata || metadata.call.name !== part.functionCall.name) return false;
     if (!isDeepStrictEqual(JSON.parse(metadata.call.arguments || '{}'), JSON.parse(JSON.stringify(part.functionCall.args ?? {})))) return false;
-    return metadata.prefix.some(item => item.type === 'reasoning' && Boolean(item.encrypted_content));
+    return metadata.prefix.some(item => item.type === 'reasoning' && (Boolean(item.encrypted_content) || hasPlainReasoning(item)));
   } catch {
     return false;
   }
@@ -84,7 +84,7 @@ function createDeepSeekToolHistory() {
   return (connection, request, effort, scope) => {
     if (effort === 'none' || connection.authType === 'siwc' || isOfficialOpenAI(connection) ||
         usesAnthropic(connection) || usesGemini(connection)) return;
-    const deepSeek = /(?:^|[/:.])deepseek(?:[-_.:]|v?\d|$)/i.test(connection.model);
+    const deepSeek = isDeepSeekModel(connection.model);
     const responses = usesResponses(connection, request, effort);
     const endpointKey = responses
       ? digest(connection.id || '', connection.baseUrl || '', connection.model || '', 'responses') : '';
