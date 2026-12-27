@@ -31,6 +31,14 @@ function isPlanningTurn(request, allowed) {
   return turnPhase(request, allowed) === 'planning';
 }
 
+const PLANNING_GUIDANCE = '\n\nWorkspace write tools are restricted only during this read-only planning step; ' +
+  'the execution model has them after exit_plan_mode when permitted by the host. ' +
+  'Plan normal file edits instead of shell workarounds. ' +
+  'During planning, prefer read_file for reading source files (reading long files by line range), ' +
+  'use rg for search and symbol lookup rather than concatenating multiple large files in one shell command, ' +
+  'read any missing key sections on demand if command output is truncated, ' +
+  'and include concrete file paths, symbol or function names, and exact edit locations in the handoff plan.';
+
 // Narrow only this turn's permissions. Rewriting the cached declarations on
 // every review invalidates the shared prefix even when the host tools are identical.
 function restrictPlanningTools(request, allowed) {
@@ -38,10 +46,7 @@ function restrictPlanningTools(request, allowed) {
   // The host can omit write declarations entirely. Explain the role boundary
   // independently of the tool catalogue, including on stateless requests.
   const instruction = request.systemInstruction;
-  const text = '\n\nWorkspace write tools are restricted only during this read-only planning step; ' +
-    'the execution model has them after exit_plan_mode when permitted by the host. ' +
-    'Plan normal file edits instead of shell workarounds.';
-  const systemInstruction = { ...instruction, parts: [...instruction.parts, { text }] };
+  const systemInstruction = { ...instruction, parts: [...instruction.parts, { text: PLANNING_GUIDANCE }] };
   if (allowedFunctionNames.length === allowed.size) return { ...request, systemInstruction };
   const toolConfig = request.toolConfig || {};
   const functionCallingConfig = { ...toolConfig.functionCallingConfig, allowedFunctionNames };
