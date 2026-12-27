@@ -3,7 +3,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, isDeepSeekModel } = require('./reasoning.cjs');
 const { digest } = require('./prefix-shape.cjs');
-const { chatReasoningSignatureFrom } = require('./provider-wire.cjs');
+const { chatReasoningSignatureFrom, upstreamModelParts } = require('./provider-wire.cjs');
 const { signatureFrom, hasPlainReasoning } = require('./responses-output.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 
@@ -34,12 +34,26 @@ function hasResponsesReasoning(part) {
   }
 }
 
+// Mirror messagesFor: only consecutive identified call-only continuations
+// extend a batch. A user turn, a result or new commentary ends it.
+function trailingCalls(contents, index, count, responses) {
+  const calls = [];
+  for (; index >= 0 && calls.length < count; index--) {
+    const item = contents[index];
+    if (item.role !== 'model') break;
+    const parts = upstreamModelParts(item, responses);
+    if (parts.some(part => part.functionResponse)) break;
+    const batch = parts.filter(part => part.functionCall);
+    if (!batch.length || (calls.length && batch.some(part => !part.functionCall.id))) break;
+    calls.push(...batch);
+    if (batch.length !== parts.length || batch.some(part => !part.functionCall.id)) break;
+  }
+  return calls;
+}
+
 function signedOwnBatch(contents, callIndex, results, responses) {
   if (!results.length || callIndex < 0) return false;
-  const assistant = contents[callIndex];
-  const parts = assistant?.parts;
-  if (assistant?.role !== 'model' || !Array.isArray(parts) || parts.some(part => part.functionResponse)) return false;
-  const callParts = parts.filter(part => part.functionCall);
+  const callParts = trailingCalls(contents, callIndex, results.length, responses);
   const hasReasoning = responses
     ? callParts.some(hasResponsesReasoning)
     : callParts.some(part => chatReasoningSignatureFrom(part.thoughtSignature));

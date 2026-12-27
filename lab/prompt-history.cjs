@@ -140,15 +140,11 @@ function exceedsStableChange(history, length, currentParagraphs) {
   return exceedsParagraphChange(before.current.paragraphs, currentParagraphs);
 }
 
-function availabilityUpdate(unavailable, { planningWrites = false } = {}) {
+function availabilityUpdate(unavailable) {
   const status = unavailable.length
-    ? `These tools are not available at this step; do not call them: ${unavailable.join(', ')}.${planningWrites ? ' Workspace write tools are restricted only during this read-only planning step; the execution model has them after exit_plan_mode, so plan normal file edits instead of shell workarounds.' : ''}`
+    ? 'These tools are not available at this step; do not call them: ' + unavailable.join(', ') + '.'
     : 'The previous list of unavailable tools no longer applies.';
   return 'Tool availability update from the host application. This replaces the previous availability notice. ' + status;
-}
-
-function hasPlanningWrites(unavailable, planningReadOnly) {
-  return Boolean(planningReadOnly && unavailable.some(name => planningReadOnly.has(name)));
 }
 
 function planOpening(instruction) {
@@ -241,10 +237,7 @@ function recordUpdate(history, length, keyAt, current) {
   if (last?.after === length) history.updates.pop();
   const before = history.updates.at(-1) ?? history.initial;
   const notes = [instructionUpdate(instructionDifference(before.current.paragraphs, current.paragraphs))];
-  if (!isDeepStrictEqual(before.current.unavailable, current.unavailable) ||
-      Boolean(before.current.planningWrites) !== Boolean(current.planningWrites)) {
-    notes.push(availabilityUpdate(current.unavailable, { planningWrites: Boolean(current.planningWrites) }));
-  }
+  if (!isDeepStrictEqual(before.current.unavailable, current.unavailable)) notes.push(availabilityUpdate(current.unavailable));
   const text = notes.filter(Boolean).join('\n\n');
   if (!text) return;
   const mark = length === before.mark.length ? before.mark : { length, key: keyAt(length) };
@@ -252,9 +245,9 @@ function recordUpdate(history, length, keyAt, current) {
   history.updates.push({ after: length, text, mark, current });
 }
 
-function statelessInstructions(systemInstruction, unavailable, { planningWrites = false } = {}) {
+function statelessInstructions(systemInstruction, unavailable) {
   if (!unavailable.length) return { systemInstruction };
-  const parts = [...(systemInstruction?.parts || []), { text: '\n\n' + availabilityUpdate(unavailable, { planningWrites }) }];
+  const parts = [...(systemInstruction?.parts || []), { text: '\n\n' + availabilityUpdate(unavailable) }];
   return { systemInstruction: { ...systemInstruction, parts } };
 }
 
@@ -274,7 +267,7 @@ function prepareCheckpoint(session, systemInstruction, length, keyAt, current, m
     const baseline = kept.at(-1) ?? working.initial;
     if (!matched && exceedsParagraphChange(baseline.current.paragraphs, current.paragraphs)) {
       return {
-        ...statelessInstructions(systemInstruction, current.unavailable, { planningWrites: current.planningWrites }),
+        ...statelessInstructions(systemInstruction, current.unavailable),
         diagnostics: { contentsCount: length, matchedPrefixCount, stabilityResetReason: 'checkpoint_reset' },
       };
     }
@@ -295,16 +288,13 @@ function prepareCheckpoint(session, systemInstruction, length, keyAt, current, m
 }
 
 function prepareInstructions(session, request, {
-  planTools, unavailableFor, ignorePlainThoughts = false, isCheckpoint, hashes, planningReadOnly,
+  planTools, unavailableFor, ignorePlainThoughts = false, isCheckpoint, hashes,
 }) {
   const { systemInstruction, contents = [] } = request;
   const length = contents.length;
   if (!session) {
-    const unavailable = unavailableFor(false);
     return {
-      ...statelessInstructions(systemInstruction, unavailable, {
-        planningWrites: hasPlanningWrites(unavailable, planningReadOnly),
-      }),
+      ...statelessInstructions(systemInstruction, unavailableFor(false)),
       diagnostics: { contentsCount: length },
     };
   }
@@ -314,7 +304,6 @@ function prepareInstructions(session, request, {
   const current = { paragraphs: paragraphs(systemInstruction) };
   if (isCheckpoint && session.history) {
     current.unavailable = unavailableFor(true);
-    current.planningWrites = hasPlanningWrites(current.unavailable, planningReadOnly);
     return prepareCheckpoint(session, systemInstruction, length, keyAt, current, matchedPrefixCount);
   }
   let history = session.history;
@@ -330,15 +319,11 @@ function prepareInstructions(session, request, {
     stabilityResetReason = 'large_system_change';
   }
   current.unavailable = unavailableFor(Boolean(history));
-  current.planningWrites = hasPlanningWrites(current.unavailable, planningReadOnly);
   if (!history) {
     history = session.history = {
       opening: planTools ? planOpening(systemInstruction) : systemInstruction,
       updates: [],
-      initial: {
-        mark: { length, key: keyAt(length) },
-        current: { paragraphs: current.paragraphs, unavailable: [], planningWrites: false },
-      },
+      initial: { mark: { length, key: keyAt(length) }, current: { paragraphs: current.paragraphs, unavailable: [] } },
     };
   }
   recordUpdate(history, length, keyAt, current);

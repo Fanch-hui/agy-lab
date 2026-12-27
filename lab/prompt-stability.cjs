@@ -109,7 +109,7 @@ class PromptStability {
   // Rewrites a Gemini-format request for prefix caching and returns what the provider
   // request needs: the tool names AGY offered and the optional instruction updates.
   apply(connectionId, request, {
-    describeUnavailable = false, ignorePlainThoughts = false, sessionId = request.sessionId, requestType, planningReadOnly,
+    describeUnavailable = false, ignorePlainThoughts = false, sessionId = request.sessionId, requestType,
   } = {}) {
     const offered = (request.tools || []).flatMap(group => group.functionDeclarations || []);
     if ((request.tools || []).some(group => !Array.isArray(group.functionDeclarations))) return { request };
@@ -161,7 +161,7 @@ class PromptStability {
 
     let unavailable;
     const stable = prepareInstructions(session, request, {
-      planTools, ignorePlainThoughts, isCheckpoint, hashes, planningReadOnly,
+      planTools, ignorePlainThoughts, isCheckpoint, hashes,
       unavailableFor: freezeDescription => {
         if (!isCheckpoint) tools = this.updateSessionTools(session, offered, freezeDescription);
         unavailable = describeUnavailable ? tools.map(tool => tool.name).filter(name => !allowed.has(name)) : [];

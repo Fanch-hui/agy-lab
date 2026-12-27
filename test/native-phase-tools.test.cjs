@@ -226,3 +226,15 @@ test('non-planning unavailable tools omit the planning read-only clarification',
   const repeated = await send(tools, ['read_file'], restricted, execution);
   assert.equal((JSON.stringify(repeated.post.messages).match(/not available at this step/g) || []).length, 1);
 });
+
+for (const protocol of ['responses', 'subscription', 'openai']) {
+  test(protocol + ' explains handoff even when the host already omitted editing tools', async t => {
+    const send = fixture(t, protocol);
+    const review = await send(declare(['read_file', 'exit_plan_mode']), ['exit_plan_mode'], undefined, planning);
+    assert.match(JSON.stringify(review.post), /instead of shell workarounds/);
+    assert.doesNotMatch(JSON.stringify(review.post.tools), /edit_file/);
+    const next = await send(toolsForExecution, ['edit_file'], undefined, execution);
+    assert.deepEqual(next.names, ['edit_file']);
+    assert.doesNotMatch(JSON.stringify(next.post), /instead of shell workarounds/);
+  });
+}

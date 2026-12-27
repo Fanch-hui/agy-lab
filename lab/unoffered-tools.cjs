@@ -28,10 +28,17 @@ function isPlanningTurn(request, allowed) {
 // every review invalidates the shared prefix even when the host tools are identical.
 function restrictPlanningTools(request, allowed) {
   const allowedFunctionNames = [...allowed].filter(name => !WORKSPACE_WRITES.has(name));
-  if (allowedFunctionNames.length === allowed.size) return request;
+  // The host can omit write declarations entirely. Explain the role boundary
+  // independently of the tool catalogue, including on stateless requests.
+  const instruction = request.systemInstruction;
+  const text = '\n\nWorkspace write tools are restricted only during this read-only planning step; ' +
+    'the execution model has them after exit_plan_mode when permitted by the host. ' +
+    'Plan normal file edits instead of shell workarounds.';
+  const systemInstruction = { ...instruction, parts: [...instruction.parts, { text }] };
+  if (allowedFunctionNames.length === allowed.size) return { ...request, systemInstruction };
   const toolConfig = request.toolConfig || {};
   const functionCallingConfig = { ...toolConfig.functionCallingConfig, allowedFunctionNames };
-  return { ...request, toolConfig: { ...toolConfig, functionCallingConfig } };
+  return { ...request, systemInstruction, toolConfig: { ...toolConfig, functionCallingConfig } };
 }
 
 function unavailableResult(part, planning) {
@@ -183,4 +190,4 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
   };
 }
 
-module.exports = { WORKSPACE_WRITES, screenReply, isPlanningTurn, restrictPlanningTools };
+module.exports = { screenReply, isPlanningTurn, restrictPlanningTools };
