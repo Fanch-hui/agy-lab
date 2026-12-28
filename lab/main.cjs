@@ -100,12 +100,14 @@ function focusMasterForLogin() {
 const cloneRuntime = cloneCtx.isClone
   ? require('./clone-runtime.cjs').initCloneRuntime(cloneCtx, { app })
   : null;
+const errorBackends = require('./error-backends.cjs');
 const cloneManager = !cloneCtx.isClone
   ? require('./clone-manager.cjs').createCloneManager({
       masterDir: app.getPath('userData'),
       google,
       cloudDesktop,
       electronApp: app,
+      errorBackends,
       officialEndpoint: () => require('../lsDefaults').LS_CLOUD_CODE_ENDPOINT,
       onOpenMasterLogin: () => focusMasterForLogin(),
     })
@@ -118,6 +120,7 @@ if (cloneManager) {
 app.once('ready', () => {
   if (cloneCtx.isClone) {
     app.once('will-quit', () => {
+      void cloneStack.dispose?.();
       cloneRuntime?.dispose();
       labShell.dispose();
     });
@@ -176,6 +179,7 @@ app.once('ready', () => {
     unsubscribe();
     unsubscribeSiwcQuota();
     unsubscribeCloneEvents();
+    void cloneStack.dispose?.();
     void cloneManager.dispose();
     labShell.dispose();
   });
@@ -430,22 +434,17 @@ register('check-for-updates', () => {
   if (cloneCtx.isClone) throw new Error('请在主体窗口检查更新。');
   return require('./updater-desktop.cjs').handleMenuClick();
 });
-function requireMaster() {
-  if (cloneCtx.isClone) throw new Error('此操作仅限主体窗口。');
-  return cloneManager;
-}
-register('clone-self', () => cloneRuntime ? cloneRuntime.getBadge() : { isClone: false });
-register('clone-state', () => requireMaster().getState());
-register('clone-create', input => requireMaster().createClone(input));
-register('clone-update', (id, patch) => requireMaster().updateClone(id, patch));
-register('clone-delete', id => requireMaster().deleteClone(id));
-register('clone-launch', (id, googleEmail) => requireMaster().launchClone(id, googleEmail ? { googleEmail } : {}));
-register('clone-stop', id => requireMaster().stopClone(id));
-register('clone-switch-account', (id, email) => requireMaster().switchCloneAccount(id, googleEmail(email)));
-register('clone-open-master-login', async () => {
-  if (cloneCtx.isClone) return cloneRuntime.openMasterLogin();
-  focusMasterForLogin();
-  return true;
+const cloneStack = require('./clone-ipc.cjs').createCloneStack({
+  cloneCtx,
+  register,
+  broadcastUiEvent,
+  cloneManager,
+  cloneRuntime,
+  googleQuota,
+  chatgptQuota,
+  connections,
+  electronApp: app,
+  onMasterLogin: () => focusMasterForLogin(),
 });
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');

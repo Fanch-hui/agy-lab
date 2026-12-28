@@ -6,13 +6,23 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { applyCloneCredentialEnv } = require('./clone-env.cjs');
-const { credentialOf, createCloneCredentialSlot } = require('./google-credential-slot.cjs');
+const { createCloneCredentialSlot } = require('./google-credential-slot.cjs');
+const { readCloneSlotSync, verifyCloneSlot } = require('./clone-cred-check.cjs');
+const convClient = require('./clone-conversation-client.cjs');
+const errorBackends = require('./error-backends.cjs');
+const lsRestart = require('./ls-restart.cjs');
 
 const HEARTBEAT_MS = 5_000;
+const STATE_POLL_MS = 10_000;
+const COMMIT_DELAY_MS = 3_500;
 const MAX_HEARTBEAT_FAILURES = 3;
 let activeRuntime = null;
 
-function initCloneRuntime(cloneCtx, { app, fetchFn = globalThis.fetch } = {}) {
+function initCloneRuntime(cloneCtx, {
+  app,
+  fetchFn = globalThis.fetch,
+  restartLs = async () => { await lsRestart.restartWith(async () => true); },
+} = {}) {
   if (!cloneCtx?.isClone) throw new Error('仅在分身模式下可用。');
   if (!cloneCtx.controlUrl || !cloneCtx.controlToken || !Number.isInteger(cloneCtx.epoch) || cloneCtx.epoch <= 0) {
     throw new Error('分身缺少主体控制通道参数。');
@@ -30,38 +40,23 @@ function initCloneRuntime(cloneCtx, { app, fetchFn = globalThis.fetch } = {}) {
 
   let disposed = false;
   let timer;
+  let statePollTimer;
+  let commitDebounce;
   let watcher;
   let watchDebounce;
+  let offEndpoint = null;
+  let localEndpoint = null;
   let consecutiveFailures = 0;
   let lastReportedHash = '';
   let registered = false;
-
-  function readCloneSlotSync() {
-    const credDir = path.join(cloneCtx.credHomeDir, '.agy-lab');
-    const unifiedFlag = path.join(credDir, 'agy-lab-001-unified-session');
-    const unifiedFile = path.join(credDir, 'jetski-standalone-oauth-token-unified');
-    const regularFile = path.join(credDir, 'jetski-standalone-oauth-token');
-    const file = fs.existsSync(unifiedFlag) ? unifiedFile : regularFile;
-    let raw;
-    try { raw = fs.readFileSync(file, 'utf8').trim(); } catch (error) {
-      if (error.code === 'ENOENT') return undefined;
-      throw error;
-    }
-    if (!raw) return undefined;
-    return 'go-keyring-base64:' + Buffer.from(raw, 'utf8').toString('base64');
-  }
+  const trackedRunStates = new Map();
 
   function verifyLocalCredentialSlot() {
-    const rawValue = readCloneSlotSync();
-    if (!rawValue) throw new Error('分身凭据槽为空，已阻止启动以防串号。');
-    const login = credentialOf(slot, rawValue);
-    if (login.email.toLowerCase() !== email.toLowerCase()) {
-      throw new Error(`分身凭据槽账号（${login.email}）与分配账号（${email}）不一致，已阻止启动。`);
-    }
+    const login = verifyCloneSlot({ credHomeDir: cloneCtx.credHomeDir, slot, assignedEmail: email });
     if (login.hasAccess) {
-      lastReportedHash = crypto.createHash('sha256').update(rawValue).digest('hex');
+      lastReportedHash = crypto.createHash('sha256').update(login.value).digest('hex');
     }
-    return { ...login, value: rawValue };
+    return login;
   }
 
   function prepareLanguageServerEnv(env) {
@@ -83,16 +78,90 @@ function initCloneRuntime(cloneCtx, { app, fetchFn = globalThis.fetch } = {}) {
     return { status: response.status, ok: response.ok, data };
   }
 
+  function endpointPayload() {
+    if (!localEndpoint) return {};
+    const origin = String(localEndpoint.origin || 'http://').replace(/\/+$/, '');
+    const hostPart = origin.replace(/^https?:\/\//i, '');
+    return {
+      lsAddress: `${hostPart}:${localEndpoint.port}`,
+      lsOrigin: origin,
+      csrfToken: localEndpoint.csrfToken || '',
+    };
+  }
+
+  function getRunningIds() {
+    return [...trackedRunStates.entries()].filter(([, st]) => st === 'RUNNING').map(([id]) => id);
+  }
+
+  function scheduleCommit() {
+    if (disposed) return;
+    clearTimeout(commitDebounce);
+    commitDebounce = setTimeout(() => {
+      void request('history-commit', {
+        body: { epoch: cloneCtx.epoch, runningIds: getRunningIds() },
+      }).catch(() => {});
+    }, COMMIT_DELAY_MS);
+    commitDebounce.unref?.();
+  }
+
+  async function pollRunStates() {
+    if (disposed || !localEndpoint) return [];
+    let list;
+    try {
+      list = await convClient.listConversations(localEndpoint, { pageSize: 50, includeArchived: false });
+    } catch {
+      return getRunningIds();
+    }
+    for (const conv of (list?.conversations || [])) {
+      const id = conv?.id;
+      if (!id) continue;
+      const runState = conv?.state?.runState;
+      const isRunning = runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING';
+      const prev = trackedRunStates.get(id);
+      if (isRunning) {
+        trackedRunStates.set(id, 'RUNNING');
+        await request('conversation-lock', {
+          body: { epoch: cloneCtx.epoch, conversationId: id },
+        }).catch(() => {});
+      } else if (prev === 'RUNNING') {
+        trackedRunStates.set(id, 'IDLE');
+        await request('conversation-unlock', {
+          body: { epoch: cloneCtx.epoch, conversationId: id },
+        }).catch(() => {});
+        scheduleCommit();
+      }
+    }
+    return getRunningIds();
+  }
+
+  async function syncHistoryNow() {
+    const runningIds = await pollRunStates();
+    if (runningIds.length) throw new Error('当前有正在运行的会话，请等待运行结束后再同步历史。');
+    const res = await request('history-sync', {
+      body: { epoch: cloneCtx.epoch, runningIds: [] },
+    });
+    if (!res.ok) throw new Error(res.data?.error?.message || '同步历史会话失败。');
+    try { await restartLs(); } catch { /* restart handled by host */ }
+    return { ok: true, ...(res.data || {}) };
+  }
+
+  async function getHistoryStatus() {
+    const res = await request('history-status', { method: 'GET' });
+    if (!res.ok) return { vaultCount: 0, pendingUpdates: 0, activeLocks: [] };
+    return res.data || { vaultCount: 0, pendingUpdates: 0, activeLocks: [] };
+  }
+
   async function sendHeartbeat() {
     if (disposed) return;
     try {
+      const lsInfo = endpointPayload();
       if (!registered) {
         const reg = await request('register', {
-          body: { pid: process.pid, epoch: cloneCtx.epoch, email },
+          body: { pid: process.pid, epoch: cloneCtx.epoch, email, ...lsInfo },
         });
         if (reg.ok) registered = true;
       }
-      const res = await request('heartbeat', { body: { epoch: cloneCtx.epoch, status: 'running' } });
+      const res = await request('heartbeat', { body: { epoch: cloneCtx.epoch, status: 'running', ...lsInfo } });
       if (res.status === 409) {
         console.warn('[agy-lab] 分身租约已失效，正在退出。');
         gracefulQuit();
@@ -112,11 +181,10 @@ function initCloneRuntime(cloneCtx, { app, fetchFn = globalThis.fetch } = {}) {
   async function reportTokenIfChanged() {
     if (disposed) return;
     try {
-      const rawValue = readCloneSlotSync();
+      const rawValue = readCloneSlotSync(cloneCtx.credHomeDir);
       if (!rawValue) return;
-      const login = credentialOf(slot, rawValue);
+      const login = verifyCloneSlot({ credHomeDir: cloneCtx.credHomeDir, slot, assignedEmail: email });
       if (!login || !login.hasAccess) return;
-      if (login.email.toLowerCase() !== email.toLowerCase()) return;
       const hash = crypto.createHash('sha256').update(rawValue).digest('hex');
       if (hash === lastReportedHash) return;
       lastReportedHash = hash;
@@ -163,9 +231,18 @@ function initCloneRuntime(cloneCtx, { app, fetchFn = globalThis.fetch } = {}) {
 
   function start() {
     startTokenWatcher();
+    offEndpoint = errorBackends.onLocalEndpointChange(ep => {
+      localEndpoint = ep;
+      if (ep && !disposed) {
+        void sendHeartbeat();
+        void pollRunStates();
+      }
+    });
     void sendHeartbeat();
     timer = setInterval(() => { void sendHeartbeat(); }, HEARTBEAT_MS);
     timer.unref?.();
+    statePollTimer = setInterval(() => { void pollRunStates(); }, STATE_POLL_MS);
+    statePollTimer.unref?.();
     if (app?.on) {
       app.on('browser-window-created', (_event, win) => decorateWindow(win));
       for (const win of (app?.BrowserWindow?.getAllWindows?.() || [])) decorateWindow(win);
@@ -177,7 +254,10 @@ function initCloneRuntime(cloneCtx, { app, fetchFn = globalThis.fetch } = {}) {
     disposed = true;
     if (activeRuntime === api) activeRuntime = null;
     if (timer) clearInterval(timer);
+    if (statePollTimer) clearInterval(statePollTimer);
     clearTimeout(watchDebounce);
+    clearTimeout(commitDebounce);
+    try { offEndpoint?.(); } catch { /* closing */ }
     try { watcher?.close?.(); } catch { /* closing */ }
   }
 
@@ -192,6 +272,13 @@ function initCloneRuntime(cloneCtx, { app, fetchFn = globalThis.fetch } = {}) {
     }),
     prepareLanguageServerEnv,
     verifyLocalCredentialSlot,
+    syncHistoryNow,
+    getHistoryStatus,
+    registerLocalEndpoint: ep => {
+      localEndpoint = ep;
+      void sendHeartbeat();
+      void pollRunStates();
+    },
     async listAccounts() {
       const res = await request('accounts', { method: 'GET' });
       if (!res.ok) throw new Error(res.data?.error?.message || '无法从主体获取 Google 账号列表。');

@@ -13,35 +13,12 @@ const { createCloneRegistry } = require('./clone-registry.cjs');
 const { createCloneLeases } = require('./clone-leases.cjs');
 const { createCloneControlBus } = require('./clone-control-bus.cjs');
 const { createCloneCredentialSlot, readLogin } = require('./google-credential-slot.cjs');
+const { createCloneHistoryBridge } = require('./clone-history-bridge.cjs');
+const cloneProcess = require('./clone-process.cjs');
 const sharedConfig = require('./shared-config.cjs');
 const { removeEntryNoFollow } = require('./safe-remove.cjs');
 
 const DEFAULT_OFFICIAL_ENDPOINT = 'https://daily-cloudcode-pa.sandbox.googleapis.com';
-const MAX_MCP_BYTES = 1024 * 1024;
-const STOP_TIMEOUT_MS = 5_000;
-
-function writeFileAtomic(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = `${file}.${crypto.randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temp, data, { flag: 'wx', mode: 0o600 });
-    fs.renameSync(temp, file);
-  } finally {
-    fs.rmSync(temp, { force: true });
-  }
-}
-
-function snapshotMasterMcp(masterDir, cloneDir) {
-  const source = path.join(masterDir, 'gemini', 'config', 'mcp_config.json');
-  const target = path.join(cloneDir, 'gemini', 'config', 'mcp_config.json');
-  try {
-    const stat = fs.lstatSync(source, { throwIfNoEntry: false });
-    if (!stat || !stat.isFile() || stat.size > MAX_MCP_BYTES) return;
-    writeFileAtomic(target, fs.readFileSync(source));
-  } catch {
-    // Non-fatal snapshot failure; clone keeps its own config.
-  }
-}
 
 function createCloneManager({
   masterDir,
@@ -49,8 +26,10 @@ function createCloneManager({
   cloudDesktop,
   electronApp = null,
   officialEndpoint = DEFAULT_OFFICIAL_ENDPOINT,
+  errorBackends = null,
   registry = createCloneRegistry(masterDir),
   leases = createCloneLeases(masterDir),
+  historyBridge = createCloneHistoryBridge({ masterDir, errorBackends }),
   spawnFn = spawn,
   labDir = __dirname,
   execPath = process.execPath,
@@ -64,6 +43,7 @@ function createCloneManager({
   const controlBus = createCloneControlBus({
     cloneLeases: leases,
     onRegister: (cloneId, body) => {
+      historyBridge.onRegister(cloneId, body);
       const clone = registry.get(cloneId);
       const entry = running.get(cloneId);
       return {
@@ -71,6 +51,9 @@ function createCloneManager({
         googleEmail: entry?.email || body?.email || '',
         proxyUrl: entry?.proxyUrl || '',
       };
+    },
+    onHeartbeat: (cloneId, body) => {
+      historyBridge.onHeartbeat(cloneId, body);
     },
     onTokenReport: async (cloneId, email, value, epoch) => {
       await google.ingestCloneCredential(email, value);
@@ -93,6 +76,24 @@ function createCloneManager({
     onOpenMasterLogin: async cloneId => {
       if (typeof onOpenMasterLogin === 'function') await onOpenMasterLogin(cloneId);
     },
+    onHistoryCommit: async (cloneId, options) => {
+      const res = historyBridge.onHistoryCommit(cloneId, options);
+      events.emit('change');
+      return res;
+    },
+    onHistoryStatus: async cloneId => historyBridge.onHistoryStatus(cloneId),
+    onHistorySync: async (cloneId, options) => {
+      const res = historyBridge.onHistorySync(cloneId, options);
+      events.emit('change');
+      return res;
+    },
+    onConversationLock: (cloneId, conversationId, epoch) => {
+      const label = running.get(cloneId)?.label || registry.get(cloneId)?.name || cloneId;
+      historyBridge.acquireConversationLock(cloneId, conversationId, label, epoch);
+    },
+    onConversationUnlock: (cloneId, conversationId) => {
+      historyBridge.releaseConversationLock(cloneId, conversationId);
+    },
   });
 
   function emitChange() {
@@ -102,31 +103,6 @@ function createCloneManager({
   function clonePaths(cloneId) {
     const cloneDir = path.join(masterDir, 'clones', cloneId);
     return { cloneDir, credHomeDir: path.join(cloneDir, 'cred-home') };
-  }
-
-  function buildSpawnArgs(cloneId) {
-    const extra = [`--agy-lab-clone=${cloneId}`, `--agy-lab-master-dir=${masterDir}`];
-    if (electronApp?.isPackaged) return extra;
-    const appPath = electronApp?.getAppPath?.();
-    return appPath ? [appPath, ...extra] : extra;
-  }
-
-  function buildSpawnEnv({ clone, email, token, epoch, busUrl, proxyUrl }) {
-    const env = {
-      ...process.env,
-      AGY_LAB_MASTER_DIR: masterDir,
-      AGY_LAB_CONTROL_URL: busUrl,
-      AGY_LAB_CLONE_TOKEN: token,
-      AGY_LAB_CLONE_EPOCH: String(epoch),
-      AGY_LAB_CLONE_PROXY_URL: proxyUrl,
-      AGY_LAB_CLONE_EMAIL: email,
-      AGY_LAB_CLONE_LABEL: clone.name,
-      AGY_LAB_CLONE_COLOR: clone.color || '',
-    };
-    for (const key of Object.keys(env)) {
-      if (key.toLowerCase() === 'agy_lab_cred_home') delete env[key];
-    }
-    return env;
   }
 
   async function finalizeExit(cloneId) {
@@ -148,6 +124,7 @@ function createCloneManager({
       }
     } finally {
       await cloneSlot.remove().catch(() => {});
+      await historyBridge.finalizeCloneExit(cloneId).catch(() => {});
       await cloudDesktop.closeCloneProxy?.(cloneId).catch(() => {});
       controlBus.unregisterClone(cloneId);
       leases.releaseClone(cloneId);
@@ -180,7 +157,8 @@ function createCloneManager({
       }
       fs.mkdirSync(path.join(cloneDir, 'gemini'), { recursive: true, mode: 0o700 });
       sharedConfig.linkSharedConfig(path.join(cloneDir, 'gemini'), path.join(os.homedir(), '.gemini'));
-      snapshotMasterMcp(masterDir, cloneDir);
+      cloneProcess.snapshotMasterMcp(masterDir, cloneDir);
+      await historyBridge.prepareForLaunch(cloneId);
 
       const resolvedEndpoint = typeof officialEndpoint === 'function' ? officialEndpoint() : officialEndpoint;
       const proxyInfo = await cloudDesktop.createCloneProxy({
@@ -191,14 +169,14 @@ function createCloneManager({
       const token = crypto.randomBytes(32).toString('hex');
       controlBus.registerClone(cloneId, token);
       const busUrl = controlBus.url;
-      const args = buildSpawnArgs(cloneId);
-      const env = buildSpawnEnv({ clone, email, token, epoch: lease.epoch, busUrl, proxyUrl: proxyInfo.url });
+      const args = cloneProcess.buildSpawnArgs({ electronApp, cloneId, masterDir });
+      const env = cloneProcess.buildSpawnEnv({ masterDir, clone, email, token, epoch: lease.epoch, busUrl, proxyUrl: proxyInfo.url });
       const child = spawnFn(execPath, args, { env, stdio: 'ignore', detached: false });
       if (!child?.pid && child?.once) {
         // Allow synchronous test doubles without pid immediately.
       }
       if (Number.isInteger(child?.pid)) leases.updateHolderPid(cloneId, child.pid);
-      const entry = { child, token, email, epoch: lease.epoch, proxyUrl: proxyInfo.url, stopping: false };
+      const entry = { child, token, email, epoch: lease.epoch, proxyUrl: proxyInfo.url, label: clone.name, stopping: false };
       running.set(cloneId, entry);
       registry.update(cloneId, { preferredGoogleEmail: email, lastLaunchedAt: new Date().toISOString() });
       child.once?.('exit', () => { void finalizeExit(cloneId); });
@@ -221,22 +199,7 @@ function createCloneManager({
       return { stopped: true };
     }
     entry.stopping = true;
-    const exited = new Promise(resolve => {
-      if (!entry.child?.once) return resolve();
-      let done = false;
-      const finish = () => { if (!done) { done = true; resolve(); } };
-      entry.child.once('exit', finish);
-      entry.child.once('error', finish);
-    });
-    try { entry.child?.kill?.('SIGTERM'); } catch { /* ignore */ }
-    const timeout = new Promise(resolve => {
-      const t = setTimeout(() => {
-        try { entry.child?.kill?.('SIGKILL'); } catch { /* ignore */ }
-        resolve('timeout');
-      }, STOP_TIMEOUT_MS);
-      t.unref?.();
-    });
-    await Promise.race([exited, timeout]);
+    await cloneProcess.waitForChildExit(entry.child);
     await finalizeExit(cloneId);
     return { stopped: true };
   }
@@ -349,6 +312,12 @@ function createCloneManager({
     dispose,
     leases,
     registry,
+    historySync: historyBridge.historySync,
+    getCloneEndpoint: cloneId => historyBridge.getCloneEndpoint(cloneId),
+    getMasterEndpoint: () => historyBridge.getMasterEndpoint(),
+    setMasterRunningIdsProvider: fn => historyBridge.setMasterRunningIdsProvider(fn),
+    syncHistory: options => historyBridge.syncHistory({ ...options, activeCloneIds: [...running.keys()] }),
+    getHistoryStatus: () => historyBridge.getHistoryStatus({ activeCloneIds: [...running.keys()] }),
   };
 }
 

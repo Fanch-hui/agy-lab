@@ -7,7 +7,7 @@ const http = require('node:http');
 const { isValidCloneId } = require('./clone-env.cjs');
 
 const MAX_BODY = 256 * 1024;
-const PATH_RE = /^\/v1\/clones\/([a-z0-9][a-z0-9-]{0,23})\/(register|heartbeat|token-report|reauth-required|accounts|request-switch|open-master-login)$/;
+const PATH_RE = /^\/v1\/clones\/([a-z0-9][a-z0-9-]{0,23})\/(register|heartbeat|token-report|reauth-required|accounts|request-switch|open-master-login|history-commit|history-status|history-sync|conversation-lock|conversation-unlock)$/;
 
 function tokensEqual(expected, actual) {
   if (typeof expected !== 'string' || typeof actual !== 'string') return false;
@@ -61,11 +61,17 @@ function sendJson(res, status, payload) {
 function createCloneControlBus({
   cloneLeases,
   onRegister,
+  onHeartbeat,
   onTokenReport,
   onReauthRequired,
   onGetAccounts,
   onSwitchRequested,
   onOpenMasterLogin,
+  onHistoryCommit,
+  onHistoryStatus,
+  onHistorySync,
+  onConversationLock,
+  onConversationUnlock,
 } = {}) {
   const tokens = new Map();
   let server;
@@ -120,6 +126,7 @@ function createCloneControlBus({
         lsAddress: typeof body.lsAddress === 'string' ? body.lsAddress : undefined,
       });
       if (!rt) return { status: 409, payload: { error: { code: 409, message: '分身租约已过期。' } } };
+      onHeartbeat?.(cloneId, body);
       return { status: 200, payload: { ok: true } };
     }
     if (action === 'token-report') {
@@ -154,6 +161,46 @@ function createCloneControlBus({
       await onOpenMasterLogin?.(cloneId);
       return { status: 200, payload: { ok: true } };
     }
+    if (action === 'history-commit') {
+      const epoch = Number(body.epoch);
+      if (!cloneLeases.heartbeat(cloneId, { epoch })) {
+        return { status: 409, payload: { error: { code: 409, message: '租约版本号已过期。' } } };
+      }
+      const result = onHistoryCommit
+        ? await onHistoryCommit(cloneId, { runningIds: Array.isArray(body.runningIds) ? body.runningIds : [] })
+        : { committed: [], skipped: [] };
+      return { status: 200, payload: { ok: true, ...result } };
+    }
+    if (action === 'history-status') {
+      const result = onHistoryStatus ? await onHistoryStatus(cloneId) : { vaultCount: 0, pendingUpdates: 0 };
+      return { status: 200, payload: { ok: true, ...result } };
+    }
+    if (action === 'history-sync') {
+      const epoch = Number(body.epoch);
+      if (!cloneLeases.heartbeat(cloneId, { epoch })) {
+        return { status: 409, payload: { error: { code: 409, message: '租约版本号已过期。' } } };
+      }
+      const result = onHistorySync
+        ? await onHistorySync(cloneId, { runningIds: Array.isArray(body.runningIds) ? body.runningIds : [] })
+        : { updated: [], removed: [], skipped: [] };
+      return { status: 200, payload: { ok: true, ...result } };
+    }
+    if (action === 'conversation-lock') {
+      const epoch = Number(body.epoch);
+      if (!cloneLeases.heartbeat(cloneId, { epoch })) {
+        return { status: 409, payload: { error: { code: 409, message: '租约版本号已过期。' } } };
+      }
+      await onConversationLock?.(cloneId, String(body.conversationId || ''), epoch);
+      return { status: 200, payload: { ok: true } };
+    }
+    if (action === 'conversation-unlock') {
+      const epoch = Number(body.epoch);
+      if (!cloneLeases.heartbeat(cloneId, { epoch })) {
+        return { status: 409, payload: { error: { code: 409, message: '租约版本号已过期。' } } };
+      }
+      await onConversationUnlock?.(cloneId, String(body.conversationId || ''), epoch);
+      return { status: 200, payload: { ok: true } };
+    }
     return { status: 404, payload: { error: { code: 404, message: 'Unknown action' } } };
   }
 
@@ -176,7 +223,7 @@ function createCloneControlBus({
         sendJson(res, 401, { error: { code: 401, message: 'Unauthorized.' } });
         return;
       }
-      const isGet = action === 'accounts';
+      const isGet = action === 'accounts' || action === 'history-status';
       if (isGet && req.method !== 'GET') {
         sendJson(res, 405, { error: { code: 405, message: 'Method not allowed.' } });
         return;

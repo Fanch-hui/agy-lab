@@ -150,6 +150,7 @@
   function normalizeTab(tab) {
     if (tab === 'env' || tab === 'settings') return 'env';
     if (tab === 'clones' && !isCloneWindow) return 'clones';
+    if (tab === 'bot' && !isCloneWindow && typeof api.botState === 'function') return 'bot';
     return 'accounts';
   }
 
@@ -162,6 +163,8 @@
       ['accounts', txt('账号与模型', 'Accounts & Models')],
       ...(!isCloneWindow && typeof api.cloneState === 'function'
         ? [['clones', txt('分身', 'Clones')]] : []),
+      ...(!isCloneWindow && typeof api.botState === 'function'
+        ? [['bot', txt('主控 Bot', 'Master Bot')]] : []),
       ['env', txt('环境与工具', 'Environment & Tools')],
     ];
     const bodyEl = el('div', { className: 'agy-lab-body' });
@@ -213,6 +216,11 @@
       bodyEl.append(el('div', { className: 'agy-lab-stack' }, clonesSlot));
       const clonesMount = ui.mountClonesPanel?.(clonesSlot, { api, lang });
       activeMount = { destroy() { clonesMount?.destroy?.(); } };
+    } else if (activeTab === 'bot') {
+      const botSlot = el('div', null);
+      bodyEl.append(el('div', { className: 'agy-lab-stack' }, botSlot));
+      const botMount = ui.mountBotPanel?.(botSlot, { api, lang });
+      activeMount = { destroy() { botMount?.destroy?.(); } };
     } else {
       const subagentsSlot = el('div', null);
       const envSlot = el('div', null);
@@ -308,7 +316,7 @@
     if (!info?.isClone) return;
     isCloneWindow = true;
     ui.mountCloneBadge?.({ api });
-    if (open && activeTab === 'clones') {
+    if (open && (activeTab === 'clones' || activeTab === 'bot')) {
       activeTab = 'accounts';
       renderPage();
     }

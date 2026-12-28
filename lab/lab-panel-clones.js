@@ -14,9 +14,17 @@
     let destroyed = false;
     let busy = false;
     let state = { supported: false, clones: [], accounts: [] };
+    let historyState = null;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-clones-section' } });
     const titleEl = el('h2', { className: 'agy-lab-section-title' }, txt('分身', 'Clones'));
+    const syncAllBtn = btn(txt('同步历史', 'Sync history'), () => void runAction(async () => {
+      const res = await api.cloneSyncHistory?.();
+      statusEl.textContent = txt(
+        `已同步：归档 ${res?.committed?.length || 0}，分发 ${res?.updated?.length || 0}。`,
+        `Synced: ${res?.committed?.length || 0} committed, ${res?.updated?.length || 0} distributed.`,
+      );
+    }), 'ghost');
     const addLoginBtn = btn(txt('主体添加账号', 'Add account in Master'), () => {
       void api.cloneOpenMasterLogin?.().catch(error => {
         statusEl.textContent = cleanError(error);
@@ -24,10 +32,11 @@
     }, 'ghost');
     const header = el('div', { className: 'agy-lab-section-head' },
       titleEl,
-      el('div', { className: 'agy-lab-toolbar' }, addLoginBtn));
+      el('div', { className: 'agy-lab-toolbar' }, syncAllBtn, addLoginBtn));
     const unsupportedEl = el('div', { className: 'agy-lab-status', role: 'status', hidden: true }, txt(
       '当前版本的语言服务尚未启用分身凭据隔离，请使用新版构建产物。',
       'This language service build lacks clone credential isolation. Use a newly built app.'));
+    const historyBar = el('div', { className: 'agy-lab-sub', dataset: { testid: 'agy-lab-history-summary' } });
     const listHost = el('div', { className: 'agy-lab-stack' });
     const nameInput = el('input', {
       type: 'text',
@@ -40,7 +49,7 @@
     const createRow = el('div', { className: 'agy-lab-toolbar agy-lab-clone-create' }, nameInput, accountSelect, createBtn);
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
 
-    root.append(header, unsupportedEl, listHost, createRow, statusEl);
+    root.append(header, unsupportedEl, historyBar, listHost, createRow, statusEl);
     container.replaceChildren(root);
 
     function accountOptions(selected, runningCloneId) {
@@ -113,6 +122,15 @@
 
       const actions = [];
       if (clone.running) {
+        if (typeof api.cloneSyncHistory === 'function') {
+          actions.push(btn(txt('同步', 'Sync'), () => void runAction(async () => {
+            const res = await api.cloneSyncHistory(clone.id);
+            statusEl.textContent = txt(
+              `已同步：更新 ${res?.updated?.length || 0} 条。`,
+              `Synced: ${res?.updated?.length || 0} updated.`,
+            );
+          }), 'ghost'));
+        }
         actions.push(btn(txt('停止', 'Stop'), () => void runAction(async () => {
           await api.cloneStop(clone.id);
         }), 'ghost'));
@@ -136,6 +154,15 @@
       root.hidden = false;
       unsupportedEl.hidden = state.supported !== false;
       createRow.hidden = !state.supported;
+      if (historyState) {
+        const pending = historyState.pendingUpdates || 0;
+        historyBar.textContent = txt(
+          `历史库：已归档 ${historyState.vaultCount || 0} 条空闲会话 · 待同步 ${pending} 条`,
+          `History vault: ${historyState.vaultCount || 0} idle archived · ${pending} pending`,
+        );
+      } else {
+        historyBar.textContent = '';
+      }
       renderCreateAccountSelect();
       if (!state.clones.length) {
         listHost.replaceChildren(el('div', { className: 'agy-lab-empty' }, txt(
@@ -149,7 +176,12 @@
     async function refresh() {
       if (destroyed) return;
       try {
-        state = await api.cloneState();
+        const [nextState, nextHistory] = await Promise.all([
+          api.cloneState(),
+          Promise.resolve(api.cloneHistoryStatus?.()).catch(() => null),
+        ]);
+        state = nextState;
+        if (nextHistory) historyState = nextHistory;
         render();
       } catch (error) {
         statusEl.textContent = cleanError(error);
@@ -157,12 +189,14 @@
     }
 
     const offChange = api.onClonesChange?.(() => void refresh()) || null;
+    const offHistory = api.onCloneHistoryChange?.(() => void refresh()) || null;
     void refresh();
 
     return {
       destroy() {
         destroyed = true;
         try { offChange?.(); } catch { /* ignore */ }
+        try { offHistory?.(); } catch { /* ignore */ }
         root.remove();
       },
       refresh,
@@ -172,16 +206,43 @@
   function mountCloneBadge({ api = ui.createLabApi() } = {}) {
     if (!api || typeof api.cloneSelf !== 'function') return { destroy() {} };
     let badgeEl = null;
+    let syncBtn = null;
     let destroyed = false;
     void Promise.resolve(api.cloneSelf()).then(badge => {
       if (destroyed || !badge?.isClone) return;
+      const nodes = [
+        el('span', { className: 'agy-lab-clone-dot', style: { background: badge.color || '#3b82f6' } }),
+        el('span', { className: 'agy-lab-clone-badge-text' }, `${badge.name} · ${badge.email}`),
+      ];
+      if (typeof api.cloneSyncHistory === 'function') {
+        syncBtn = el('button', {
+          type: 'button',
+          className: 'agy-lab-clone-badge-sync',
+          title: '同步历史会话（空闲时刷新）',
+          onClick: () => {
+            if (!syncBtn || syncBtn.disabled) return;
+            syncBtn.disabled = true;
+            syncBtn.textContent = '同步中…';
+            void api.cloneSyncHistory().then(res => {
+              syncBtn.textContent = '已同步';
+              syncBtn.title = `已同步 ${res?.updated?.length || 0} 条`;
+            }).catch(error => {
+              syncBtn.textContent = '同步失败';
+              syncBtn.title = error?.message || '同步失败';
+            }).finally(() => {
+              setTimeout(() => {
+                if (syncBtn) { syncBtn.disabled = false; syncBtn.textContent = '同步'; }
+              }, 2500);
+            });
+          },
+        }, '同步');
+        nodes.push(syncBtn);
+      }
       badgeEl = el('div', {
         className: 'agy-lab-clone-badge',
         dataset: { testid: 'agy-lab-clone-badge' },
         title: badge.prefix || '',
-      },
-      el('span', { className: 'agy-lab-clone-dot', style: { background: badge.color || '#3b82f6' } }),
-      el('span', { className: 'agy-lab-clone-badge-text' }, `${badge.name} · ${badge.email}`));
+      }, ...nodes);
       document.body.appendChild(badgeEl);
     }).catch(() => {});
     return {
