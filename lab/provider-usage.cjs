@@ -48,12 +48,14 @@ function usageTracker(onUsage) {
     };
     let reported = false;
     let advanced = false;
+    let outputAdvanced = false;
     for (const [key, value] of Object.entries(fields)) {
       if (!safeCount(value)) continue;
       // Keep corrections for accounting. Replaying an earlier count cannot extend the wait.
       if (value > (peaks[key] ?? 0)) {
         peaks[key] = value;
         advanced = true;
+        if (key === 'outputTokenCount' || key === 'thoughtsTokenCount') outputAdvanced = true;
       }
       latest[key] = value;
       reported = true;
@@ -65,7 +67,7 @@ function usageTracker(onUsage) {
     if (outputTokenCount !== undefined) {
       gemini.candidatesTokenCount = Math.max(0, outputTokenCount - (gemini.thoughtsTokenCount ?? 0));
     }
-    return { metadata: gemini, cacheWriteTokens, counts, advanced };
+    return { metadata: gemini, cacheWriteTokens, counts, advanced, outputAdvanced };
   };
 }
 

@@ -211,6 +211,14 @@ async function forward({ upstream, transport, inventory }, request, response, { 
   const contentLength = body?.length ?? bodyFile?.size;
   if (contentLength && request.headers['content-length'] === undefined) headers.push('Content-Length', String(contentLength));
   const controller = new AbortController();
+  const expireIdleOnAbort = target.pathname === GENERATE_PATH ? (() => {
+    let expired = false;
+    return () => {
+      if (expired) return;
+      expired = true;
+      transport.resetIdleSockets();
+    };
+  })() : undefined;
   let outgoing;
   let fileStream;
   let replied = false;
@@ -229,6 +237,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
     finish('aborted');
     controller.abort();
     outgoing?.destroy();
+    expireIdleOnAbort?.();
   }
   response.once('close', () => {
     if (!response.writableFinished || stoppedUploadEarly || (streaming && !request.readableEnded)) abortUpload();
@@ -243,6 +252,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
     incoming.on('error', () => {
       releaseBodyFile();
       finish('upstream-error');
+      expireIdleOnAbort?.();
       if (!response.destroyed && !response.writableEnded) response.destroy();
     });
     const earlyReply = streaming && !request.readableEnded;
@@ -269,6 +279,7 @@ async function forward({ upstream, transport, inventory }, request, response, { 
   function onError(error) {
     if (streaming && outgoing) request.unpipe(outgoing);
     releaseBodyFile();
+    expireIdleOnAbort?.();
     // The upstream response stream owns errors after its headers arrive.
     if ((streaming || fileStream) && replied) return;
     finish(controller.signal.aborted ? 'aborted' : 'upstream-error');
