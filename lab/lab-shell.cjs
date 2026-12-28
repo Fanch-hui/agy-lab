@@ -12,6 +12,7 @@ const { isEligibleContents, loopbackHttpsOrigin } = require('./powertools-electr
 const SHARED_SCRIPTS = [
   'lab-panel-core.js',
   'lab-panel-google.js',
+  'lab-panel-clones.js',
   'lab-panel-chatgpt.js',
   'lab-panel-models.js',
   'lab-panel-env.js',

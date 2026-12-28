@@ -584,3 +584,65 @@
 .agy-overlay:has(> [data-testid="model-quota-panel"]) {
   max-height: min(calc(var(--available-height, 100dvh) - 8px), calc(100dvh - 24px));
 }
+
+/* Clone cards and clone window badge */
+.agy-lab-clone-card {
+  border: 1px solid var(--lab-border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--lab-card);
+}
+.agy-lab-clone-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.agy-lab-clone-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.agy-lab-clone-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  flex: none;
+}
+.agy-lab-clone-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agy-lab-clone-create {
+  align-items: stretch;
+}
+.agy-lab-clone-create .agy-lab-input {
+  flex: 1 1 140px;
+  min-width: 110px;
+}
+.agy-lab-clone-account {
+  width: 100%;
+}
+.agy-lab-clone-badge {
+  position: fixed;
+  top: 10px;
+  right: 14px;
+  z-index: 2147483000;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--lab-border, rgba(128, 128, 128, 0.3));
+  background: var(--lab-card, rgba(24, 24, 27, 0.92));
+  color: var(--lab-fg, #eef0f4);
+  font-size: 11.5px;
+  line-height: 1.2;
+  pointer-events: none;
+}

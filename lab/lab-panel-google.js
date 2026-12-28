@@ -249,6 +249,10 @@
     function accountBadges(acct, isLive, plan) {
       const nodes = [];
       if (isLive) nodes.push(el('span', { className: 'agy-lab-pill', dataset: { tone: 'active' } }, txt('当前', 'Active')));
+      if (acct.leasedBy) {
+        nodes.push(el('span', { className: 'agy-lab-pill', dataset: { tone: 'warning' } },
+          txt(`分身占用 · ${acct.leasedBy.label}`, `Clone · ${acct.leasedBy.label}`)));
+      }
       if (plan) nodes.push(el('span', { className: 'agy-lab-pill' }, plan));
       if (acct.refreshError) nodes.push(el('span', { className: 'agy-lab-pill', dataset: { tone: 'critical' }, title: acct.refreshError }, txt('续期失败', 'Refresh failed')));
       else if (acct.refreshing) nodes.push(el('span', { className: 'agy-lab-pill' }, txt('续期中', 'Refreshing')));
@@ -258,6 +262,7 @@
 
     function makeAccountActions(acct) {
       const email = acct.email;
+      const locked = Boolean(acct.leasedBy);
       const items = [];
       if (!acct.current) {
         items.push(btn(txt('切换', 'Switch'), () => {
@@ -271,7 +276,7 @@
               : txt('请在主窗口查看登录状态。', 'Check sign-in status in the main window.');
             onChanged?.();
           });
-        }, 'ghost'));
+        }, 'ghost', { disabled: locked }));
       }
       items.push(btn(txt('移除', 'Remove'), () => {
         void runBusy(txt('正在移除…', 'Removing…'), async () => {
@@ -282,7 +287,7 @@
             : txt(`已移除 ${email}。`, `Removed ${email}.`);
           onChanged?.();
         });
-      }, 'ghost danger'));
+      }, 'ghost danger', { disabled: locked }));
       return el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } }, items);
     }
 

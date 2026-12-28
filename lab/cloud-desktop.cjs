@@ -2,6 +2,7 @@
 
 // The desktop's single Cloud Code proxy, with state in the Electron user data directory.
 const path = require('node:path');
+const cloneEnv = require('./clone-env.cjs');
 const { startCloudProxy } = require('./cloud-proxy.cjs');
 const { disableAicodeRouting } = require('./orchestrator-roles.cjs');
 const { applySubagentPolicyToExperiments, extractCatalogueModels, readSubagentPolicy } = require('./subagent-models.cjs');
@@ -15,6 +16,15 @@ let activeProxy;
 let gemini;
 let cachedCatalogue = null;
 let skippedByConnection = new Map();
+let cloneModeDetected;
+const cloneProxies = new Map();
+
+function isCloneMode() {
+  if (cloneModeDetected === undefined) {
+    try { cloneModeDetected = cloneEnv.parseCloneContext().isClone; } catch { cloneModeDetected = false; }
+  }
+  return cloneModeDetected;
+}
 
 function skippedModelLevels(connectionId) {
   return skippedByConnection.get(connectionId);
@@ -69,15 +79,18 @@ function nativeRoute() {
 }
 
 function availableSubagentModels() {
+  if (isCloneMode()) return [];
   const connections = require('./connections.cjs');
   return extractCatalogueModels(cachedCatalogue, connections.listConnections());
 }
 
 function geminiModels(planners) {
+  if (isCloneMode()) return { models: [], groupedModels: {} };
   return gemini?.models(planners) ?? { models: [], groupedModels: {} };
 }
 
 function geminiEnvironment(url) {
+  if (isCloneMode()) return {};
   return gemini.environment(url);
 }
 
@@ -107,11 +120,65 @@ function resetIdleSockets() {
 }
 
 async function cloudEndpoint(officialEndpoint) {
+  if (isCloneMode()) {
+    const proxyUrl = process.env.AGY_LAB_CLONE_PROXY_URL;
+    if (!proxyUrl) throw new Error('分身缺少主体代理地址（AGY_LAB_CLONE_PROXY_URL）。');
+    return proxyUrl;
+  }
   return (await sharedProxy(officialEndpoint)).url;
+}
+
+async function createCloneProxy({ cloneId, officialEndpoint, cloneDir = null }) {
+  if (cloneProxies.has(cloneId)) {
+    const existing = cloneProxies.get(cloneId);
+    return { url: existing.url, port: existing.port };
+  }
+  const { app } = require('electron');
+  const connections = require('./connections.cjs');
+  const { generate } = require('./provider.cjs');
+  const { SlotTable } = require('./native-models.cjs');
+  const { SignatureStore } = require('./native-signatures.cjs');
+  const { createNativeRoute } = require('./native-route.cjs');
+  const { PromptStability } = require('./prompt-stability.cjs');
+  const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
+  const baseDir = cloneDir || path.join(app.getPath('userData'), 'clones', cloneId);
+  const route = createNativeRoute({
+    listConnections: connections.listConnections,
+    getConnection: connections.resolveConnection,
+    generate,
+    activity: externalActivity,
+    onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
+    slotTable: new SlotTable(path.join(baseDir, 'native-model-slots.json')),
+    signatures: new SignatureStore(path.join(baseDir, 'native-signatures.json')),
+    stability: new PromptStability(),
+    includeOrchestratorExec: false,
+  });
+  const proxy = await startCloudProxy({
+    upstream: officialEndpoint,
+    inventoryFile: path.join(baseDir, 'cloud-request-inventory.json'),
+    external: route,
+    observeNativeCache: true,
+  });
+  const parsed = new URL(proxy.url);
+  const entry = { proxy, url: proxy.url, port: Number(parsed.port) };
+  cloneProxies.set(cloneId, entry);
+  return { url: entry.url, port: entry.port };
+}
+
+async function closeCloneProxy(cloneId) {
+  const entry = cloneProxies.get(cloneId);
+  if (!entry) return;
+  cloneProxies.delete(cloneId);
+  try { await entry.proxy?.close?.(); } catch { /* closing */ }
+}
+
+async function closeAllCloneProxies() {
+  await Promise.all([...cloneProxies.keys()].map(id => closeCloneProxy(id)));
 }
 
 function closeProxyOnQuit(app) {
   app.once('will-quit', () => {
+    void closeAllCloneProxies();
     if (!shared) return;
     // The host owns the quit sequence. Open spool handles are removed by the OS.
     void shared.then(proxy => proxy.close()).catch(error => {
@@ -121,4 +188,4 @@ function closeProxyOnQuit(app) {
   });
 }
 
-module.exports = { availableSubagentModels, geminiModels, geminiEnvironment, sharedProxy, cloudEndpoint, inventoryPath, skippedModelLevels, closeProxyOnQuit, resetIdleSockets };
+module.exports = { availableSubagentModels, geminiModels, geminiEnvironment, sharedProxy, cloudEndpoint, inventoryPath, skippedModelLevels, closeProxyOnQuit, resetIdleSockets, createCloneProxy, closeCloneProxy, closeAllCloneProxies };

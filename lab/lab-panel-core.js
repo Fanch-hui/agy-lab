@@ -60,6 +60,16 @@
         showCloudInventory: () => call('show-cloud-inventory'),
         exportErrors: () => call('export-errors'),
         checkForUpdates: () => call('check-for-updates'),
+        cloneState: () => call('clone-state'),
+        cloneCreate: input => call('clone-create', input),
+        cloneUpdate: (id, patch) => call('clone-update', id, patch),
+        cloneDelete: id => call('clone-delete', id),
+        cloneLaunch: (id, googleEmail) => call('clone-launch', id, googleEmail),
+        cloneStop: id => call('clone-stop', id),
+        cloneSwitchAccount: (id, email) => call('clone-switch-account', id, email),
+        cloneOpenMasterLogin: () => call('clone-open-master-login'),
+        cloneSelf: () => call('clone-self'),
+        onClonesChange: fn => bridge.on('clones-changed', fn),
         onOpenPanel: fn => bridge.on('open-panel', fn),
       };
     }

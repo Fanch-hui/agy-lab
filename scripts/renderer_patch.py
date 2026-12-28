@@ -106,6 +106,8 @@ def patch_desktop_renderer(binary_path, platform, arch, version, *, powertools_s
     if platform in ("darwin", "win32"):
         from bundle_review_cadence import patch_review_cadence
         patch_review_cadence(binary_path, platform, arch, version)
+    from bundle_cred_home import patch_cred_home
+    patch_cred_home(binary_path, platform, arch, version)
     return patch_renderer(binary_path, version=version, powertools_scope_bridge=powertools_scope_bridge, local_gemini=local_gemini)
 
 
