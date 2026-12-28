@@ -370,6 +370,24 @@ test('standalone Context & Speed patch embeds the exact shared core and keeps ba
   assert.match(source('metrics.mjs'), /turn.maxContext = call.maxContextTokens/);
   assert.doesNotThrow(() => new vm.Script(source('panel-controls.js')));
   assert.match(source('models.mjs'), /import \{ [^\n]*SPEED_SAMPLE[^\n]* from '\.\/lab-speed-core\.mjs'/);
+  const routes = new Map();
+  const controlsSource = source('panel-controls.js');
+  new vm.Script(source('main.mjs').replaceAll('import.meta.url', "'file:///monitor/main.mjs'")).runInNewContext({
+    URL,
+    app: { page(route, handler) { routes.set(route, handler); } },
+    readFileSync(url) {
+      assert.equal(String(url), 'file:///monitor/panel-controls.js');
+      return controlsSource;
+    },
+    Response: class {
+      constructor(body, options = {}) { this.body = body; this.contentType = options.contentType; }
+    },
+  });
+  const controlsRoute = source('index.html').match(/<script src="(\/panel-controls\.js)" defer><\/script>/)?.[1];
+  assert.equal(controlsRoute, '/panel-controls.js');
+  const controlsResponse = routes.get(controlsRoute)();
+  assert.equal(controlsResponse.body, controlsSource);
+  assert.equal(controlsResponse.contentType, 'text/javascript; charset=utf-8');
   const display = source('app.js');
   assert.match(display, /\.\.\.thirdPartyRows\(lastSnapshot\.thirdParty\)/);
   assert.match(display, /set\('speedNote', '按端到端耗时估算/);
