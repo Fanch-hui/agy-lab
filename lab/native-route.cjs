@@ -9,18 +9,20 @@ const { createNativeStream, writeError } = require('./native-stream.cjs');
 const { MODEL_PREFIX, injectCatalogue, resolveVariant } = require('./native-models.cjs');
 const { createWireCacheObserver } = require('./wire-cache-observer.cjs');
 const { prefixShape, digest } = require('./prefix-shape.cjs');
-const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI } = require('./reasoning.cjs');
+const { usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, providerOutputTokensOf } = require('./reasoning.cjs');
 const { screenReply, turnPhase, restrictPlanningTools } = require('./unoffered-tools.cjs');
+const { createToolValidator } = require('./tool-arguments.cjs');
 const { modelFailureMessage } = require('./model-provider-error.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { LIMIT_EXCEEDED_CODES } = require('./chatgpt-quota.cjs');
-const { cacheSample } = require('./provider-usage.cjs');
+const { generateWithOfferedTools } = require('./native-generation.cjs');
 const { extractConversationId, declaredToolNames } = require('./external-activity.cjs');
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const { createDeepSeekToolHistory } = require('./deepseek-tool-history.cjs');
 const { adaptHistoryAttachments } = require('./history-attachments.cjs');
 const { getModelIdleSnapshot } = require('./model-idle.cjs');
 const { createHostStreamRetryLedger } = require('./host-retry.cjs');
+const { outputTokensWithin, parseOutputTokens } = require('./output-tokens.cjs');
 
 const SUBSCRIPTION_REPLAY_LIMIT_MS = 5 * 60_000;
 
@@ -33,116 +35,6 @@ function connectionScope(connection) {
   const identity = [connection.id, normalizeBaseUrl(connection.baseUrl), connection.model, connection.apiKey || ''];
   if (usesAnthropic(connection) || usesGemini(connection)) identity.push(connection.wireApi);
   return `api:${createHash('sha256').update(JSON.stringify(identity)).digest('hex')}`;
-}
-
-function addReportedUsage(result, usage) {
-  if (!usage) return;
-  result.usageReports++;
-  if (result.subscription) {
-    (result.attemptUsage ??= []).push({
-      attempt: result.postAttempts, generation: result.generations,
-      promptTokens: usage.promptTokenCount, cachedTokens: usage.cachedContentTokenCount,
-      outputTokens: usage.outputTokenCount, reasoningTokens: usage.thoughtsTokenCount,
-    });
-  }
-  const totals = result.usage ??= {};
-  for (const [field, value] of Object.entries(usage)) {
-    if (Number.isFinite(value)) totals[field] = (totals[field] ?? 0) + value;
-  }
-  const sample = cacheSample(usage);
-  if (sample) {
-    result.cacheUsage.promptTokens += sample.promptTokens;
-    result.cacheUsage.cachedTokens += sample.cachedTokens;
-  }
-}
-
-async function generateWithOfferedTools(generate, options, createReply, stream, result, history, canStartRetry = () => true) {
-  // Each correction replays the conversation and can consume subscription quota.
-  const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
-  let request = history?.request ?? options.request;
-  for (;;) {
-    // A screened-out tool call can finish without forwarding any payload.
-    // Don't start a billable correction behind a blocked heartbeat.
-    if (stream.draining) await stream.draining;
-    options.signal.throwIfAborted();
-    let reply = createReply();
-    let usage, cacheWriteTokens, status;
-    let headerResetRetries = 0;
-    let retryAnnounced = false;
-    const flushAttemptUsage = () => {
-      addReportedUsage(result, usage);
-      if (Number.isFinite(cacheWriteTokens)) {
-        result.cacheWriteTokens = (result.cacheWriteTokens ?? 0) + cacheWriteTokens;
-      }
-      usage = undefined;
-      cacheWriteTokens = undefined;
-    };
-    result.generations++;
-    try {
-      const outcome = await generate({
-        ...options, request,
-        canRetryStream: () => !reply.blocked && stream.canRetryStream() && canStartRetry(),
-        onPost: () => {
-          status = undefined;
-          flushAttemptUsage();
-          result.postAttempts++;
-          options.wire.post();
-          // A failed attempt may have held an unoffered tool call without forwarding it.
-          if (reply.rejected.length || reply.dropped) reply = createReply();
-        },
-        onResponseHeaders: headers => {
-          if (retryAnnounced) {
-            retryAnnounced = false;
-            options.onPhase?.({ phase: 'waiting-model' });
-          }
-          options.onResponseHeaders?.(headers);
-        },
-        onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
-          if (stage === 'http_response') status = httpStatus;
-          (result.transportFailures ??= []).push({
-            attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
-          });
-          if (options.connection?.authType === 'siwc' && stage === 'awaiting_headers'
-              && code === 'ECONNRESET' && (retry === 'before_response' || retry === 'read_reset')) {
-            headerResetRetries++;
-            retryAnnounced = true;
-            options.onPhase?.({ phase: 'retrying', retryCount: headerResetRetries });
-          }
-        },
-        onUsage: (report, written) => {
-          usage = report;
-          cacheWriteTokens = written;
-        },
-        onChunk: async chunk => {
-          options.wire.chunk(chunk);
-          const screened = reply.screen(chunk);
-          if (!screened) return;
-          await stream.forward(screened);
-          history?.remember(screened);
-        },
-      });
-      if (outcome?.serviceTier) result.serviceTier = outcome.serviceTier;
-      if (outcome?.singleToolCall) result.sessionSingleTool = true;
-      if (outcome?.recoveredTerminal) result.recoveredTerminal = true;
-      if (outcome?.recoveredToolCalls) {
-        result.recoveredToolCalls = (result.recoveredToolCalls ?? 0) + outcome.recoveredToolCalls;
-      }
-    } catch (error) {
-      const recovery = history?.recover(request, error, status ?? error?.httpStatus);
-      if (!recovery || !stream.canRetryStream() || stream.headersSent || options.signal.aborted) throw error;
-      request = recovery;
-      continue;
-    } finally {
-      // Stream usage is cumulative within a POST; count its last report once.
-      flushAttemptUsage();
-      const unoffered = reply.rejected.length + reply.dropped;
-      if (unoffered) result.unofferedCalls = (result.unofferedCalls || 0) + unoffered;
-    }
-    if (reply.blocked) throw new Error('模型只返回了本轮未提供的工具，已停止执行。');
-    if (!reply.rejected.length) return;
-    if (result.generations >= maxGenerations) throw new Error('模型多次调用本轮未提供的工具，已停止自动续写。');
-    request = reply.continued(request);
-  }
 }
 
 function callableToolNames(request) {
@@ -226,17 +118,23 @@ function createNativeRoute({
     if (controller.signal.aborted) return;
     const provider = `${connection.model}（${connection.authType === 'siwc' ? 'ChatGPT 订阅' : new URL(connection.baseUrl).host}）`;
     const hostRequest = structuredClone(envelope.request || {});
+    const hostOutputLimit = parseOutputTokens(hostRequest.generationConfig?.maxOutputTokens);
+    const reportedOutputLimit = providerOutputTokensOf(connection.providerOutputTokens);
     const hostTools = callableToolNames(hostRequest);
     const phase = turnPhase(hostRequest, hostTools);
     const planning = phase === 'planning';
-    // A native handoff may omit generationConfig or carry the planner's
-    // larger limit. Never increase an explicit per-step budget.
-    if ((variant.orchestratorExec || phase) && connection.authType !== 'siwc' &&
+    // Normal agent steps share the catalogue budget, including native handoffs
+    // that omit generationConfig or carry the planner's larger limit. Keep
+    // smaller explicit limits and leave auxiliary or subscription requests alone.
+    if (connection.authType !== 'siwc' &&
         (!envelope.requestType || envelope.requestType === 'agent')) {
+      const ceiling = Math.min(variant.outputTokens, reportedOutputLimit ?? variant.outputTokens);
       const config = hostRequest.generationConfig ??= {};
-      config.maxOutputTokens = Math.min(config.maxOutputTokens ?? variant.outputTokens, variant.outputTokens);
+      config.maxOutputTokens = outputTokensWithin(config.maxOutputTokens, ceiling);
     }
     const original = planning ? restrictPlanningTools(hostRequest, hostTools) : hostRequest;
+    const toolValidator = (!envelope.requestType || envelope.requestType === 'agent')
+      ? createToolValidator(original, callableToolNames(original)) : undefined;
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
     // CLI and desktop expose different tool sets even when they use the same connection.
     const cacheScope = variant.orchestratorExec && includeOrchestratorExec ? `executor:${connectionId}` : connectionId;
@@ -267,6 +165,8 @@ function createNativeRoute({
       // A hashed session marker shows whether Orchestrator sub-calls share one conversation key.
       session: sessionId ? digest(sessionId).slice(0, 8) : null,
       providerModel: connection.model,
+      ...(hostOutputLimit !== undefined && { hostOutputLimit }),
+      ...(reportedOutputLimit !== undefined && { providerOutputLimit: reportedOutputLimit }),
       reasoningEffort: variant.effort,
       requestType: envelope.requestType,
       // User messages that carry text, which maps each call to the user turn it serves.
@@ -291,7 +191,9 @@ function createNativeRoute({
     const conversationId = activity && extractConversationId(envelope);
     const allowed = offered ?? (planning ? callableToolNames(original) : hostTools);
     const phaseTools = {};
-    const createReply = () => screenReply(allowed, { mayCorrect: Boolean(offered), phaseTools, planning });
+    const createReply = () => screenReply(allowed, {
+      mayCorrect: Boolean(offered), phaseTools, planning, validator: toolValidator,
+    });
     const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     const wire = observeWire(result, sessionId ? digest(stabilityId, sessionId, connection.model) : undefined);
@@ -341,6 +243,17 @@ function createNativeRoute({
       writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
       hostStreamRetries.release(attachedRetry);
+      const lastAttempt = result.wire?.at(-1);
+      if (lastAttempt) {
+        for (const key of ['maxOutputTokens', 'thinkingBudget', 'finishCategory', 'visibleOutput',
+          'reasoningOutput', 'recoveryApplied', 'recoveryReason']) {
+          if (lastAttempt[key] !== undefined) result[key] = lastAttempt[key];
+        }
+        if (lastAttempt.maxOutputTokens !== undefined) result.effectiveOutputLimit = lastAttempt.maxOutputTokens;
+      } else if (connection.authType !== 'siwc' && (!envelope.requestType || envelope.requestType === 'agent')) {
+        const effective = parseOutputTokens(hostRequest.generationConfig?.maxOutputTokens);
+        if (effective !== undefined) result.effectiveOutputLimit = effective;
+      }
       const keepalives = stream.close();
       if (Object.keys(phaseTools).length) result.phaseTools = phaseTools;
       if (keepalives) result.hostKeepalives = keepalives;

@@ -393,6 +393,13 @@ function messagesFor(request, historyUpdates = [], updateRole = 'user', { ignore
   return messages;
 }
 
+function parametersFor(declaration) {
+  // 标准 JSON Schema 优先原样保留，仅对 Gemini 旧版 parameters 执行兼容转换。
+  return declaration.parametersJsonSchema ?? (
+    declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
+  );
+}
+
 function toolsFor(request) {
   const declarations = [];
   for (const group of request.tools || []) {
@@ -406,10 +413,7 @@ function toolsFor(request) {
         function: {
           name: declaration.name,
           ...(declaration.description ? { description: declaration.description } : {}),
-          // 标准 JSON Schema 优先原样保留，仅对 Gemini 旧版 parameters 执行兼容转换；统一排序对象键保持跨会话前缀稳定。
-          parameters: orderedJsonValue(declaration.parametersJsonSchema ?? (
-            declaration.parameters == null ? { type: 'object', properties: {} } : schemaForOpenAI(declaration.parameters)
-          )),
+          parameters: orderedJsonValue(parametersFor(declaration)),
         },
       });
     }
@@ -650,7 +654,7 @@ function responseMetadataTracker(fallbackModel) {
 }
 
 module.exports = {
-  normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
+  normalizeBaseUrl, messagesFor, upstreamModelParts, toolsFor, parametersFor, sseData, responseFrames, responseChunk, responseMetadataTracker,
   requestProviderStream, clientHeaders, generationSession, isOpenRouterUrl, isOpencodeUrl, modelThoughtKind, plainSystemInstructionText,
   systemInstructionText, isPlainObject, parseDataImageUrl, classifyInlineAttachment,
   latestToolBatchUnpaired, toolCallSignature, toolResultRecord, isUnpairedToolHistory,

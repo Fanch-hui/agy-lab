@@ -122,7 +122,7 @@ async function generate(options) {
     method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
   }, { apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs },
   (response, emitChunk, providerIdle) => readCompletions(response, emitChunk, {
-    onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
+    onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle, wire,
   }));
 }
 
@@ -136,7 +136,7 @@ function completeTrailer({ data }) {
   }
 }
 
-async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle }) {
+async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fallbackModel, signal, providerIdle, wire }) {
   const calls = new Map();
   const observeUsage = usageTracker(onUsage);
   let reasoningText = '';
@@ -211,7 +211,13 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
           throw new Error('The model reported tool calls without returning any');
         }
         const finishReason = finishReasonFor(choice.finish_reason);
-        const parts = finishReason === 'STOP' ? toolParts(calls, reasoningText) : [];
+        let parts = [];
+        if (finishReason === 'STOP') {
+          parts = toolParts(calls, reasoningText);
+          wire?.terminal?.(choice.finish_reason, { toolStarted: parts.length > 0 });
+        } else {
+          wire?.terminal?.(choice.finish_reason, { toolStarted: calls.size > 0 });
+        }
         emptyStop = finishReason === 'STOP' && !hasText && !parts.length;
         if (!emptyStop) await emit(responseChunk(parts, finishReason));
         finished = true;
@@ -230,4 +236,4 @@ async function readCompletions(response, onChunk, { onUsage, apiKey, onPhase, fa
   return serviceTier ? { serviceTier } : {};
 }
 
-module.exports = { generate, normalizeBaseUrl, requestFor };
+module.exports = { generate, normalizeBaseUrl, requestFor, readCompletions };

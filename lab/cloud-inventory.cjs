@@ -7,6 +7,7 @@ const path = require('node:path');
 const zlib = require('node:zlib');
 const { newShape, addShape, serializeShape } = require('./inventory-shape.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
+const { FINISH_CATEGORIES, RECOVERY_REASONS } = require('./generation-finish.cjs');
 const { subscriptionHistory } = require('./subscription-diagnostics.cjs');
 
 const SAMPLED = {
@@ -200,6 +201,9 @@ class Inventory {
     generations, postAttempts, usageReports, requestedServiceTier, serviceTier, failed, cancelled,
     durationMs, hostKeepalives, transportFailures, subscription, systemUpdateBytes, sessionSingleTool,
     attemptUsage, recoveredTerminal, recoveredToolCalls, hostRetryHint, phaseTools, wire,
+    hostOutputLimit, providerOutputLimit, effectiveOutputLimit, thinkingBudget,
+    finishCategory, visibleOutput, reasoningOutput, recoveryApplied, recoveryReason,
+    toolValidationFailures, toolCorrectionAttempts,
   }) {
     const { entry } = this.entry('POST', url);
     const totals = entry.cache ??= { promptTokens: 0, cachedTokens: 0, hitRate: null };
@@ -213,6 +217,12 @@ class Inventory {
     totals.hitRate = knownInput ? Number((totals.cachedTokens / knownInput).toFixed(3)) : null;
     entry.systemVariants = withVariant(entry.systemVariants, shape.system, shape.systemSections);
     entry.toolVariants = withVariant(entry.toolVariants, shape.tools, shape.toolList);
+    const safeCount = value => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    const bounded = {
+      hostOutputLimit: safeCount(hostOutputLimit), providerOutputLimit: safeCount(providerOutputLimit),
+      effectiveOutputLimit: safeCount(effectiveOutputLimit), thinkingBudget: safeCount(thinkingBudget),
+      toolValidationFailures: safeCount(toolValidationFailures), toolCorrectionAttempts: safeCount(toolCorrectionAttempts),
+    };
     const call = {
       at: new Date().toISOString(), model, providerModel, reasoningEffort, session, requestType, userTurns,
       ...(contentsCount !== undefined ? { contentsCount } : {}),
@@ -228,6 +238,12 @@ class Inventory {
       promptTokens: usage?.promptTokenCount, cachedTokens: usage?.cachedContentTokenCount, cacheWriteTokens,
       ...(unreported ? { unreportedPromptTokens: unreported } : {}),
       outputTokens: usage?.outputTokenCount, reasoningTokens: usage?.thoughtsTokenCount,
+      ...Object.fromEntries(Object.entries(bounded).filter(([, value]) => value !== undefined)),
+      ...(FINISH_CATEGORIES.has(finishCategory) && { finishCategory }),
+      ...(typeof visibleOutput === 'boolean' && { visibleOutput }),
+      ...(typeof reasoningOutput === 'boolean' && { reasoningOutput }),
+      ...(typeof recoveryApplied === 'boolean' && { recoveryApplied }),
+      ...(RECOVERY_REASONS.has(recoveryReason) && { recoveryReason }),
       requestedServiceTier, serviceTier, failed, cancelled,
       ...(unofferedCalls ? { unofferedCalls } : {}),
       ...(phaseTools && { phaseTools }),
