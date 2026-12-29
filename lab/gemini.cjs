@@ -261,7 +261,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
 
 async function generateGemini({
   connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase,
-  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay,
+  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
 }) {
   const url = `${geminiBaseUrl(connection?.baseUrl)}/models/${geminiModelPath(connection.model)}:streamGenerateContent?alt=sse`;
   const payload = requestFor(connection, request, reasoningEffort, cache);
@@ -275,7 +275,7 @@ async function generateGemini({
     method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
+    onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
   }, (response, emitChunk, providerIdle) => readGemini(response, emitChunk, {
     onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
   }));

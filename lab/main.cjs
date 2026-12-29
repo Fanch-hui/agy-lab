@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog, powerMonitor } = require('electron');
 const cloneEnv = require('./clone-env.cjs');
 const cloneCtx = cloneEnv.parseCloneContext(process.argv, process.env, app.getPath('userData'));
+const modelIdle = require('./model-idle.cjs');
+if (!cloneCtx.isClone) modelIdle.initModelIdle(app.getPath('userData'));
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
 const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
@@ -383,6 +385,13 @@ register('set-subagent-models', input => {
   return { policy, availableModels: require('./cloud-desktop.cjs').availableSubagentModels() };
 });
 register('orchestrator-review', () => orchestratorReview.reviewState(app.getPath('userData')));
+register('model-idle', () => ({ ...modelIdle.getModelIdleState(), ...(cloneCtx.isClone ? { clone: true } : {}) }));
+register('set-model-idle', value => {
+  if (cloneCtx.isClone) throw new Error('分身模式下请在主体应用设置外部模型空闲超时。');
+  const state = modelIdle.saveModelIdle(value);
+  broadcastUiEvent('agy-lab:model-idle-changed', state);
+  return state;
+});
 register('set-orchestrator-review', async value => {
   const result = await orchestratorReview.saveReviewInterval(value, {
     userDataDir: app.getPath('userData'),

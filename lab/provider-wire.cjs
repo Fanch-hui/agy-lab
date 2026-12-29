@@ -12,6 +12,7 @@ const { sseData, responseFrames } = require('./provider-stream.cjs');
 const { orderedJsonValue, orderedJsonObject } = require('./canonical-json.cjs');
 const { matchToolResults } = require('./tool-history.cjs');
 const { isLoopbackHost } = require('./proxy-config.cjs');
+const { getModelIdleSnapshot } = require('./model-idle.cjs');
 
 // Plain HTTP is accepted only for hosts that cannot be reached over the public internet: this
 // machine, private and link-local addresses, and names that only a local resolver answers.
@@ -485,8 +486,10 @@ async function httpError(response, apiKey, formatError, signal) {
 
 async function requestProviderStream(url, init, {
   apiKey, formatError, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, onPost,
-  streamRetries = STREAM_RETRIES, emptyOutputRetries = EMPTY_OUTPUT_RETRIES, streamRetryDelay = RETRY_DELAY_MS, ...transport
+  streamRetries = STREAM_RETRIES, emptyOutputRetries = EMPTY_OUTPUT_RETRIES, streamRetryDelay = RETRY_DELAY_MS,
+  idleTimeoutMs, headersTimeoutMs, ...transport
 }, consume) {
+  const resolvedIdleTimeoutMs = idleTimeoutMs ?? headersTimeoutMs ?? getModelIdleSnapshot().timeoutMs;
   // Losing the headers and losing the response body can both follow a billable generation.
   const retryBudget = { postSend: 0 };
   let emptyRetries = 0;
@@ -504,9 +507,10 @@ async function requestProviderStream(url, init, {
   for (;;) {
     let providerIdle;
     const response = await postStream(url, init, {
-      ...transport, delay: streamRetryDelay, onTransportFailure, canRetryStream, retryBudget, postSendRetriesLimit: streamRetries,
+      ...transport, delay: streamRetryDelay, onTransportFailure, canRetryStream, retryBudget,
+      postSendRetriesLimit: streamRetries, headersTimeoutMs: resolvedIdleTimeoutMs,
       onPost() {
-        providerIdle = createIdleDeadline();
+        providerIdle = createIdleDeadline(resolvedIdleTimeoutMs);
         onPost?.();
       },
     });

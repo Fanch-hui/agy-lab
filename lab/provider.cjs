@@ -99,7 +99,7 @@ function toolParts(calls, reasoning) {
 async function generate(options) {
   const {
     connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase, reasoningEffort, cache,
-    canRetryStream, streamRetries, streamRetryDelay,
+    canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
   } = options;
   if (usesAnthropic(connection)) {
     return generateAnthropic(options);
@@ -120,7 +120,7 @@ async function generate(options) {
   if (connection.apiKey) headers.authorization = `Bearer ${connection.apiKey}`;
   return requestProviderStream(url, {
     method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
-  }, { apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, streamRetries, streamRetryDelay },
+  }, { apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs },
   (response, emitChunk, providerIdle) => readCompletions(response, emitChunk, {
     onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
   }));

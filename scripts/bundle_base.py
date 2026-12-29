@@ -136,6 +136,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'set-subscription-speed', 'history-mode', 'set-history-mode',
         'subagent-models', 'set-subagent-models',
         'orchestrator-review', 'set-orchestrator-review',
+        'model-idle', 'set-model-idle',
         'proxy-state', 'set-proxy', 'refresh-proxy',
         'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
         'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
@@ -147,7 +148,7 @@ LAB_PRELOAD_SNIPPET = f"""
     ]);
     const EVENTS = new Set([
         'google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed',
-        'orchestrator-review-changed', 'open-panel', 'clones-changed',
+        'orchestrator-review-changed', 'model-idle-changed', 'open-panel', 'clones-changed',
         'clone-history-changed', 'bot-event', 'bot-channels-changed',
     ]);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{

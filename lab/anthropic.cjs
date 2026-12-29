@@ -226,7 +226,7 @@ function requestFor(connection, request, reasoningEffort, cache = {}) {
 
 async function generateAnthropic({
   connection, request, signal, wire, onChunk, onPost, onTransportFailure, onResponseHeaders, onUsage, onPhase,
-  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay,
+  reasoningEffort, cache, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
 }) {
   const url = `${anthropicBaseUrl(connection?.baseUrl)}/messages`;
   const payload = requestFor(connection, request, reasoningEffort, cache);
@@ -241,7 +241,7 @@ async function generateAnthropic({
     method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
   }, {
     apiKey: connection.apiKey, onPost, onTransportFailure, onResponseHeaders,
-    onChunk, canRetryStream, streamRetries, streamRetryDelay,
+    onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
   }, (response, emitChunk, providerIdle) => readAnthropic(response, emitChunk, {
     onUsage, apiKey: connection.apiKey, onPhase, fallbackModel: connection.model, signal, providerIdle,
   }));

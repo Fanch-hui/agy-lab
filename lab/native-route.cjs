@@ -19,10 +19,10 @@ const { extractConversationId, declaredToolNames } = require('./external-activit
 const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const { createDeepSeekToolHistory } = require('./deepseek-tool-history.cjs');
 const { adaptHistoryAttachments } = require('./history-attachments.cjs');
+const { getModelIdleSnapshot } = require('./model-idle.cjs');
+const { createHostStreamRetryLedger } = require('./host-retry.cjs');
 
-const MAX_HOST_STREAM_RETRIES = 2;
-const HOST_RETRY_WINDOW_MS = 120_000;
-const MAX_TRACKED_RETRY_KEYS = 256;
+const SUBSCRIPTION_REPLAY_LIMIT_MS = 5 * 60_000;
 
 // Public slots can outlive an account or endpoint change. Scope private state to
 // the resolved provider while keeping subscription state stable across token refreshes.
@@ -56,7 +56,7 @@ function addReportedUsage(result, usage) {
   }
 }
 
-async function generateWithOfferedTools(generate, options, createReply, stream, result, history) {
+async function generateWithOfferedTools(generate, options, createReply, stream, result, history, canStartRetry = () => true) {
   // Each correction replays the conversation and can consume subscription quota.
   const maxGenerations = options.connection.authType === 'siwc' ? 2 : 3;
   let request = history?.request ?? options.request;
@@ -67,6 +67,8 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
     options.signal.throwIfAborted();
     let reply = createReply();
     let usage, cacheWriteTokens, status;
+    let headerResetRetries = 0;
+    let retryAnnounced = false;
     const flushAttemptUsage = () => {
       addReportedUsage(result, usage);
       if (Number.isFinite(cacheWriteTokens)) {
@@ -79,7 +81,7 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
     try {
       const outcome = await generate({
         ...options, request,
-        canRetryStream: () => !reply.blocked && stream.canRetryStream(),
+        canRetryStream: () => !reply.blocked && stream.canRetryStream() && canStartRetry(),
         onPost: () => {
           status = undefined;
           flushAttemptUsage();
@@ -88,11 +90,24 @@ async function generateWithOfferedTools(generate, options, createReply, stream, 
           // A failed attempt may have held an unoffered tool call without forwarding it.
           if (reply.rejected.length || reply.dropped) reply = createReply();
         },
+        onResponseHeaders: headers => {
+          if (retryAnnounced) {
+            retryAnnounced = false;
+            options.onPhase?.({ phase: 'waiting-model' });
+          }
+          options.onResponseHeaders?.(headers);
+        },
         onTransportFailure: ({ stage, elapsedMs, code, syscall, httpStatus, retry }) => {
           if (stage === 'http_response') status = httpStatus;
           (result.transportFailures ??= []).push({
             attempt: result.postAttempts || undefined, stage, elapsedMs, code, syscall, httpStatus, retry,
           });
+          if (options.connection?.authType === 'siwc' && stage === 'awaiting_headers'
+              && code === 'ECONNRESET' && (retry === 'before_response' || retry === 'read_reset')) {
+            headerResetRetries++;
+            retryAnnounced = true;
+            options.onPhase?.({ phase: 'retrying', retryCount: headerResetRetries });
+          }
         },
         onUsage: (report, written) => {
           usage = report;
@@ -177,55 +192,8 @@ function createNativeRoute({
   onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
 }) {
   const observeWire = createWireCacheObserver();
-  const hostStreamRetries = new Map();
+  const hostStreamRetries = createHostStreamRetryLedger();
   const deepSeekHistory = createDeepSeekToolHistory();
-
-  function pruneHostStreamRetries(now) {
-    for (const [key, record] of hostStreamRetries) {
-      if (!record.active && record.expiresAt <= now) hostStreamRetries.delete(key);
-    }
-  }
-
-  function attachHostStreamRetry(fingerprint) {
-    if (!hostStreamRetries.size) return undefined;
-    pruneHostStreamRetries(performance.now());
-    const record = hostStreamRetries.get(fingerprint);
-    if (!record) return undefined;
-    record.active++;
-    return { fingerprint, record };
-  }
-
-  function releaseHostStreamRetry(attached) {
-    if (!attached) return;
-    const { fingerprint, record } = attached;
-    record.active = Math.max(0, record.active - 1);
-    if (!record.active && record.expiresAt <= performance.now() && hostStreamRetries.get(fingerprint) === record) {
-      hostStreamRetries.delete(fingerprint);
-    }
-  }
-
-  function clearHostStreamRetry(fingerprint) {
-    const record = hostStreamRetries.get(fingerprint);
-    if (!record) return;
-    record.count = 0;
-    record.expiresAt = 0;
-    if (!record.active) hostStreamRetries.delete(fingerprint);
-  }
-
-  function allowHostStreamRetry(fingerprint) {
-    const now = performance.now();
-    pruneHostStreamRetries(now);
-    const record = hostStreamRetries.get(fingerprint);
-    if (record) {
-      record.expiresAt = now + HOST_RETRY_WINDOW_MS;
-      if (record.count >= MAX_HOST_STREAM_RETRIES) return false;
-      record.count++;
-      return true;
-    }
-    if (hostStreamRetries.size >= MAX_TRACKED_RETRY_KEYS) return false;
-    hostStreamRetries.set(fingerprint, { count: 1, expiresAt: now + HOST_RETRY_WINDOW_MS, active: 0 });
-    return true;
-  }
 
   function matches(model) {
     // The host keeps its catalogue until restart. Removed Lab IDs still belong to this route.
@@ -235,6 +203,7 @@ function createNativeRoute({
   // Resolves with the provider's token usage and the shape of the cacheable prefix, for diagnosis.
   async function handle(envelope, response, { geminiRest = false, cacheSessionId, cliReferences = geminiRest } = {}) {
     if (response.destroyed || response.writableEnded || response.socket?.destroyed) return;
+    const idleTimeoutMs = getModelIdleSnapshot().timeoutMs;
     const controller = new AbortController();
     response.on('close', () => {
       if (!response.writableFinished) controller.abort();
@@ -314,6 +283,11 @@ function createNativeRoute({
       cacheUsage: { promptTokens: 0, cachedTokens: 0 },
     };
     const startedAt = performance.now();
+    const localReplayDeadlineAt = connection.authType === 'siwc'
+      ? startedAt + Math.min(SUBSCRIPTION_REPLAY_LIMIT_MS, idleTimeoutMs)
+      : undefined;
+    let subscriptionReplayDeadlineAt = localReplayDeadlineAt;
+    const canStartRetry = () => subscriptionReplayDeadlineAt === undefined || performance.now() < subscriptionReplayDeadlineAt;
     const conversationId = activity && extractConversationId(envelope);
     const allowed = offered ?? (planning ? callableToolNames(original) : hostTools);
     const phaseTools = {};
@@ -327,20 +301,23 @@ function createNativeRoute({
     let responseHeaders;
     let limitHit = false;
     try {
-      attachedRetry = hostStreamRetries.size ? attachHostStreamRetry(getRetryFingerprint()) : undefined;
+      attachedRetry = hostStreamRetries.size ? hostStreamRetries.attach(getRetryFingerprint()) : undefined;
+      if (connection.authType === 'siwc' && attachedRetry?.record?.replayDeadlineAt !== undefined) {
+        subscriptionReplayDeadlineAt = Math.min(subscriptionReplayDeadlineAt, attachedRetry.record.replayDeadlineAt);
+      }
       await generateWithOfferedTools(generate, {
         connection, request, reasoningEffort: variant.effort, serviceTier: variant.serviceTier,
-        signal: controller.signal, cache, wire, onPhase: liveActivity?.update,
+        idleTimeoutMs, signal: controller.signal, cache, wire, onPhase: liveActivity?.update,
         onResponseHeaders: headers => {
           responseHeaders = headers;
           wire.headers(headers);
         },
       }, createReply, stream, result, deepSeekHistory(connection, request, variant.effort,
-        [stabilityId, cacheScope, sessionId || original.sessionId || extractConversationId(envelope), variant.effort]));
+        [stabilityId, cacheScope, sessionId || original.sessionId || extractConversationId(envelope), variant.effort]), canStartRetry);
       if (stream.draining) await stream.draining;
       controller.signal.throwIfAborted();
       response.end();
-      if (hostStreamRetries.size) clearHostStreamRetry(getRetryFingerprint());
+      if (hostStreamRetries.size) hostStreamRetries.clear(getRetryFingerprint());
     } catch (error) {
       if (LIMIT_EXCEEDED_CODES.has(error?.code)) limitHit = true;
       if (stream.draining) await stream.draining;
@@ -353,13 +330,17 @@ function createNativeRoute({
         return result;
       }
       result.failed = true;
-      const message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
-      const retryable = stream.canSuggestHostRetry() && error?.transientStreamFailure === true
-        && allowHostStreamRetry(getRetryFingerprint());
+      const transientFailure = error?.transientStreamFailure === true;
+      const replayBlocked = connection.authType === 'siwc' && transientFailure
+        && subscriptionReplayDeadlineAt !== undefined && performance.now() >= subscriptionReplayDeadlineAt;
+      let message = `外部模型 ${provider} 调用失败：${modelFailureMessage(error, connection.apiKey)}`;
+      if (replayBlocked) message += '本次等待较长，已停止自动重试，可手动重试。';
+      const retryable = stream.canSuggestHostRetry() && transientFailure && !replayBlocked
+        && hostStreamRetries.allow(getRetryFingerprint(), subscriptionReplayDeadlineAt);
       if (retryable) result.hostRetryHint = true;
       writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
-      releaseHostStreamRetry(attachedRetry);
+      hostStreamRetries.release(attachedRetry);
       const keepalives = stream.close();
       if (Object.keys(phaseTools).length) result.phaseTools = phaseTools;
       if (keepalives) result.hostKeepalives = keepalives;
