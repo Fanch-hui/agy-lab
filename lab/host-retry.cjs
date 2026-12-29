@@ -32,10 +32,13 @@ function createHostStreamRetryLedger({
     return { fingerprint, record };
   }
 
-  function release(attached) {
+  function release(attached, { terminal = false } = {}) {
     if (!attached) return;
     const { fingerprint, record } = attached;
     record.active = Math.max(0, record.active - 1);
+    // A terminal failure ends automatic replay. A manual retry gets a fresh
+    // deadline, but still shares the fingerprint's rolling retry count.
+    if (terminal && !record.active) delete record.replayDeadlineAt;
     if (!record.active && record.expiresAt <= now() && records.get(fingerprint) === record) {
       records.delete(fingerprint);
     }

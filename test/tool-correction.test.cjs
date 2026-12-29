@@ -161,6 +161,38 @@ test('an all-invalid tool batch is corrected locally with bounded replay, preser
   inventory.close();
 });
 
+test('oversized invalid calls go to native validation without replaying arguments or signatures', async () => {
+  const large = 'x'.repeat(300 * 1024);
+  for (const calls of [
+    [badCall('args', { content: large + large })],
+    [badCall('signature', {}, large + large)],
+    [badCall('first', { content: large }), badCall('second', {}, large)],
+  ]) {
+    const harness = createHarness(connection, [options => options.onChunk(finish(structuredClone(calls)))]);
+    const { result, response } = await harness.send({ tools: runTools });
+    assert.equal(result.postAttempts, 1);
+    assert.equal(result.toolCorrectionAttempts, undefined);
+    assert.equal(result.toolValidationFailures, calls.length);
+    assert.deepEqual(hostParts(response).map(part => part.functionCall), calls.map(part => part.functionCall));
+  }
+});
+
+test('unoffered tools exceeding the remaining replay budget stay blocked without a second POST', async () => {
+  const large = 'x'.repeat(300 * 1024);
+  const harness = createHarness(connection, [async options => {
+    await options.onChunk({ candidates: [{ content: { parts: [{ text: large }] } }] });
+    await options.onChunk(finish([{ functionCall: { id: 'blocked', name: 'edit_file', args: { text: large } } }]));
+  }]);
+  const { result, response } = await harness.send({
+    tools: [{ functionDeclarations: [...runTools[0].functionDeclarations, { name: 'edit_file' }] }],
+    toolConfig: { functionCallingConfig: { mode: 'AUTO', allowedFunctionNames: ['run_command'] } },
+  });
+  assert.equal(result.postAttempts, 1);
+  assert.equal(result.unofferedCalls, 1);
+  assert.equal(result.failed, true);
+  assert.doesNotMatch(response.writes.join(''), /functionCall|edit_file/);
+});
+
 test('mixed valid and invalid same-name parallel calls are handed to native validation without replay', async () => {
   const harness = createHarness(connection, [
     options => options.onChunk(finish([
@@ -296,6 +328,31 @@ test('subscription correction deadline stops before incrementing started correct
   assert.equal(result.toolCorrectionAttempts, undefined);
   assert.equal(response.statusCode, 400);
   assert.match(response.writes.join(''), /超过等待时限/);
+});
+
+test('a terminal subscription timeout lets a manual retry start a fresh correction window', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const subscription = { ...connection, id: 'manual-retry', model: 'gpt-6.3-astra', authType: 'siwc' };
+  const interrupt = elapsed => async options => {
+    await options.onChunk({ candidates: [{ content: { parts: [{ text: 'partial' }] } }] });
+    now += elapsed;
+    throw Object.assign(new Error('interrupted'), { transientStreamFailure: true });
+  };
+  const harness = createHarness(subscription, [
+    interrupt(240_000), interrupt(70_000),
+    options => options.onChunk(finish([badCall()])),
+    options => options.onChunk(finish([goodCall()])),
+  ]);
+  const send = () => harness.send({ tools: runTools });
+  assert.equal((await send()).result.hostRetryHint, true);
+  const stopped = await send();
+  assert.equal(stopped.result.hostRetryHint, undefined);
+  assert.match(stopped.response.writes.join(''), /已停止自动重试，可手动重试/);
+  const manual = await send();
+  assert.equal(manual.result.postAttempts, 2);
+  assert.equal(manual.result.toolCorrectionAttempts, 1);
+  assert.equal(hostParts(manual.response)[0].functionCall.id, 'call_ok');
 });
 
 test('host cancellation during a held correction prevents another generation', async () => {

@@ -144,53 +144,43 @@ function countPhaseTool(counts, name, allowed) {
   counts[key] = (counts[key] ?? 0) + 1;
 }
 
-const MAX_SAID_CHARS = 512 * 1024;
-const MAX_SAID_PARTS = 4096;
-
-function partWeight(part) {
-  return 64 + (typeof part?.text === 'string' ? part.text.length : 0) +
-    (typeof part?.thoughtSignature === 'string' ? part.thoughtSignature.length : 0);
-}
+const MAX_REPLAY_CHARS = 512 * 1024;
+const MAX_REPLAY_PARTS = 4096;
 
 function createReplayBuffer() {
   const parts = [];
+  const rejected = [];
+  const responses = [];
   let chars = 0;
-  let count = 0;
   let overflow = false;
-  function fits(next) {
-    let totalChars = chars;
-    let totalParts = count;
-    for (const part of next) {
-      totalChars += partWeight(part);
-      totalParts++;
+
+  function reserve(group) {
+    for (const part of group) {
+      chars += 64 + JSON.stringify(part).length;
+      if (chars > MAX_REPLAY_CHARS) return false;
     }
-    return totalChars <= MAX_SAID_CHARS && totalParts <= MAX_SAID_PARTS;
+    return true;
   }
-  function clear() {
-    overflow = true;
-    parts.length = 0;
-    chars = 0;
-    count = 0;
+
+  function push(next, answers = []) {
+    if (overflow) return false;
+    // Reserve the entire batch before cloning any calls. Include signatures,
+    // serialized arguments and the local tool errors in the same budget.
+    const count = parts.length + responses.length + next.length + answers.length;
+    if (count > MAX_REPLAY_PARTS || !reserve(next) || !reserve(answers)) {
+      overflow = true;
+      parts.length = rejected.length = responses.length = 0;
+      return false;
+    }
+    for (const part of structuredClone(next)) {
+      parts.push(part);
+      if (part.functionCall) rejected.push(part);
+    }
+    responses.push(...answers);
+    return true;
   }
-  return {
-    get parts() { return parts; },
-    get overflow() { return overflow; },
-    fits,
-    clear,
-    push(next) {
-      if (overflow) return false;
-      if (!fits(next)) {
-        clear();
-        return false;
-      }
-      parts.push(...structuredClone(next));
-      for (const part of next) {
-        chars += partWeight(part);
-        count++;
-      }
-      return true;
-    },
-  };
+
+  return { parts, rejected, responses, push };
 }
 
 function safeCallIds(calls) {
@@ -204,41 +194,13 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
   // for ordinary tools, but a phase transition always needs an explicit offer.
   const permits = name => allowed ? allowed.has(name) : name !== 'enter_plan_mode' && name !== 'exit_plan_mode';
   const replay = createReplayBuffer();
-  const rejected = [];
-  const invalidMessages = new WeakMap();
+  const { rejected } = replay;
   let held = false;
   let forwardedTool = false;
   let dropped = 0;
   let blocked = false;
   let validationFailures = 0;
   let unofferedRejected = 0;
-
-  function holdUnavailable(unoffered, kept) {
-    if (!mayCorrect) {
-      dropped += unoffered.length;
-      blocked = true;
-      return false;
-    }
-    if (replay.overflow || !replay.fits(kept) || !replay.push(kept)) {
-      replay.clear();
-      dropped += unoffered.length;
-      blocked = true;
-      return false;
-    }
-    rejected.push(...structuredClone(unoffered));
-    unofferedRejected += unoffered.length;
-    return false;
-  }
-
-  function rejectInvalid(calls, outcomes, nonTool) {
-    replay.push(nonTool);
-    for (let index = 0; index < calls.length; index++) {
-      const clone = structuredClone(calls[index]);
-      invalidMessages.set(clone, outcomes[index].message);
-      rejected.push(clone);
-    }
-    held = true;
-  }
 
   return {
     rejected,
@@ -265,7 +227,12 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
           dropped += unoffered.length;
           return { ...chunk, candidates: [{ ...candidate, content: { ...candidate.content, parts: filterOfferedParts(parts, permits) } }] };
         }
-        holdUnavailable(unoffered, kept);
+        if (mayCorrect && replay.push(parts, unoffered.map(part => unavailableResult(part, planning)))) {
+          unofferedRejected += unoffered.length;
+        } else {
+          dropped += unoffered.length;
+          blocked = true;
+        }
         return undefined;
       }
       const calls = parts.filter(part => part.functionCall);
@@ -273,11 +240,14 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
         const outcomes = calls.map(({ functionCall }) => validator.validate(functionCall.name, functionCall.args));
         const invalid = outcomes.filter(outcome => outcome.status === 'invalid');
         validationFailures += invalid.length;
-        const nonTool = parts.filter(part => !part.functionCall);
-        if (invalid.length === calls.length && !forwardedTool && safeCallIds(calls) &&
-            !replay.overflow && replay.fits(nonTool)) {
-          rejectInvalid(calls, outcomes, nonTool);
-          return undefined;
+        if (invalid.length === calls.length && !forwardedTool && safeCallIds(calls)) {
+          const answers = calls.map(({ functionCall: { id, name } }, index) => ({
+            functionResponse: { id, name, response: { error: outcomes[index].message } },
+          }));
+          if (replay.push(parts, answers)) {
+            held = true;
+            return undefined;
+          }
         }
       }
       if (!calls.length && (mayCorrect || (validator && !candidate.finishReason))) replay.push(parts);
@@ -290,13 +260,8 @@ function screenReply(allowed, { mayCorrect = Boolean(allowed), phaseTools, plann
         ...request,
         contents: [
           ...(request.contents || []),
-          { role: 'model', parts: [...replay.parts, ...rejected] },
-          { role: 'user', parts: rejected.map(part => {
-            const message = invalidMessages.get(part);
-            if (!message) return unavailableResult(part, planning);
-            return { functionResponse: { id: part.functionCall.id, name: part.functionCall.name,
-              response: { error: message } } };
-          }) },
+          { role: 'model', parts: replay.parts },
+          { role: 'user', parts: replay.responses },
         ],
       };
     },
