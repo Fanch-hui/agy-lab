@@ -131,6 +131,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'google-backup-import', 'google-remove', 'storage-warning',
         'siwc-accounts', 'siwc-add', 'siwc-signin', 'siwc-activate', 'siwc-remove',
         'siwc-cancel-signin', 'siwc-quota', 'siwc-quota-authorize', 'siwc-quota-disconnect', 'siwc-set-codex-bridge', 'siwc-open-usage',
+        'compact-advisory', 'dismiss-compact-advisory',
         'list', 'discover', 'save-discovered', 'test', 'remove', 'gemini-external-models',
         'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'history-mode', 'set-history-mode',
@@ -148,7 +149,7 @@ LAB_PRELOAD_SNIPPET = f"""
     ]);
     const EVENTS = new Set([
         'google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed',
-        'orchestrator-review-changed', 'model-idle-changed', 'open-panel', 'clones-changed',
+        'orchestrator-review-changed', 'model-idle-changed', 'open-panel', 'clones-changed', 'compact-advisory-changed',
         'clone-history-changed', 'bot-event', 'bot-channels-changed',
     ]);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{

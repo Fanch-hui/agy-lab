@@ -293,7 +293,7 @@ class Inventory {
     this.addSample(entry, 'responseShape', documents, Boolean(target.catalogue));
     if (observation) {
       const call = observation(documents);
-      entry.nativeCacheCalls = [...(entry.nativeCacheCalls || []), call].slice(-MAX_CALLS);
+      if (call) entry.nativeCacheCalls = [...(entry.nativeCacheCalls || []), call].slice(-MAX_CALLS);
     }
     if (target.orchestratorFlags) entry.orchestratorFlags = documents.flatMap(document => orchestratorFlags(document));
   }

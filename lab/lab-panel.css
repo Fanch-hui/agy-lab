@@ -740,3 +740,95 @@
   padding-top: 6px;
   border-top: 1px solid var(--lab-border);
 }
+
+/* Low-quota / pre-switch compaction advisories */
+.agy-lab-compact-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  margin: 0 0 6px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--warning, #f59e0b) 9%, var(--card, transparent));
+  border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 28%, var(--border, rgba(128, 128, 128, 0.2)));
+  color: var(--foreground, #eef0f4);
+  animation: agy-lab-hint-in 140ms ease-out;
+}
+.agy-lab-compact-hint[data-tone="critical"],
+.agy-lab-switch-guard[data-tone="critical"] {
+  background: color-mix(in srgb, var(--error, var(--destructive, #ef4444)) 9%, var(--card, transparent));
+  border-color: color-mix(in srgb, var(--error, var(--destructive, #ef4444)) 30%, var(--border, rgba(128, 128, 128, 0.2)));
+}
+.agy-lab-compact-hint[data-tone="critical"] .agy-lab-compact-hint-dot {
+  background: var(--error, var(--destructive, #ef4444));
+}
+.agy-lab-compact-hint-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--warning, #f59e0b);
+}
+.agy-lab-compact-hint-text,
+.agy-lab-switch-guard-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agy-lab-compact-hint code,
+.agy-lab-switch-guard code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--foreground, currentColor) 8%, transparent);
+}
+.agy-lab-compact-hint-close {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground, #8b92a2);
+  cursor: pointer;
+  flex: none;
+  transition: background 120ms ease, color 120ms ease;
+}
+.agy-lab-compact-hint-close:hover {
+  background: color-mix(in srgb, var(--foreground, currentColor) 8%, transparent);
+  color: var(--foreground, #eef0f4);
+}
+.agy-lab-switch-guard {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: color-mix(in srgb, var(--warning, #f59e0b) 9%, var(--card, var(--lab-card, transparent)));
+  border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 28%, var(--border, var(--lab-border, rgba(128, 128, 128, 0.2))));
+  color: var(--foreground, var(--lab-fg, #eef0f4));
+}
+.agy-lab-switch-guard:not([hidden]) {
+  display: flex;
+}
+.agy-lab-btn.warning {
+  background: color-mix(in srgb, var(--lab-warning, var(--warning, #f59e0b)) 18%, var(--lab-secondary, transparent));
+  border-color: color-mix(in srgb, var(--lab-warning, var(--warning, #f59e0b)) 42%, var(--lab-border, transparent));
+  color: var(--lab-fg, var(--foreground, #eef0f4));
+}
+@keyframes agy-lab-hint-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .agy-lab-compact-hint { animation: none; }
+}

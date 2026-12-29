@@ -19,6 +19,7 @@ const SHARED_SCRIPTS = [
   'lab-panel-subagents.js',
   'lab-panel-bot.js',
   'lab-panel-popover.js',
+  'lab-panel-compact-hint.js',
 ];
 
 function buildInjectionScript(assetsDir, { powertoolsEnabled = false } = {}) {

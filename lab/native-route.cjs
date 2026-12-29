@@ -50,7 +50,7 @@ function callableToolNames(request) {
 // Sends a stable per-session tool list and system prompt, stating changes after the history.
 // Official OpenAI Responses limits callable tools with `allowed_tools`; other providers are
 // told which tools are unavailable, and `offered` lets the route screen calls to them.
-async function cacheFor(connection, request, effort, stability, scope, requestType) {
+async function cacheFor(connection, request, effort, stability, scope, requestType, { preserveWarmTools = false } = {}) {
   const { connectionId, stabilityId, sessionId } = scope;
   // Some providers route a conversation's calls to one cache only by a session header
   // (`provider-wire.clientHeaders`); scoping `prompt_cache_key` to the session as well avoids
@@ -67,7 +67,7 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
   // unless a warm checkpoint reuses the active session's tool table with mode NONE.
   if (!serverLimitsTools && !request.tools?.length && requestType !== 'checkpoint') return plain;
   const stable = await stability.apply(stabilityId, request, {
-    sessionId, requestType, describeUnavailable: !serverLimitsTools, ignorePlainThoughts,
+    sessionId, requestType, describeUnavailable: !serverLimitsTools, ignorePlainThoughts, preserveWarmTools,
   });
   if (!stable.allowedTools) return plain;
   return {
@@ -81,7 +81,7 @@ async function cacheFor(connection, request, effort, stability, scope, requestTy
 
 function createNativeRoute({
   listConnections, getConnection, generate, slotTable, signatures, stability,
-  onCatalogueSkipped, activity, onSiwcGeneration, includeOrchestratorExec = false,
+  onCatalogueSkipped, activity, onSiwcGeneration, onContextUsage, includeOrchestratorExec = false,
 }) {
   const observeWire = createWireCacheObserver();
   const hostStreamRetries = createHostStreamRetryLedger();
@@ -133,6 +133,7 @@ function createNativeRoute({
       config.maxOutputTokens = outputTokensWithin(config.maxOutputTokens, ceiling);
     }
     const original = planning ? restrictPlanningTools(hostRequest, hostTools) : hostRequest;
+    const hostHasAllowedNames = Boolean(hostRequest.toolConfig?.functionCallingConfig?.allowedFunctionNames?.length);
     const toolValidator = (!envelope.requestType || envelope.requestType === 'agent')
       ? createToolValidator(original, callableToolNames(original)) : undefined;
     const sessionId = geminiRest ? cacheSessionId : original.sessionId;
@@ -148,7 +149,8 @@ function createNativeRoute({
       }, original.contents);
       adaptHistoryAttachments(original.contents, variant.supportsImages === true);
       prepared = await cacheFor(connection, original, variant.effort, stability,
-        { connectionId: cacheScope, stabilityId, sessionId }, envelope.requestType);
+        { connectionId: cacheScope, stabilityId, sessionId }, envelope.requestType,
+        { preserveWarmTools: planning && !hostHasAllowedNames });
     } catch (error) {
       if (controller.signal.aborted) return;
       const reason = error instanceof SyntaxError ? '状态文件不是有效的 JSON' : modelFailureMessage(error, connection.apiKey);
@@ -188,13 +190,13 @@ function createNativeRoute({
       : undefined;
     let subscriptionReplayDeadlineAt = localReplayDeadlineAt;
     const canStartRetry = () => subscriptionReplayDeadlineAt === undefined || performance.now() < subscriptionReplayDeadlineAt;
-    const conversationId = activity && extractConversationId(envelope);
+    const conversationId = (activity || onContextUsage) && extractConversationId(envelope);
     const allowed = offered ?? (planning ? callableToolNames(original) : hostTools);
     const phaseTools = {};
     const createReply = () => screenReply(allowed, {
       mayCorrect: Boolean(offered), phaseTools, planning, validator: toolValidator,
     });
-    const liveActivity = conversationId && activity.begin({ conversationId, allowedToolNames: allowed });
+    const liveActivity = conversationId && activity ? activity.begin({ conversationId, allowedToolNames: allowed }) : undefined;
     const stream = createNativeStream(response, { geminiRest, signatureContext, controller });
     const wire = observeWire(result, sessionId ? digest(stabilityId, sessionId, connection.model) : undefined);
     let cachedFingerprint;
@@ -274,6 +276,22 @@ function createNativeRoute({
             limitHit,
           });
         } catch { /* Quota recording must never disrupt model traffic. */ }
+      }
+      if (onContextUsage && conversationId && !result.cancelled) {
+        try {
+          const isSiwc = connection.authType === 'siwc';
+          if (isSiwc || !variant.orchestratorExec) {
+            onContextUsage({
+              conversationId,
+              channel: isSiwc ? 'chatgpt' : 'other',
+              accountId: isSiwc ? (connection.siwcAccountId || null) : null,
+              model: connection.model,
+              requestType: envelope.requestType,
+              promptTokens: Number.isSafeInteger(result.usage?.promptTokenCount) ? result.usage.promptTokenCount : undefined,
+              completed: !result.failed,
+            });
+          }
+        } catch { /* Advisory must never disrupt model traffic. */ }
       }
     }
     return result;

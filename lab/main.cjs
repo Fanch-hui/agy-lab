@@ -25,6 +25,8 @@ const labShell = require('./lab-shell.cjs').createLabShell({
     setImmediate(() => {
       if (!labShell.isEligibleHubSender({ sender: contents })) return;
       try { contents.send('agy-lab:siwc-quota-changed', chatgptQuota.warmUp()); } catch { /* window closing */ }
+      try { contents.send('agy-lab:compact-advisory-changed', compactAdvisory.getSnapshot()); } catch { /* window closing */ }
+      compactAdvisory.refresh();
     });
   },
 });
@@ -71,6 +73,7 @@ const { CHATGPT_USAGE_URL } = require('./chatgpt-quota.cjs');
 const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
 const google = require('./google-accounts.cjs');
 const googleQuota = require('./google-quota-desktop.cjs');
+const compactAdvisory = require('./compact-advisory-desktop.cjs');
 require('./google-native-refresh.cjs').clearPreviousRenewal(app.getPath('userData'));
 const googleBackup = require('./google-backup.cjs');
 const googleOAuth = require('./google-oauth.cjs');
@@ -148,6 +151,8 @@ app.once('ready', () => {
   });
   const unsubscribeSiwcQuota = chatgptQuota.subscribe(event =>
     broadcastUiEvent('agy-lab:siwc-quota-changed', event?.snapshot ?? null));
+  const unsubscribeCompactAdvisory = compactAdvisory.subscribe(snapshot =>
+    broadcastUiEvent('agy-lab:compact-advisory-changed', snapshot));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
   };
@@ -180,7 +185,9 @@ app.once('ready', () => {
     powerMonitor.off('unlock-screen', onUnlock);
     unsubscribe();
     unsubscribeSiwcQuota();
+    unsubscribeCompactAdvisory();
     unsubscribeCloneEvents();
+    compactAdvisory.dispose();
     void cloneStack.dispose?.();
     void cloneManager.dispose();
     labShell.dispose();
@@ -248,6 +255,7 @@ register('siwc-activate', id => {
   try {
     const list = accounts.setActive(accountId(id));
     chatgptQuota.notifyChanged();
+    compactAdvisory.onAccountSwitched('chatgpt');
     return list;
   } finally { discovery.abort('siwc'); }
 });
@@ -292,9 +300,14 @@ register('google-switch', async email => {
   const target = googleEmail(email);
   if (cloneCtx.isClone) return cloneRuntime.requestSwitch(target);
   const result = await google.switchTo(target);
+  compactAdvisory.onAccountSwitched('google');
   googleQuota.notifyChanged();
   return result;
 });
+register('compact-advisory', () => cloneCtx.isClone
+  ? { thresholds: { contextTokens: 200_000, quotaFraction: 0.2 }, conversations: {}, switchGuard: { chatgpt: null, google: null } }
+  : compactAdvisory.getSnapshot());
+register('dismiss-compact-advisory', conversationId => cloneCtx.isClone ? null : compactAdvisory.dismiss(conversationId));
 register('google-add', async () => {
   if (cloneCtx.isClone) {
     await cloneRuntime.openMasterLogin();

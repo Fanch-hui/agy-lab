@@ -94,7 +94,10 @@
       el('div', { className: 'agy-lab-toolbar', style: { justifyContent: 'flex-end' } }, chooseBtn, cancelBtn, submitBtn));
 
     const card = el('div', { className: 'agy-lab-card' }, bodyHost, importDrawer);
-    root.append(sectionHead, identityNotice, card, statusEl);
+    const switchGuard = ui.createSwitchGuard?.(txt, {
+      onConfirm: target => { if (target) void doSwitch(target); },
+    });
+    root.append(sectionHead, identityNotice, switchGuard?.element, card, statusEl);
     container.replaceChildren(root);
 
     function syncDisabled() {
@@ -260,23 +263,43 @@
       return nodes;
     }
 
+    async function doSwitch(email) {
+      const pending = state.accounts.find(a => a.email.toLowerCase() === email.toLowerCase());
+      const busyMessage = pending?.refreshing || pending?.needsRefresh
+        ? txt('正在续期并切换…', 'Refreshing & switching…')
+        : txt('正在切换…', 'Switching…');
+      await runBusy(busyMessage, async () => {
+        const next = await api.googleSwitch(email);
+        applyState(next);
+        const updated = next.accounts?.find(a => a.email.toLowerCase() === email.toLowerCase());
+        statusEl.textContent = updated?.current
+          ? txt('已切换，主窗口会重新加载。', 'Switched; main window will reload.')
+          : txt('请在主窗口查看登录状态。', 'Check sign-in status in the main window.');
+        onChanged?.();
+      });
+    }
+
+    async function handleSwitch(email) {
+      if (typeof api.compactAdvisory === 'function') {
+        try {
+          const advisory = await api.compactAdvisory();
+          const guard = advisory?.switchGuard?.google;
+          if (guard && guard.maxPromptTokens > 0) {
+            switchGuard?.prompt(guard, email);
+            return;
+          }
+        } catch { /* Proceed if advisory lookup fails. */ }
+      }
+      switchGuard?.clear();
+      await doSwitch(email);
+    }
+
     function makeAccountActions(acct) {
       const email = acct.email;
       const locked = Boolean(acct.leasedBy);
       const items = [];
       if (!acct.current) {
-        items.push(btn(txt('切换', 'Switch'), () => {
-          const pending = acct.refreshing || acct.needsRefresh;
-          void runBusy(pending ? txt('正在续期并切换…', 'Refreshing & switching…') : txt('正在切换…', 'Switching…'), async () => {
-            const next = await api.googleSwitch(email);
-            applyState(next);
-            const updated = next.accounts?.find(a => a.email.toLowerCase() === email.toLowerCase());
-            statusEl.textContent = updated?.current
-              ? txt('已切换，主窗口会重新加载。', 'Switched; main window will reload.')
-              : txt('请在主窗口查看登录状态。', 'Check sign-in status in the main window.');
-            onChanged?.();
-          });
-        }, 'ghost', { disabled: locked }));
+        items.push(btn(txt('切换', 'Switch'), () => { void handleSwitch(email); }, 'ghost', { disabled: locked }));
       }
       items.push(btn(txt('移除', 'Remove'), () => {
         void runBusy(txt('正在移除…', 'Removing…'), async () => {
@@ -387,6 +410,9 @@
     const onFocus = () => { if (!busy && !destroyed) void refresh(); };
     window.addEventListener('focus', onFocus);
     const offRenewal = api.onGoogleRenewalChange?.(() => { void refresh(); });
+    const offAdvisory = api.onCompactAdvisoryChange?.(next => {
+      if (!next?.switchGuard?.google) switchGuard?.clear();
+    });
     void refresh();
 
     return {
@@ -398,8 +424,10 @@
       destroy() {
         destroyed = true;
         backup.invalidate();
+        switchGuard?.clear();
         window.removeEventListener('focus', onFocus);
         if (typeof offRenewal === 'function') offRenewal();
+        if (typeof offAdvisory === 'function') offAdvisory();
       },
     };
   }

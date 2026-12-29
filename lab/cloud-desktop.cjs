@@ -45,6 +45,7 @@ function nativeRoute() {
   const { createNativeRoute } = require('./native-route.cjs');
   const { PromptStability } = require('./prompt-stability.cjs');
   const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
+  const compactAdvisory = require('./compact-advisory-desktop.cjs');
   const data = app.getPath('userData');
   const slotTable = new SlotTable(path.join(data, 'native-model-slots.json'));
   const route = createNativeRoute({
@@ -53,6 +54,7 @@ function nativeRoute() {
     generate,
     activity: externalActivity,
     onSiwcGeneration: event => chatgptQuota.recordGeneration(event),
+    onContextUsage: event => compactAdvisory.recordContext(event),
     slotTable,
     signatures: new SignatureStore(path.join(data, 'native-signatures.json')),
     stability: new PromptStability(),
@@ -70,6 +72,7 @@ function nativeRoute() {
     rewriteCatalogue(catalogue) {
       const rewritten = route.rewriteCatalogue(catalogue);
       cachedCatalogue = rewritten;
+      compactAdvisory.recordCatalogue(catalogue);
       return rewritten;
     },
     rewriteExperiments: document =>
@@ -100,6 +103,7 @@ function sharedProxy(officialEndpoint) {
     const pending = startCloudProxy({
       upstream: officialEndpoint, inventoryFile: inventoryPath(), external: nativeRoute(),
       observeNativeCache: true,
+      onNativeGeneration: event => require('./compact-advisory-desktop.cjs').recordContext({ ...event, channel: 'google' }),
     }).then(proxy => {
       if (shared === pending) activeProxy = proxy;
       return proxy;
