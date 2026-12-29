@@ -355,6 +355,41 @@ test('a terminal subscription timeout lets a manual retry start a fresh correcti
   assert.equal(hostParts(manual.response)[0].functionCall.id, 'call_ok');
 });
 
+test('cancelling a subscription replay lets the next manual retry proceed immediately', async t => {
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  const subscription = { ...connection, id: 'cancel-manual-retry', model: 'gpt-6.3-astra', authType: 'siwc' };
+  const interrupt = elapsed => async options => {
+    await options.onChunk({ candidates: [{ content: { parts: [{ text: 'partial' }] } }] });
+    now += elapsed;
+    throw Object.assign(new Error('interrupted'), { transientStreamFailure: true });
+  };
+  const harness = createHarness(subscription, [
+    interrupt(240_000),
+    async (options, { response }) => {
+      await options.onChunk({ candidates: [{ content: { parts: [{ text: 'partial' }] } }] });
+      now += 70_000;
+      response.close();
+      options.signal.throwIfAborted();
+    },
+    options => options.onChunk(finish([badCall()])),
+    options => options.onChunk(finish([goodCall()])),
+  ]);
+  const send = () => harness.send({ tools: runTools });
+  assert.equal((await send()).result.hostRetryHint, true);
+  const cancelled = await send();
+  assert.equal(harness.seen.length, 2);
+  assert.equal(cancelled.result.cancelled, true);
+  assert.equal(cancelled.result.failed, undefined);
+  assert.equal(cancelled.result.hostRetryHint, undefined);
+  const manual = await send();
+  assert.equal(harness.seen.length, 4);
+  assert.equal(manual.result.postAttempts, 2);
+  assert.equal(manual.result.toolCorrectionAttempts, 1);
+  assert.equal(manual.result.failed, undefined);
+  assert.equal(hostParts(manual.response)[0].functionCall.id, 'call_ok');
+});
+
 test('host cancellation during a held correction prevents another generation', async () => {
   const harness = createHarness(connection, [
     async (options, { response }) => {

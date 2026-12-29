@@ -242,7 +242,7 @@ function createNativeRoute({
       if (retryable) result.hostRetryHint = true;
       writeError(response, retryable ? 503 : 400, message, geminiRest);
     } finally {
-      hostStreamRetries.release(attachedRetry, { terminal: result.failed && !result.hostRetryHint });
+      hostStreamRetries.release(attachedRetry, { terminal: (result.failed || result.cancelled) && !result.hostRetryHint });
       const lastAttempt = result.wire?.at(-1);
       if (lastAttempt) {
         for (const key of ['maxOutputTokens', 'thinkingBudget', 'finishCategory', 'visibleOutput',
