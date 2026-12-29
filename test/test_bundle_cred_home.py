@@ -240,9 +240,8 @@ class CredHomePatchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app_root = Path(tmp)
             (app_root / "dist" / "lab").mkdir(parents=True)
-            for version, expected in (("2.40.0", False), ("2.43.1", True)):
+            for version in ("2.40.0", "2.43.1"):
                 for platform in ("darwin", "win32", "linux"):
-                    expected_value = expected and ((platform, "arm64", version) in LAYOUTS)
                     with self.subTest(platform=platform, version=version):
                         write_build_info(
                             app_root,
@@ -255,7 +254,7 @@ class CredHomePatchTest(unittest.TestCase):
                             google_import=False,
                         )
                         info = json.loads((app_root / "dist" / "lab" / "build-info.json").read_text(encoding="utf-8"))
-                        self.assertIs(info["cloneCredHome"], expected_value)
+                        self.assertIs(info["cloneCredHome"], False)
 
     def test_real_local_darwin_binary_patch_on_copy(self):
         original = ROOT / "dist" / "local-58109ae-bEaMh8" / "Antigravity Lab.app" / "Contents" / "Resources" / "bin" / "language_server"

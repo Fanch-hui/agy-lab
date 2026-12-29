@@ -149,7 +149,7 @@
 
   function normalizeTab(tab) {
     if (tab === 'env' || tab === 'settings') return 'env';
-    if (tab === 'clones' && !isCloneWindow) return 'clones';
+    if (tab === 'clones' && !isCloneWindow && typeof api.cloneState === 'function') return 'clones';
     if (tab === 'bot' && !isCloneWindow && typeof api.botState === 'function') return 'bot';
     return 'accounts';
   }

@@ -69,11 +69,13 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   assert.match(standaloneBundle, /agy-lab-panel-style/);
   assert.match(standaloneBundle, /agy-lab-nav-trigger/);
   assert.match(standaloneBundle, /agy-lab-ui-ready/);
+  assert.doesNotMatch(standaloneBundle, /lab-panel-clones\.js|lab-panel-bot\.js/);
 
   const powertoolsBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: true });
   assert.doesNotThrow(() => new vm.Script(powertoolsBundle, { filename: 'lab-powertools-bundle.js' }));
   assert.match(powertoolsBundle, /agy-lab-panel-style/);
   assert.doesNotMatch(powertoolsBundle, /agy-lab-nav-trigger/, 'Powertools bundle must not mount standalone sidebar trigger');
+  assert.doesNotMatch(powertoolsBundle, /lab-panel-clones\.js|lab-panel-bot\.js/);
 
   // Execute the shared UI bundle inside a minimal browser-like sandbox and confirm every mounter registers.
   const styleNode = { id: '', textContent: '' };
@@ -162,7 +164,7 @@ test('standalone legacy Models route opens Accounts & Models with a separate API
     },
   });
   run('lab-standalone-host.js');
-  for (const tab of ['models', 'accounts']) {
+  for (const tab of ['models', 'accounts', 'clones', 'bot']) {
     openPanel({ tab });
     const tabs = descendants(document.body).filter(node => node.attrs.role === 'tab');
     assert.deepEqual(tabs.map(node => node.textContent), ['Accounts & Models', 'Environment & Tools']);

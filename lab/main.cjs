@@ -5,7 +5,9 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs');
 const { app, session, BrowserWindow, MenuItem, ipcMain, shell, safeStorage, dialog, powerMonitor } = require('electron');
 const cloneEnv = require('./clone-env.cjs');
-const cloneCtx = cloneEnv.parseCloneContext(process.argv, process.env, app.getPath('userData'));
+const cloneCtx = cloneEnv.CLONES_ENABLED
+  ? cloneEnv.parseCloneContext(process.argv, process.env, app.getPath('userData'))
+  : { isClone: false, masterDir: app.getPath('userData') };
 const modelIdle = require('./model-idle.cjs');
 if (!cloneCtx.isClone) modelIdle.initModelIdle(app.getPath('userData'));
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
@@ -102,11 +104,11 @@ function focusMasterForLogin() {
   void openConnections('accounts');
 }
 
-const cloneRuntime = cloneCtx.isClone
+const cloneRuntime = cloneEnv.CLONES_ENABLED && cloneCtx.isClone
   ? require('./clone-runtime.cjs').initCloneRuntime(cloneCtx, { app })
   : null;
 const errorBackends = require('./error-backends.cjs');
-const cloneManager = !cloneCtx.isClone
+const cloneManager = cloneEnv.CLONES_ENABLED && !cloneCtx.isClone
   ? require('./clone-manager.cjs').createCloneManager({
       masterDir: app.getPath('userData'),
       google,
@@ -125,15 +127,15 @@ if (cloneManager) {
 app.once('ready', () => {
   if (cloneCtx.isClone) {
     app.once('will-quit', () => {
-      void cloneStack.dispose?.();
+      void cloneStack?.dispose?.();
       cloneRuntime?.dispose();
       labShell.dispose();
     });
     return;
   }
-  const unsubscribeCloneEvents = cloneManager.onChange(() => {
-    broadcastUiEvent('agy-lab:clones-changed');
-  });
+  const unsubscribeCloneEvents = cloneManager
+    ? cloneManager.onChange(() => broadcastUiEvent('agy-lab:clones-changed'))
+    : () => {};
   const retryTimers = new Set();
   const unsubscribe = google.onRenewalChange(retryAt => {
     // The regular minute sweep can miss a short retry window. Recheck eligibility at the deadline.
@@ -147,7 +149,7 @@ app.once('ready', () => {
     }
     broadcastUiEvent('agy-lab:google-renewal-changed');
     googleQuota.notifyChanged();
-    broadcastUiEvent('agy-lab:clones-changed');
+    if (cloneManager) broadcastUiEvent('agy-lab:clones-changed');
   });
   const unsubscribeSiwcQuota = chatgptQuota.subscribe(event =>
     broadcastUiEvent('agy-lab:siwc-quota-changed', event?.snapshot ?? null));
@@ -173,7 +175,7 @@ app.once('ready', () => {
   powerMonitor.on('resume', onResume);
   powerMonitor.on('unlock-screen', onUnlock);
   app.once('will-quit', event => {
-    if (cloneManager.hasRunningClones() && !quittingForClones) {
+    if (cloneManager?.hasRunningClones() && !quittingForClones) {
       event.preventDefault();
       quittingForClones = true;
       void cloneManager.dispose().finally(() => app.quit());
@@ -188,8 +190,8 @@ app.once('ready', () => {
     unsubscribeCompactAdvisory();
     unsubscribeCloneEvents();
     compactAdvisory.dispose();
-    void cloneStack.dispose?.();
-    void cloneManager.dispose();
+    void cloneStack?.dispose?.();
+    void cloneManager?.dispose?.();
     labShell.dispose();
   });
   renew();
@@ -456,18 +458,20 @@ register('check-for-updates', () => {
   if (cloneCtx.isClone) throw new Error('请在主体窗口检查更新。');
   return require('./updater-desktop.cjs').handleMenuClick();
 });
-const cloneStack = require('./clone-ipc.cjs').createCloneStack({
-  cloneCtx,
-  register,
-  broadcastUiEvent,
-  cloneManager,
-  cloneRuntime,
-  googleQuota,
-  chatgptQuota,
-  connections,
-  electronApp: app,
-  onMasterLogin: () => focusMasterForLogin(),
-});
+const cloneStack = cloneEnv.CLONES_ENABLED
+  ? require('./clone-ipc.cjs').createCloneStack({
+      cloneCtx,
+      register,
+      broadcastUiEvent,
+      cloneManager,
+      cloneRuntime,
+      googleQuota,
+      chatgptQuota,
+      connections,
+      electronApp: app,
+      onMasterLogin: () => focusMasterForLogin(),
+    })
+  : null;
 register('test', async (id, mode) => {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();

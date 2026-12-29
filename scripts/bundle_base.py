@@ -141,16 +141,10 @@ LAB_PRELOAD_SNIPPET = f"""
         'proxy-state', 'set-proxy', 'refresh-proxy',
         'mcp-sync-mode', 'set-mcp-sync-mode', 'mcp-import-preview', 'mcp-import-apply',
         'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
-        'clone-state', 'clone-create', 'clone-update', 'clone-delete', 'clone-launch',
-        'clone-stop', 'clone-switch-account', 'clone-open-master-login', 'clone-self',
-        'clone-sync-history', 'clone-history-status', 'clone-tasks', 'clone-dispatch-task', 'clone-handoff-task',
-        'bot-state', 'bot-config', 'bot-send', 'bot-clear',
-        'bot-channels-state', 'bot-channel-save', 'bot-channel-toggle', 'bot-channel-test', 'bot-audit-log',
     ]);
     const EVENTS = new Set([
         'google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed',
-        'orchestrator-review-changed', 'model-idle-changed', 'open-panel', 'clones-changed', 'compact-advisory-changed',
-        'clone-history-changed', 'bot-event', 'bot-channels-changed',
+        'orchestrator-review-changed', 'model-idle-changed', 'open-panel', 'compact-advisory-changed',
     ]);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{
         invoke(command, ...args) {{
@@ -269,19 +263,7 @@ def patch_main(app_root, *, linux_desktop=False):
     if (process.platform === "win32") app.setAppUserModelId("com.local.agy-lab");
     const path = require("node:path");
     const fs = require("node:fs");
-    const masterProfile = path.join(app.getPath("appData"), "AGY Lab");
-    const argv = Array.isArray(process.argv) ? process.argv : [];
-    const cloneArg = argv.find(arg => typeof arg === "string" && arg.startsWith("--agy-lab-clone="));
-    const cloneId = cloneArg ? cloneArg.slice("--agy-lab-clone=".length) : "";
-    if (cloneId && (cloneId === "master" || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(cloneId))) {
-        throw new Error("Invalid clone id: " + cloneId);
-    }
-    const isClone = Boolean(cloneId);
-    if (isClone) {
-        globalThis.__agyLabCloneMode = { cloneId, masterDir: masterProfile };
-        app.isDefaultProtocolClient = () => true;
-    }
-    const profile = isClone ? path.join(masterProfile, "clones", cloneId) : masterProfile;
+    const profile = path.join(app.getPath("appData"), "AGY Lab");
     const session = path.join(profile, "Session Data");
     const logs = path.join(profile, "logs");
     for (const dir of [profile, session, logs]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -464,11 +446,7 @@ def patch_language_server(app_root, *, wsl_nat=False):
             f"""        const env = labLaunchEnv ?? {{ ...process.env, ...loginShellEnv }};
         env['ANTIGRAVITY_AUTH_SUCCESS_APP'] = '{AUTH_SUCCESS_APP}';
         const labReviewInterval = require('./lab/orchestrator-review.cjs').applyReviewIntervalEnv(env, require('electron').app.getPath('userData'));
-        if (globalThis.__agyLabCloneMode) {{
-            require('./lab/clone-runtime.cjs').prepareLanguageServerEnv(env);
-        }} else {{
-            require('./lab/clone-env.cjs').clearCloneCredentialEnv(env);
-        }}""",
+        require('./lab/clone-env.cjs').clearCloneCredentialEnv(env);""",
             "language-server environment",
         )
         source = replace_once(
@@ -818,7 +796,6 @@ def write_build_info(
     zh=False, powertools=False, ssh_arches=None,
 ):
     from bundle_review_cadence_layouts import LAYOUTS as REVIEW_CADENCE_LAYOUTS
-    from bundle_cred_home_layouts import LAYOUTS as CRED_HOME_LAYOUTS
     info = {
         "labVersion": read_lab_version(),
         "antigravityVersion": antigravity_version,
@@ -831,7 +808,7 @@ def write_build_info(
         "wsl": bool(wsl),
         "googleImport": bool(google_import),
         "orchestratorReview": (platform_name, arch, antigravity_version) in REVIEW_CADENCE_LAYOUTS,
-        "cloneCredHome": (platform_name, arch, antigravity_version) in CRED_HOME_LAYOUTS,
+        "cloneCredHome": False,
     }
     if not ssh:
         info["sshArches"] = []

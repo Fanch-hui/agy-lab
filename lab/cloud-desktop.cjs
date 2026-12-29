@@ -20,6 +20,7 @@ let cloneModeDetected;
 const cloneProxies = new Map();
 
 function isCloneMode() {
+  if (!cloneEnv.CLONES_ENABLED) return false;
   if (cloneModeDetected === undefined) {
     try { cloneModeDetected = cloneEnv.parseCloneContext().isClone; } catch { cloneModeDetected = false; }
   }
