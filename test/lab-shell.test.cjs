@@ -281,6 +281,81 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   assert.equal(sidebar.children.some(c => c.dataset?.agyLabRoot === 'workspace-nav'), false);
 });
 
+test('workspace host places Clones & Bot as a full-width vertical row below AGY Lab, not inside the horizontal Plugins row', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  let featureCb;
+  const syncNextSiblings = list => {
+    for (let i = 0; i < list.length; i++) list[i].nextSibling = list[i + 1] || null;
+  };
+  const navContainer = {
+    children: [], dataset: {}, parentElement: document.body,
+    append(...nodes) { nodes.forEach(n => { n.parentElement = this; this.children.push(n); }); syncNextSiblings(this.children); },
+    insertBefore(node, before) {
+      node.parentElement = navContainer;
+      const idx = before ? navContainer.children.indexOf(before) : -1;
+      if (idx >= 0) navContainer.children.splice(idx, 0, node);
+      else navContainer.children.push(node);
+      syncNextSiblings(navContainer.children);
+    },
+  };
+  const horizontalRow = {
+    parentElement: navContainer, children: [], dataset: {},
+    append(...nodes) { nodes.forEach(n => { n.parentElement = this; this.children.push(n); }); syncNextSiblings(this.children); },
+  };
+  const customLink = { parentElement: horizontalRow, dataset: {}, children: [], closest: () => navContainer };
+  horizontalRow.append(customLink);
+  const labRow = { parentElement: navContainer, dataset: { agyPowertoolsRoot: 'management' }, children: [] };
+  const following = { parentElement: navContainer, dataset: { testid: 'following-item' }, children: [] };
+  navContainer.append(labRow, following);
+
+  sandbox.getComputedStyle = node => node === horizontalRow ? { display: 'flex', flexDirection: 'row' } : { display: 'block' };
+  let includeLabRow = true;
+  document.querySelector = selector => {
+    if (selector === 'a[href="/customizations"]') return customLink;
+    if (selector.includes('data-agy-powertools-root="management"')) return includeLabRow ? labRow : null;
+    if (selector === '[data-testid="sidebar-navigation-items"]') return navContainer;
+    return null;
+  };
+  Object.assign(sandbox.__agyLabUi, {
+    createLabApi: () => ({
+      cloneSelf: async () => ({ isClone: false }),
+      cloneFeature: async () => ({ enabled: true, supported: true }),
+      onCloneFeatureChange: cb => { featureCb = cb; return () => {}; },
+      onOpenPanel: () => () => {},
+      onClonesChange: () => () => {},
+      onCloneHistoryChange: () => () => {},
+      cloneState: async () => ({ clones: [], accounts: [] }),
+    }),
+  });
+  run('lab-workspace-host.js');
+  await new Promise(setImmediate);
+  // Trigger wraps directly under navContainer right after AGY Lab row (full-width sibling), never inside horizontalRow.
+  const navWrap = navContainer.children.find(c => c.dataset?.agyLabRoot === 'workspace-nav');
+  assert.ok(navWrap, 'workspace nav wrap must be placed under sidebar-navigation-items');
+  assert.equal(navWrap.parentElement, navContainer);
+  assert.equal(navWrap.className, 'block w-full');
+  assert.equal(horizontalRow.children.includes(navWrap), false);
+  const labIdx = navContainer.children.indexOf(labRow);
+  const navIdx = navContainer.children.indexOf(navWrap);
+  assert.equal(navIdx, labIdx + 1, 'Clones & Bot row must sit immediately below AGY Lab row');
+  assert.equal(navWrap.nextSibling, following);
+
+  // Fallback when AGY Lab row is not present: walk up past horizontal Plugins row and insert under navContainer.
+  featureCb({ enabled: false, supported: true });
+  navContainer.children.length = 0;
+  navContainer.append(horizontalRow, following);
+  syncNextSiblings(navContainer.children);
+  includeLabRow = false;
+  featureCb({ enabled: true, supported: true });
+  await new Promise(setImmediate);
+  const fallbackWrap = navContainer.children.find(c => c.dataset?.agyLabRoot === 'workspace-nav');
+  assert.ok(fallbackWrap);
+  assert.equal(fallbackWrap.parentElement, navContainer);
+  assert.equal(horizontalRow.children.includes(fallbackWrap), false);
+  assert.equal(fallbackWrap.nextSibling, following);
+  featureCb({ enabled: false, supported: true });
+});
+
 function findNode(root, predicate) {
   return descendants(root).find(predicate);
 }

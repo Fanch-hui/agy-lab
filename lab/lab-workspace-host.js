@@ -105,6 +105,38 @@
     navDot = null;
   }
 
+  function isHorizontalRow(node) {
+    const style = globalThis.getComputedStyle?.(node);
+    if (style) return /^(inline-)?flex$/.test(style.display) && /^row(-reverse)?$/.test(style.flexDirection);
+    return false;
+  }
+
+  function resolveSidebarTarget() {
+    const selector = '[data-testid="sidebar-navigation-items"]';
+    const labRow = document.querySelector('[data-agy-powertools-root="management"], [data-agy-lab-root="sidebar-nav"]');
+    if (labRow?.parentElement) {
+      return { parent: labRow.parentElement, before: labRow.nextSibling || null };
+    }
+    const customLink = document.querySelector('a[href="/customizations"]');
+    const navContainer = customLink?.closest?.(selector) || document.querySelector(selector);
+    for (let anchor = customLink; anchor?.parentElement && navContainer; anchor = anchor.parentElement) {
+      if (anchor.parentElement === navContainer) {
+        return { parent: navContainer, before: anchor.nextSibling || null };
+      }
+    }
+    if (customLink?.parentElement) {
+      let anchor = customLink;
+      let row = anchor.parentElement;
+      while (row?.parentElement && row.parentElement !== document.body &&
+        row.parentElement !== document.documentElement && isHorizontalRow(row)) {
+        anchor = row;
+        row = anchor.parentElement;
+      }
+      return { parent: anchor.parentElement, before: anchor.nextSibling || null };
+    }
+    return navContainer ? { parent: navContainer, before: null } : null;
+  }
+
   function ensureNavTrigger() {
     if (!featureEnabled) return;
     if (!navWrap) {
@@ -123,11 +155,9 @@
       navWrap = el('span', { className: 'block w-full', dataset: { agyLabRoot: 'workspace-nav' } }, navButton);
       syncNavHighlight();
     }
-    const anchor = document.querySelector('[data-agy-lab-root="sidebar-nav"]')
-      || document.querySelector('a[href="/customizations"]');
-    const parent = anchor?.parentElement || document.querySelector('[data-testid="sidebar-navigation-items"]');
-    if (!parent) return;
-    const before = anchor ? anchor.nextSibling : null;
+    const target = resolveSidebarTarget();
+    if (!target) return;
+    const { parent, before } = target;
     if (before === navWrap || (navWrap.parentElement === parent && navWrap.nextSibling === before)) return;
     parent.insertBefore(navWrap, before);
   }
@@ -179,7 +209,7 @@
       'aria-label': txt('返回', 'Back'),
       dataset: { testid: 'agy-lab-workspace-close' },
     });
-    return el('header', { className: 'agy-lab-header' },
+    return el('header', { className: 'agy-lab-ws-header' },
       el('div', { className: 'agy-lab-brand' },
         el('span', { className: 'agy-lab-brand-icon' }, svgIcon(WORKSPACE_ICON, 16)),
         txt('分身与 Bot', 'Clones & Bot')),
@@ -195,12 +225,8 @@
     const railSlot = el('aside', { className: 'agy-lab-workspace-rail' });
     const mainSlot = el('section', { className: 'agy-lab-workspace-main' });
     const grid = el('div', { className: 'agy-lab-workspace-grid' }, railSlot, mainSlot);
-    const contentEl = el('div', { className: 'agy-lab-content' }, grid);
-    contentEl.addEventListener('scroll', () => {
-      pageEl?.setAttribute('data-scrolled', contentEl.scrollTop > 4 ? 'true' : 'false');
-    }, { passive: true });
 
-    pageEl.replaceChildren(renderHeader(txt), contentEl);
+    pageEl.replaceChildren(renderHeader(txt), grid);
     activeLeft = ui.mountClonesPanel?.(railSlot, { api, lang }) || null;
     activeRight = ui.mountBotPanel?.(mainSlot, {
       api,

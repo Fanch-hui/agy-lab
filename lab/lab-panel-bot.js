@@ -60,8 +60,7 @@
       void api.botClear().then(next => { state = next; renderConsole(); })
         .catch(error => { statusEl.textContent = cleanError(error); });
     }, 'ghost');
-    const consoleBar = el('div', { className: 'agy-lab-section-head' },
-      el('div', { className: 'agy-lab-toolbar' }, modelSelect, clearBtn));
+    const consoleBar = el('div', { className: 'agy-lab-console-bar' }, modelSelect, clearBtn);
     const feedEl = el('div', { className: 'agy-lab-bot-feed', dataset: { testid: 'agy-lab-bot-feed' } });
     const progressEl = el('div', { className: 'agy-lab-bot-progress', hidden: true, dataset: { testid: 'agy-lab-bot-progress' } });
 
@@ -91,7 +90,7 @@
       onChange: () => renderComposerOptions(),
     });
     const worktreeLabel = el('label', { className: 'agy-lab-check agy-lab-composer-wt' }, worktreeBox, el('span', null, 'Worktree'));
-    const directBtn = btn(txt('直派', 'Direct'), () => void handleDirectDispatch(), 'ghost', {
+    const directBtn = btn(txt('直派', 'Direct'), () => void handleDirectDispatch(), 'outline', {
       title: txt('不经过模型，直接派发任务到目标分身', 'Dispatch directly without LLM'),
     });
     const checkInput = el('input', { className: 'agy-lab-input', placeholder: txt('验收命令，例如 npm test', 'Check, e.g. npm test') });
@@ -111,10 +110,11 @@
     }
     const prereqs = el('details', { onToggle: () => { if (prereqs.open) void loadDependencies(); } },
       el('summary', null, txt('等待前置任务验收', 'Wait for prerequisite acceptance')), dependencyList);
-    const options = el('details', { className: 'agy-lab-stack' },
+    const options = el('details', { className: 'agy-lab-composer-details' },
       el('summary', null, txt('前置任务、验收与接力', 'Dependencies, checks & handoff')),
-      prereqs, checkInput, el('label', { className: 'agy-lab-check' }, transfer,
-        txt('额度耗尽且执行失败时自动接力一次', 'Transfer once after quota exhaustion and failure')));
+      el('div', { className: 'agy-lab-composer-details-body' },
+        prereqs, checkInput, el('label', { className: 'agy-lab-check' }, transfer,
+          txt('额度耗尽且执行失败时自动接力一次', 'Transfer once after quota exhaustion and failure'))));
     const composerCard = el('div', { className: 'agy-lab-bot-composer-card' },
       el('div', { className: 'agy-lab-bot-composer' }, inputEl, sendBtn),
       el('div', { className: 'agy-lab-composer-bar' }, targetSelect, projectSelect, worktreeLabel, el('span', { className: 'agy-lab-grow' }), directBtn), options);
@@ -126,7 +126,7 @@
       [txt('任务', 'Tasks'), '/tasks'],
       [txt('同步', 'Sync'), '/sync'],
     ]) {
-      chipsEl.append(btn(label, () => { inputEl.value = cmd; void handleSend(); }, 'ghost'));
+      chipsEl.append(btn(label, () => { inputEl.value = cmd; void handleSend(); }, 'chip'));
     }
     const consoleView = el('div', { className: 'agy-lab-stack agy-lab-bot-view' },
       consoleBar, feedEl, chipsEl, progressEl, composerCard);
@@ -156,11 +156,11 @@
     const auditEl = el('div', { className: 'agy-lab-bot-audit' });
     const drawerStatus = el('div', { className: 'agy-lab-status', role: 'status' });
     const channelsWrap = el('div', { className: 'agy-lab-stack', dataset: { testid: 'agy-lab-bot-channels-wrap' } });
-    const channelsView = el('div', { className: 'agy-lab-stack agy-lab-bot-view', hidden: true },
+    const channelsView = el('div', { className: 'agy-lab-stack agy-lab-bot-view agy-lab-bot-scroll', hidden: true },
       autoCard, eventsEl, channelsWrap, auditEl, drawerStatus);
 
     // Tasks view container
-    const tasksHost = el('div', { className: 'agy-lab-stack agy-lab-bot-view', hidden: true });
+    const tasksHost = el('div', { className: 'agy-lab-stack agy-lab-bot-view agy-lab-bot-scroll', hidden: true });
 
     root.append(statusEl, consoleView, tasksHost, channelsView);
     container.replaceChildren(root);

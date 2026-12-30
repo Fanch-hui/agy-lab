@@ -45,23 +45,20 @@
     const createBtn = btn(txt('创建', 'Create'), () => void handleCreate(), 'primary');
     const cancelBtn = btn(txt('取消', 'Cancel'), () => { createOpen = false; renderCreateRow(); }, 'ghost');
     const createRow = el('div', { className: 'agy-lab-stack agy-lab-rail-create', hidden: true },
-      nameInput, accountSelect, subscriptionRow(subscriptionSelect), el('div', { className: 'agy-lab-toolbar' }, createBtn, cancelBtn));
+      nameInput,
+      el('div', { className: 'agy-lab-clone-fields' },
+        el('span', { className: 'agy-lab-rail-subhead' }, 'Google'), accountSelect,
+        el('span', { className: 'agy-lab-rail-subhead' }, 'ChatGPT'), subscriptionSelect),
+      el('div', { className: 'agy-lab-toolbar' }, createBtn, cancelBtn));
 
     const addToggleBtn = btn(svgPlus(), () => {
       createOpen = !createOpen;
       renderCreateRow();
       if (createOpen) nameInput.focus();
     }, 'ghost icon', { title: txt('新建分身', 'New clone'), 'aria-label': txt('新建分身', 'New clone') });
-    const syncBtn = btn(txt('同步', 'Sync'), () => void runAction(async () => {
-      const res = await api.cloneSyncHistory?.();
-      statusEl.textContent = txt(
-        `同步：+${res?.updated?.length || 0}`,
-        `Synced: +${res?.updated?.length || 0}`,
-      );
-    }), 'ghost', { title: txt('同步全部历史', 'Sync all history') });
     const header = el('div', { className: 'agy-lab-section-head' },
       el('h2', { className: 'agy-lab-section-title' }, txt('分身', 'Clones')),
-      el('div', { className: 'agy-lab-toolbar' }, syncBtn, addToggleBtn));
+      el('div', { className: 'agy-lab-toolbar' }, addToggleBtn));
 
     const listHost = el('div', { className: 'agy-lab-stack' });
     const quotaHost = el('div', { className: 'agy-lab-stack agy-lab-rail-quotas', dataset: { testid: 'agy-lab-quota-pool' } });
@@ -78,11 +75,6 @@
     function renderCreateRow() {
       createRow.hidden = !createOpen || state.supported === false;
       addToggleBtn.setAttribute('aria-expanded', String(createOpen));
-    }
-
-    function subscriptionRow(select) {
-      return el('label', { className: 'agy-lab-clone-card-body' },
-        el('span', { className: 'agy-lab-rail-subhead' }, 'ChatGPT'), select);
     }
 
     function subscriptionOptions(selected) {
@@ -208,15 +200,17 @@
         className: 'agy-lab-pill',
         dataset: { tone: clone.running ? 'active' : 'muted' },
       }, clone.running ? txt('运行', 'On') : txt('停', 'Off'));
+      const pctPill = pct != null
+        ? el('span', { className: 'agy-lab-pill agy-lab-quota-pct', dataset: { tone: quotaTone(pct) } }, `${pct}%`)
+        : null;
 
       return el('div', { className: 'agy-lab-clone-card', dataset: { cloneId: clone.id } },
         el('div', { className: 'agy-lab-clone-card-head' },
-          el('div', { className: 'agy-lab-clone-identity' }, dot, el('span', { className: 'agy-lab-clone-name' }, clone.name), statusPill),
+          el('div', { className: 'agy-lab-clone-identity' }, dot, el('span', { className: 'agy-lab-clone-name' }, clone.name), statusPill, pctPill),
           el('div', { className: 'agy-lab-toolbar' }, actions)),
-        el('div', { className: 'agy-lab-clone-card-body' },
+        el('div', { className: 'agy-lab-clone-fields' },
           el('span', { className: 'agy-lab-rail-subhead' }, 'Google'), select,
-          pct != null ? el('span', { className: 'agy-lab-pill agy-lab-quota-pct', dataset: { tone: quotaTone(pct) } }, `${pct}%`) : null),
-        subscriptionRow(subscription));
+          el('span', { className: 'agy-lab-rail-subhead' }, 'ChatGPT'), subscription));
     }
 
     function renderQuotaPool() {
@@ -226,7 +220,9 @@
         return;
       }
       quotaHost.replaceChildren(
-        el('div', { className: 'agy-lab-rail-subhead' }, txt('账号额度', 'Quota')),
+        el('div', { className: 'agy-lab-rail-subhead agy-lab-rail-quotas-head' },
+          el('span', null, txt('账号额度', 'Quota')),
+          el('span', { className: 'agy-lab-rail-quotas-count' }, String(accounts.length))),
         ...accounts.map(acct => {
           const q = quotaMap.get(acct.email.toLowerCase());
           const pct = q && typeof q.remainingPercent === 'number' ? q.remainingPercent : null;
@@ -235,10 +231,10 @@
             : (acct.current ? txt('主体', 'Master') : '');
           return el('div', { className: 'agy-lab-quota-mini' },
             el('span', { className: 'agy-lab-quota-mini-email', title: acct.email }, acct.email),
-            pct != null ? el('span', { className: 'agy-lab-quota-mini-bar' },
-              el('span', { className: 'agy-lab-quota-mini-fill', style: { width: `${Math.max(0, Math.min(100, pct))}%` } })) : null,
+            el('span', { className: 'agy-lab-quota-mini-bar' },
+              pct != null ? el('span', { className: 'agy-lab-quota-mini-fill', style: { width: `${Math.max(0, Math.min(100, pct))}%` } }) : null),
             el('span', { className: 'agy-lab-quota-mini-pct' }, pct != null ? `${pct}%` : '—'),
-            owner ? el('span', { className: 'agy-lab-quota-mini-owner' }, owner) : null);
+            el('span', { className: 'agy-lab-quota-mini-owner', title: owner }, owner));
         }),
       );
     }
