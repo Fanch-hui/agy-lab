@@ -364,14 +364,8 @@ async function adaptFrontendModules(libDir) {
     src = replaceOnce(
       src,
       "    const SETTINGS_CATS=['general','beams','features','accounts','system','beta'];",
-      "    const SETTINGS_CATS=globalThis.__agyLabManaged?['general','lab','beams','features','system']:['general','beams','features','accounts','system','beta'];",
+      "    const SETTINGS_CATS=globalThis.__agyLabManaged?['general','beams','features','system']:['general','beams','features','accounts','system','beta'];",
       'native-panels.js SETTINGS_CATS',
-    );
-    src = replaceOnce(
-      src,
-      "        ['general',text('常规与外观','General')],",
-      "        ['general',text('常规与外观','General')],\n        ...(globalThis.__agyLabManaged?[['lab','AGY Lab']]:[]),",
-      'native-panels.js settingsCategories lab tab',
     );
     src = replaceOnce(
       src,

@@ -1,7 +1,7 @@
 // Fuse AGY Lab's native account management, model connections, environment settings, and tools
 // directly into Powertools' native UI surfaces:
-// - Accounts & Models tab: Google and ChatGPT accounts, quotas, and model connections
-// - Settings tab -> "AGY Lab" category: Proxy, History sync, Global MCP sync/import, Diagnostics & Updates
+// - Top-right primary tab bar: Accounts & Models, Pricing, and dedicated "AGY Lab" tab
+//   (Subagent Model Policy + Environment & Proxy/History/MCP/Diagnostics)
 // - Menu bar / tray shortcut routing via window.__agyLabBridge.on('open-panel', ...)
 import path from 'node:path';
 
@@ -15,7 +15,7 @@ function patchUi(src, replaceOnce) {
         if(disposed)return;
         const target=payload?.tab;
         if(target==='workspace'||target==='clones'||target==='bot')return;
-        const tab=(target==='settings'||target==='env')?'settings':'quota';
+        const tab=(target==='env'||target==='lab')?'lab':(target==='settings'?'settings':'quota');
         openManagementTab(tab);
       }):null;
 ${consumeRequestedTab}`,
@@ -144,6 +144,13 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载 AGY Lab 设置…','Loading AGY Lab settings…'));
       return h('div',{ref:hostRef});
     }
+    function LabSettingsTab({lang}){
+      const isClone=useLabIsClone();
+      if(isClone)return null;
+      return h('div',{className:'pt-stack','data-testid':'agy-lab-settings-tab'},
+        h(LabSubagentModelsHost,{key:'lab-subagent-models',lang}),
+        h(LabEnvHost,{key:'lab-environment',lang}));
+    }
     function Quotas({dashboard:quotaDashboard=null}={}){`,
     'native-panels.js Lab React host wrappers',
   );
@@ -182,36 +189,48 @@ function patchPanels(src, replaceOnce) {
     'native-panels.js Quotas unified Lab accounts & quota hosts',
   );
 
-  // Add AGY Lab environment & tools category inside Powertools Settings.
+  // Promote the AGY Lab tab into the top-right navigation bar (Page + QuickPopover) and hide it on Clone windows.
   src = replaceOnce(
     src,
-    `      const sections=[
-        {
-          id:'general-main',`,
-    `      const sections=[
-        ...(globalThis.__agyLabManaged?[{
-          id:'lab-subagent-models',
-          category:'lab',
-          custom:true,
-          search:['AGY Lab','Lab',text('子代理模型限制','Subagent Model Policy'),text('子代理','Subagent'),text('子智能体','Subagents'),text('模型限制','Model Policy'),'subagent','inherit','model policy'],
-          render:()=>h(LabSubagentModelsHost,{key:'lab-subagent-models',lang:options.language})
-        },{
-          id:'lab-environment',
-          category:'lab',
-          custom:true,
-          search:[
-            'AGY Lab','Lab','Orchestrator',text('定时复核','Scheduled Review'),text('回交','Handback'),'cadence','review',
-            text('网络代理','Network Proxy'),'proxy','代理',
-            text('对话记录与项目','Conversations & Projects'),'history','sync','同步','对话',
-            text('MCP 与插件','MCP & Plugins'),'MCP','全局 MCP','导入 MCP','配置目录',
-            text('诊断与更新','Diagnostics & Updates'),text('云端请求清单','Cloud request inventory'),
-            text('导出错误信息','Export errors'),text('检查更新','Check for updates'),'inventory','errors','update','updates'
-          ],
-          render:()=>h(LabEnvHost,{key:'lab-environment',lang:options.language})
-        }]:[]),
-        {
-          id:'general-main',`,
-    'native-panels.js Settings AGY Lab section',
+    "    const QUICK_TABS=['overview','requests','errors','quota','pricing','settings'];",
+    "    const QUICK_TABS=globalThis.__agyLabManaged?['overview','requests','errors','quota','pricing','lab','settings']:['overview','requests','errors','quota','pricing','settings'];",
+    'native-panels.js promote lab into QUICK_TABS',
+  );
+  src = replaceOnce(
+    src,
+    "      const opts=env.options(),enabled=opts.enabled;\n      let initReqSubagents=false;",
+    "      const opts=env.options(),enabled=opts.enabled;\n      const isLabClone=useLabIsClone();\n      let initReqSubagents=false;",
+    'native-panels.js Page track clone mode',
+  );
+  src = replaceOnce(
+    src,
+    "        ['pricing','价格'],\n        ['settings','设置']",
+    "        ['pricing','价格'],\n        ...(globalThis.__agyLabManaged&&!isLabClone?[['lab','AGY Lab']]:[]),\n        ['settings','设置']",
+    'native-panels.js Page top-bar AGY Lab tab',
+  );
+  src = replaceOnce(
+    src,
+    "              :tab==='pricing'?h(Pricing,{dashboard})\n              :h(Settings))));",
+    "              :tab==='pricing'?h(Pricing,{dashboard})\n              :tab==='lab'&&globalThis.__agyLabManaged&&!isLabClone?h(LabSettingsTab,{lang:opts.language})\n              :h(Settings))));",
+    'native-panels.js Page render LabSettingsTab',
+  );
+  src = replaceOnce(
+    src,
+    "      const opts=env.options?.()||{};\n      const [open,setOpen]=R.useState(false);",
+    "      const opts=env.options?.()||{};\n      const isLabClone=useLabIsClone();\n      const [open,setOpen]=R.useState(false);",
+    'native-panels.js QuickPopover track clone mode',
+  );
+  src = replaceOnce(
+    src,
+    "        ['pricing',text('价格','Pricing')],\n        ['settings',text('设置','Settings')]",
+    "        ['pricing',text('价格','Pricing')],\n        ...(globalThis.__agyLabManaged&&!isLabClone?[['lab','AGY Lab']]:[]),\n        ['settings',text('设置','Settings')]",
+    'native-panels.js QuickPopover top-bar AGY Lab tab',
+  );
+  src = replaceOnce(
+    src,
+    "          :tab==='pricing'?h(Pricing,{dashboard})\n          :h(Settings);",
+    "          :tab==='pricing'?h(Pricing,{dashboard})\n          :tab==='lab'&&globalThis.__agyLabManaged&&!isLabClone?h(LabSettingsTab,{lang:opts.language})\n          :h(Settings);",
+    'native-panels.js QuickPopover render LabSettingsTab',
   );
 
   // Keep the native quota tab ID and redirect older model-tab links and saved selections.

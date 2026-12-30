@@ -346,8 +346,8 @@ function patchRiskySections(src, replace) {
   src = replace(src, "['webdavSyncI18n','i18n'],['webdavSyncAccountMeta','accounts']];",
     "['webdavSyncI18n','i18n'],...(globalThis.__agyLabManaged?[]:[['webdavSyncAccountMeta','accounts']])];", 'hide account metadata sync');
   src = patchEnhancementCopy(src, replace);
-  src = replace(src, "?['general','lab','beams','features','system']:",
-    "?['general','lab','beams','features','system','risky']:", 'Lab risk category');
+  src = replace(src, "?['general','beams','features','system']:",
+    "?['general','beams','features','system','risky']:", 'Lab risk category');
   src = replace(src, "...(globalThis.__agyLabManaged?[]:[['beta',text('高级功能','Advanced')]])",
     "...(globalThis.__agyLabManaged?[['risky',text('实验与风险','Experimental & Risky')]]:[['beta',text('高级功能','Advanced')]])", 'Lab risk category label');
   src = replace(src, "const needsProviders=options.enabled&&(activeCat==='beta'||Boolean(searchQuery.trim()));",

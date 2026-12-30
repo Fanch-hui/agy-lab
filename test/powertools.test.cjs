@@ -408,9 +408,12 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.match(panelsSrc, /function LabModelsHost\(/);
   assert.match(panelsSrc, /function LabEnvHost\(/);
   assert.match(panelsSrc, /function LabSubagentModelsHost\(/);
+  assert.match(panelsSrc, /function LabSettingsTab\(/);
   assert.match(panelsSrc, /function useLabIsClone\(/);
-  assert.match(panelsSrc, /id:'lab-subagent-models'/);
-  assert.doesNotMatch(panelsSrc, /id:'lab-clones'|id:'lab-bot'/);
+  assert.match(panelsSrc, /key:'lab-subagent-models'/);
+  assert.match(panelsSrc, /const SETTINGS_CATS=globalThis\.__agyLabManaged\?\['general','beams','features','system','risky'\]/);
+  assert.doesNotMatch(panelsSrc, /const SETTINGS_CATS=globalThis\.__agyLabManaged\?\[[^\]]*'lab'/);
+  assert.doesNotMatch(panelsSrc, /id:'lab-clones'|id:'lab-bot'|id:'lab-subagent-models'/);
   assert.match(panelsSrc, /pricing\.setOverride/);
   assert.match(panelsSrc, /pricing\.resetOverride/);
   assert.match(panelsSrc, /agy-price-add/);
@@ -449,11 +452,16 @@ async function checkBundledIsolation(t, stagedDir) {
     const flatten = node => !node?.children ? [] : [node, ...node.children.flatMap(flatten)];
     const tabs = flatten(page).find(node => node.props?.testId === 'agy-page-tabs').props.items;
     assert.equal(tabs.find(([key]) => key === 'quota')[1], 'Accounts & Models');
+    assert.deepEqual([...tabs.find(([key]) => key === 'lab')], ['lab', 'AGY Lab']);
     assert.ok(!tabs.some(([key]) => key === 'models'));
     assert.ok(flatten(page).some(node => node.type === panels.Quotas));
     savedTab = 'overview';
     requestedTab = 'models';
     assert.equal(panels.Page().props['data-page-tab'], 'quota', 'a legacy model link must open Accounts & Models');
+    requestedTab = 'lab';
+    const labPage = panels.Page();
+    assert.equal(labPage.props['data-page-tab'], 'lab');
+    assert.ok(flatten(labPage).some(node => node.type?.name === 'LabSettingsTab'));
   });
   assert.match(panelsSrc, /standaloneOfflineSnapshots=useMemo\(\(\)=>\{\s*if\(opts\.multiAccount\|\|\(globalThis\.__agyLabManaged&&!isRemoteSsh\)/);
   assert.ok(panelsSrc.includes('agy-lab-risky-banner'));
@@ -566,7 +574,7 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.match(uiSrc, /__agyLabBridge\?\.on==='function'/);
   assert.match(uiSrc, /offLabOpenPanel\?\.\(\)/);
   assert.match(uiSrc, /if\(target==='workspace'\|\|target==='clones'\|\|target==='bot'\)return;/);
-  assert.match(uiSrc, /const tab=\(target==='settings'\|\|target==='env'\)\?'settings':'quota';\s+openManagementTab\(tab\)/);
+  assert.match(uiSrc, /const tab=\(target==='env'\|\|target==='lab'\)\?'lab':\(target==='settings'\?'settings':'quota'\);\s+openManagementTab\(tab\)/);
   // Syntax-verify all patched renderer scripts.
   for (const [name, src] of [['native-panels.js', panelsSrc], ['native-client.js', clientSrc], ['native-ui.js', uiSrc]]) {
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must remain valid JS`);
