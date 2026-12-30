@@ -6,9 +6,13 @@
   if (!ui) return;
   const { cleanError } = ui;
 
-  function createNativeWorkspaceViews({ R, h, B, Icon, NativeMenuSelect }) {
-    const { Uy, HC, IC, JC, XP, TP, UP, k0: NativeK0 } = B;
-    const hasNativePopover = typeof HC === 'function' && typeof IC === 'function' && typeof JC === 'function';
+  function createNativeWorkspaceViews({ R, h, B, Icon, isReactComponent }) {
+    const { Uy, HC, IC, JC, kT, lT, mT, nT, XP, TP, UP, VP, k0: NativeK0 } = B;
+    const isComp = typeof isReactComponent === 'function'
+      ? isReactComponent
+      : c => typeof c === 'function' || Boolean(c && typeof c === 'object' && (c.$$typeof === Symbol.for('react.memo') || c.$$typeof === Symbol.for('react.forward_ref')));
+    const hasNativeMenu = isComp(kT) && isComp(lT) && isComp(mT) && isComp(nT);
+    const hasNativePopover = isComp(HC) && isComp(IC) && isComp(JC);
 
     function NativeMenuSelect({
       value = '', options = [], placeholder = '', ariaLabel = '', title = '',
@@ -21,12 +25,27 @@
         'aria-haspopup': 'listbox', 'aria-expanded': open,
         'aria-label': ariaLabel || title || undefined, title: title || undefined,
         'data-testid': testId || undefined,
-        onClick: hasNativePopover ? undefined : () => setOpen(v => !v),
+        onClick: (hasNativeMenu || hasNativePopover) ? undefined : () => setOpen(v => !v),
       },
         h('span', { className: active ? 'agy-lab-menu-label' : 'agy-lab-menu-label agy-lab-menu-placeholder' },
           active ? active.label : placeholder),
         active?.meta ? h('span', { className: 'agy-lab-menu-meta' }, String(active.meta)) : null,
         Icon('keyboard_arrow_down', 14, { className: 'agy-lab-menu-chev' }));
+      if (hasNativeMenu) {
+        if (disabled) return trigger;
+        return h(kT, null,
+          h(lT, { asChild: true }, trigger),
+          h(mT, {
+            align: String(placement).endsWith('end') ? 'end' : 'start',
+            className: 'min-w-44 max-h-80 overflow-y-auto',
+          }, ...options.map(opt => h(nT, {
+            key: String(opt.value ?? ''),
+            selected: String(opt.value ?? '') === String(value ?? ''),
+            disabled: Boolean(opt.disabled),
+            description: [opt.sub, opt.meta].filter(Boolean).join(' · ') || undefined,
+            onClick: () => { if (!opt.disabled) onChange?.(opt.value); },
+          }, opt.label))));
+      }
       const body = h('div', { className: 'agy-lab-menu-list', role: 'listbox', 'aria-label': ariaLabel || title || undefined },
         ...options.map(opt => {
           const selected = String(opt.value ?? '') === String(value ?? '');
@@ -66,7 +85,7 @@
               : null),
           detail ? h('div', { className: 'agy-lab-tool-row-summary', title: detail }, detail) : null);
       });
-      if (typeof NativeK0 === 'function') {
+      if (isComp(NativeK0)) {
         return h('div', { className: 'agy-lab-tool-details-wrap' },
           h(NativeK0, {
             defaultExpanded: false,
@@ -376,7 +395,7 @@
 
     function ChannelEditor({ type, title, fields, ch, api, txt, onStatus, onRefresh }) {
       const draftRef = R.useRef({});
-      const toggle = typeof XP === 'function'
+      const toggle = isComp(XP)
         ? h(XP, {
             checked: Boolean(ch.enabled),
             'aria-label': title,
@@ -435,10 +454,10 @@
       const trigger = h('span', { className: 'agy-lab-channel-trigger' },
         h('span', { className: 'agy-lab-clone-dot', style: { background: ch.connected ? 'var(--lab-success)' : 'var(--lab-muted)' } }),
         h('span', { className: 'agy-lab-channel-name' }, title));
-      const collapsible = typeof NativeK0 === 'function'
+      const collapsible = isComp(NativeK0)
         ? h(NativeK0, { defaultExpanded: Boolean(ch.enabled), trigger: () => trigger }, form)
         : h('details', { className: 'agy-lab-tool-details' }, h('summary', null, trigger), form);
-      const headerRow = typeof UP === 'function'
+      const headerRow = isComp(UP)
         ? h(UP, {
             label: title,
             description: ch.connected ? txt('已连接', 'Connected') : txt('未连接', 'Not connected'),
@@ -474,7 +493,7 @@
         } catch (error) { setStatus(cleanError(error)); }
       }
 
-      const autoToggle = typeof XP === 'function'
+      const autoToggle = isComp(XP)
         ? h(XP, {
             checked: autoNotify,
             'aria-label': txt('任务完成通知', 'Task completed alerts'),
@@ -488,7 +507,7 @@
           });
 
       const automationRows = [
-        typeof UP === 'function'
+        isComp(UP)
           ? h(UP, {
               key: 'notify',
               label: txt('任务完成通知', 'Task completed alerts'),
@@ -496,7 +515,7 @@
               rightElement: autoToggle,
             })
           : h('div', { key: 'notify', className: 'agy-lab-setting-row' }, h('span', null, txt('任务完成通知', 'Task completed alerts')), autoToggle),
-        typeof UP === 'function'
+        isComp(UP)
           ? h(UP, {
               key: 'threshold',
               label: txt('低额度预警阈值', 'Low quota alert'),
@@ -513,7 +532,7 @@
                 options: [{ value: '0.1', label: '10%' }, { value: '0.2', label: '20%' }, { value: '0.3', label: '30%' }],
                 onChange: val => void saveConfig({ quotaAlertThreshold: Number(val) }),
               })),
-        typeof UP === 'function'
+        isComp(UP)
           ? h(UP, {
               key: 'rounds',
               label: txt('最大工具轮次', 'Max tool rounds'),
@@ -531,9 +550,12 @@
                 onChange: val => void saveConfig({ maxToolRounds: Number(val) }),
               })),
       ];
-      const autoBlock = typeof TP === 'function'
+      const autoCardBody = isComp(TP)
         ? h(TP, null, ...automationRows)
         : h('div', { className: 'agy-lab-card' }, ...automationRows);
+      const autoBlock = isComp(VP)
+        ? h(VP, { title: txt('通知与执行', 'Automation'), defaultCollapsed: false }, autoCardBody)
+        : autoCardBody;
 
       const tgFields = [
         { key: 'token', label: 'Bot Token', secret: true, placeholderKey: 'hasToken', placeholder: '123456:ABC…' },
@@ -552,16 +574,22 @@
         { key: 'notifyChatIds', label: txt('通知 Chat ID', 'Notify chat IDs'), placeholder: 'oc_xxx' },
       ];
       const chMap = channels.channels || {};
+      const channelCards = [
+        h(ChannelEditor, { key: 'telegram', type: 'telegram', title: 'Telegram', fields: tgFields, ch: chMap.telegram || {}, api, txt, onStatus: setStatus, onRefresh: refreshChannels }),
+        h(ChannelEditor, { key: 'feishu', type: 'feishu', title: txt('飞书 / Lark', 'Feishu / Lark'), fields: fsFields, ch: chMap.feishu || {}, api, txt, onStatus: setStatus, onRefresh: refreshChannels }),
+      ];
+      const channelsInner = isComp(TP)
+        ? h(TP, null, ...channelCards)
+        : h('div', { className: 'agy-lab-channels-card' }, ...channelCards);
+      const channelsBlock = isComp(VP)
+        ? h(VP, { title: txt('远程通道', 'Remote channels'), defaultCollapsed: false }, channelsInner)
+        : channelsInner;
       return h('section', { className: 'agy-lab-main-view agy-lab-bot-scroll' },
         h('div', { className: 'agy-lab-view-head' },
           h('h2', { className: 'agy-lab-view-title' }, txt('Bot 设置', 'Bot settings')),
           h(Uy, { variant: 'ghost', size: 'sm', type: 'button', onClick: onBack }, Icon('arrow_back', 14), h('span', null, txt('返回对话', 'Back to chat')))),
         status ? h('div', { className: 'agy-lab-status', role: 'status' }, status) : null,
-        h('div', { className: 'agy-lab-settings-stack' },
-          autoBlock,
-          h('div', { className: 'agy-lab-channels-card' },
-            h(ChannelEditor, { type: 'telegram', title: 'Telegram', fields: tgFields, ch: chMap.telegram || {}, api, txt, onStatus: setStatus, onRefresh: refreshChannels }),
-            h(ChannelEditor, { type: 'feishu', title: txt('飞书 / Lark', 'Feishu / Lark'), fields: fsFields, ch: chMap.feishu || {}, api, txt, onStatus: setStatus, onRefresh: refreshChannels }))));
+        h('div', { className: 'agy-lab-settings-stack' }, autoBlock, channelsBlock));
     }
 
     function TasksBridgeView({ api, lang, clones, onBack, txt }) {

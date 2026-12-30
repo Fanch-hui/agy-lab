@@ -278,6 +278,12 @@ function patchPanels(src, replaceOnce) {
 }
 
 function patchHost(src, replaceOnce) {
+  src = replaceOnce(
+    src,
+    'globalThis.__agyNativeBindings = resolved.bindings;',
+    "globalThis.__agyNativeBindings = resolved.bindings;\n    try { window.dispatchEvent(new CustomEvent('agy-native-bindings-ready')); } catch {}",
+    'native-host.mjs notify AGY Bot on native bindings ready',
+  );
   return replaceOnce(
     src,
     '  stop.ready=initialPoll;',

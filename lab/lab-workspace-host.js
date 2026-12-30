@@ -451,6 +451,9 @@
 
   window.addEventListener('resize', () => { if (open) applyPageBounds(); });
   window.addEventListener('popstate', () => { if (open) closePage(); });
+  window.addEventListener('agy-native-bindings-ready', () => {
+    if (open && !activeNative && ui.canUseNativeWorkspace?.()) renderBody();
+  });
 
   const observer = new MutationObserver(() => { if (botReady) ensureNavTrigger(); });
   observer.observe(document.documentElement, { childList: true, subtree: true });

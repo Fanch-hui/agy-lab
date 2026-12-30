@@ -8,13 +8,22 @@
   if (!ui) return;
   const { makeText, cleanError } = ui;
 
+  function isReactComponent(c) {
+    return typeof c === 'function' || Boolean(
+      c && typeof c === 'object' && (
+        c.$$typeof === Symbol.for('react.memo')
+        || c.$$typeof === Symbol.for('react.forward_ref')
+      )
+    );
+  }
+
   function canUseNativeWorkspace() {
     const B = globalThis.__agyNativeBindings;
     return Boolean(
       globalThis.React?.createElement
       && globalThis.ReactDOM?.createRoot
-      && typeof B?.Uy === 'function'
-      && typeof B?.dq === 'function'
+      && isReactComponent(B?.Uy)
+      && isReactComponent(B?.dq)
     );
   }
 
@@ -56,7 +65,7 @@
     function NativeMarkdown({ text }) {
       const str = String(text || '');
       const fallback = () => h('div', { className: 'agy-lab-md-fallback' }, str);
-      if (typeof NativeMd !== 'function') return fallback();
+      if (!isReactComponent(NativeMd)) return fallback();
       return h(ErrorBoundary, { text: str, fallback },
         h('div', { className: 'pt-ext-native-md-host' },
           h(NativeMd, {
@@ -67,7 +76,7 @@
           })));
     }
 
-    const views = ui.createNativeWorkspaceViews?.({ R, h, B, Icon }) || {};
+    const views = ui.createNativeWorkspaceViews?.({ R, h, B, Icon, isReactComponent }) || {};
     const {
       NativeMenuSelect, ToolTraceBlock, ClonesDrawer, SettingsView, TasksBridgeView, SessionPicker, AlertStrip,
     } = views;

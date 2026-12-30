@@ -2258,3 +2258,100 @@ test('Native workspace views render session picker, alert strip, and rich tool t
   assert.ok(traceNodes.some(n => n.props?.className === 'agy-lab-tool-row-args' && n.children.includes('idle=99')));
   assert.ok(traceNodes.some(n => n.props?.className === 'agy-lab-tool-row-summary' && n.children.includes('超出范围')));
 });
+
+test('Native workspace recognizes React.forwardRef/memo AGY components and reuses native menu, section, and markdown components', () => {
+  const { sandbox, run } = rendererFixture();
+  sandbox.innerWidth = 1280;
+  sandbox.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { fn(); },
+    useRef: init => ({ current: init }),
+    useCallback: fn => fn,
+    Fragment: Symbol.for('react.fragment'),
+    Component: class { constructor(props) { this.props = props; this.state = {}; } },
+  };
+  sandbox.ReactDOM = {
+    createRoot: () => ({ render() {}, unmount() {} }),
+  };
+  const forwardRef = name => ({ $$typeof: Symbol.for('react.forward_ref'), displayName: name, render() {} });
+  const memoComp = name => ({ $$typeof: Symbol.for('react.memo'), displayName: name, type() {} });
+  const native = {
+    Uy: forwardRef('Uy'),
+    HC: forwardRef('HC'),
+    IC: forwardRef('IC'),
+    JC: memoComp('JC'),
+    kT: forwardRef('kT'),
+    lT: forwardRef('lT'),
+    mT: forwardRef('mT'),
+    nT: memoComp('nT'),
+    XP: forwardRef('XP'),
+    TP: memoComp('TP'),
+    UP: forwardRef('UP'),
+    VP: memoComp('VP'),
+    dq: forwardRef('dq'),
+    k0: forwardRef('k0'),
+    markdown: memoComp('markdown'),
+  };
+  sandbox.__agyNativeBindings = native;
+  run('lab-panel-core.js');
+  run('lab-workspace-native-views.js');
+  run('lab-workspace-native.js');
+
+  assert.equal(sandbox.__agyLabUi.canUseNativeWorkspace(), true, 'must accept React.forwardRef and React.memo component objects');
+
+  const flatten = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    out.push(node);
+    if (Array.isArray(node.children)) node.children.forEach(c => flatten(c, out));
+    if (node.props?.rightElement) flatten(node.props.rightElement, out);
+    return out;
+  };
+  const txt = sandbox.__agyLabUi.makeText('zh-CN');
+  const views = sandbox.__agyLabUi.createNativeWorkspaceViews({
+    R: sandbox.React, h: sandbox.React.createElement, B: native,
+    Icon: (name, size) => ({ type: native.dq, props: { name, size }, children: [] }),
+  });
+
+  // NativeMenuSelect uses AGY kT/lT/mT/nT dropdown when available.
+  let selectedVal = null;
+  const menuTree = views.NativeMenuSelect({
+    value: 'm1',
+    options: [{ value: 'm1', label: 'DeepSeek' }, { value: 'm2', label: 'Claude' }],
+    onChange: v => { selectedVal = v; },
+  });
+  assert.equal(menuTree.type, native.kT);
+  const menuNodes = flatten(menuTree);
+  const lTNode = menuNodes.find(n => n.type === native.lT && n.props?.asChild === true);
+  assert.ok(lTNode);
+  assert.ok(menuNodes.some(n => n.type === native.mT));
+  const triggerBtn = flatten(lTNode).find(n => n.type === 'button');
+  assert.ok(triggerBtn);
+  assert.equal(triggerBtn.props?.onClick, undefined, 'must not pass manual onClick on trigger child inside asChild');
+  const items = menuNodes.filter(n => n.type === native.nT);
+  assert.equal(items.length, 2);
+  assert.equal(items[0].props?.selected, true);
+  items[1].props.onClick();
+  assert.equal(selectedVal, 'm2');
+
+  // SettingsView reuses AGY VP/TP/UP/XP sections and switches.
+  const settingsTree = views.SettingsView({
+    api: { botChannelsState: async () => ({ channels: { telegram: {}, feishu: {} } }), botConfig: async () => ({}) },
+    txt, botState: { config: { autoNotifyEvents: true, quotaAlertThreshold: 0.1, maxToolRounds: 6 } },
+    onBack() {}, onSaved() {},
+  });
+  const settingsNodes = flatten(settingsTree);
+  assert.ok(settingsNodes.some(n => n.type === native.VP));
+  assert.ok(settingsNodes.some(n => n.type === native.TP));
+  assert.ok(settingsNodes.some(n => n.type === native.UP));
+  assert.ok(settingsNodes.some(n => n.type === native.XP));
+  const menuSelectNode = settingsNodes.find(n => n.type === views.NativeMenuSelect);
+  assert.ok(menuSelectNode, 'settings selects must reuse NativeMenuSelect');
+  assert.equal(menuSelectNode.type(menuSelectNode.props).type, native.kT, 'settings selects must reuse native kT menu');
+
+  // ToolTraceBlock reuses AGY k0 collapsible.
+  const traceTree = views.ToolTraceBlock({
+    trace: [{ name: 'list_tasks', ok: true }], api: {}, txt,
+  });
+  assert.ok(flatten(traceTree).some(n => n.type === native.k0));
+});
