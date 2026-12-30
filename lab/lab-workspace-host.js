@@ -13,10 +13,15 @@
   globalThis.__agyLabWorkspaceInstalled = true;
 
   const { el, svgIcon, btn, makeText } = ui;
-  const WORKSPACE_ICON = [
-    'M4 6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z',
-    'M12 14a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4z',
-    'M12 8h3a2 2 0 0 1 2 2v2',
+  // Bot head: antenna, rounded face, side ears, two eyes (24px grid, stroke icon).
+  const BOT_ICON = [
+    'M12 5a1 1 0 1 0 0-2 1 1 0 0 0 0 2z',
+    'M12 5v3',
+    'M7 8h10a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-5a3 3 0 0 1 3-3z',
+    'M2 12.5v2',
+    'M22 12.5v2',
+    'M9.5 12.5v1.5',
+    'M14.5 12.5v1.5',
   ];
   const CLOSE_ICON = ['M18 6L6 18', 'M6 6l12 12'];
   const RAIL_ICON = ['M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z', 'M15 3v18'];
@@ -190,7 +195,7 @@
           if (open) closePage();
           else openPage(activeView);
         },
-      }, svgIcon(WORKSPACE_ICON, 16), el('span', { className: 'truncate agy-lab-grow' }, txt('分身与 Bot', 'Clones & Bot')), navDot);
+      }, svgIcon(BOT_ICON, 16), el('span', { className: 'truncate agy-lab-grow' }, txt('分身与 Bot', 'Clones & Bot')), navDot);
       navWrap = el('span', { className: 'block w-full', dataset: { agyLabRoot: 'workspace-nav' } }, navButton);
       syncNavHighlight();
     }
@@ -280,7 +285,7 @@
     });
     return el('header', { className: 'agy-lab-ws-header' },
       el('div', { className: 'agy-lab-brand' },
-        el('span', { className: 'agy-lab-brand-icon' }, svgIcon(WORKSPACE_ICON, 16)),
+        el('span', { className: 'agy-lab-brand-icon' }, svgIcon(BOT_ICON, 16)),
         txt('分身与 Bot', 'Clones & Bot')),
       el('div', { className: 'agy-lab-header-actions' }, tasksToggleBtn, railToggleBtn, settingsToggleBtn, closeBtn));
   }
