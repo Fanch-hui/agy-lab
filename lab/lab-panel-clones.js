@@ -25,6 +25,8 @@
     let state = { supported: false, clones: [], accounts: [] };
     let historyState = null;
     let quotaMap = new Map();
+    let subscriptions = [];
+    let subscriptionRead = 0;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack agy-lab-rail', dataset: { testid: 'agy-lab-clones-section' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
@@ -39,10 +41,11 @@
       maxlength: '32',
     });
     const accountSelect = el('select', { className: 'agy-lab-select' });
+    const subscriptionSelect = el('select', { className: 'agy-lab-select agy-lab-clone-account', 'aria-label': 'ChatGPT' });
     const createBtn = btn(txt('创建', 'Create'), () => void handleCreate(), 'primary');
     const cancelBtn = btn(txt('取消', 'Cancel'), () => { createOpen = false; renderCreateRow(); }, 'ghost');
     const createRow = el('div', { className: 'agy-lab-stack agy-lab-rail-create', hidden: true },
-      nameInput, accountSelect, el('div', { className: 'agy-lab-toolbar' }, createBtn, cancelBtn));
+      nameInput, accountSelect, subscriptionRow(subscriptionSelect), el('div', { className: 'agy-lab-toolbar' }, createBtn, cancelBtn));
 
     const addToggleBtn = btn(svgPlus(), () => {
       createOpen = !createOpen;
@@ -75,6 +78,41 @@
     function renderCreateRow() {
       createRow.hidden = !createOpen || state.supported === false;
       addToggleBtn.setAttribute('aria-expanded', String(createOpen));
+    }
+
+    function subscriptionRow(select) {
+      return el('label', { className: 'agy-lab-clone-card-body' },
+        el('span', { className: 'agy-lab-rail-subhead' }, 'ChatGPT'), select);
+    }
+
+    function subscriptionOptions(selected) {
+      const active = subscriptions.find(a => a.active);
+      const label = a => a.account?.email || a.account?.name || a.id.slice(0, 8);
+      const follow = txt('跟随主体', 'Follow master') + (active ? ' · ' + label(active) : '');
+      const options = [el('option', { value: '', selected: !selected }, follow)];
+      for (const a of subscriptions) {
+        const ready = a.status === 'connected' && a.sharing;
+        options.push(el('option', { value: a.id, selected: selected === a.id, disabled: !ready },
+          label(a) + (ready ? '' : txt('（需授权）', ' (authorize)'))));
+      }
+      if (selected && !subscriptions.some(a => a.id === selected)) {
+        options.push(el('option', { value: selected, selected: true, disabled: true },
+          txt('指定账号不可用，请重新选择', 'Unavailable — choose another account')));
+      }
+      return options;
+    }
+
+    async function refreshSubscriptions() {
+      if (!api.siwcAccounts) return;
+      const request = ++subscriptionRead;
+      try {
+        const next = await api.siwcAccounts();
+        if (destroyed || request !== subscriptionRead || JSON.stringify(next) === JSON.stringify(subscriptions)) return;
+        subscriptions = next;
+        render();
+      } catch (error) {
+        if (!destroyed && request === subscriptionRead) statusEl.textContent = cleanError(error);
+      }
     }
 
     function accountOptions(selected, runningCloneId) {
@@ -112,7 +150,8 @@
       if (!name) return;
       const preferredGoogleEmail = accountSelect.value || undefined;
       void runAction(async () => {
-        await api.cloneCreate({ name, preferredGoogleEmail });
+        await api.cloneCreate({ name, preferredGoogleEmail, preferredChatgptAccountId: subscriptionSelect.value || null });
+        subscriptionSelect.value = '';
         nameInput.value = '';
         createOpen = false;
         renderCreateRow();
@@ -137,6 +176,16 @@
         },
       }, ...accountOptions(email, clone.id));
 
+      const subscription = el('select', {
+        className: 'agy-lab-select agy-lab-clone-account',
+        title: txt('下次订阅请求生效，不影响第三方 API', 'Applies to the next subscription request only'),
+        'aria-label': clone.name + ' · ChatGPT',
+        onChange: () => {
+          const preferredChatgptAccountId = subscription.value || null;
+          if (busy) { subscription.value = clone.preferredChatgptAccountId || ''; return; }
+          void runAction(() => api.cloneUpdate(clone.id, { preferredChatgptAccountId }));
+        },
+      }, ...subscriptionOptions(clone.preferredChatgptAccountId));
       const actions = [];
       if (clone.running) {
         if (typeof api.cloneFocus === 'function') {
@@ -165,8 +214,9 @@
           el('div', { className: 'agy-lab-clone-identity' }, dot, el('span', { className: 'agy-lab-clone-name' }, clone.name), statusPill),
           el('div', { className: 'agy-lab-toolbar' }, actions)),
         el('div', { className: 'agy-lab-clone-card-body' },
-          select,
-          pct != null ? el('span', { className: 'agy-lab-pill agy-lab-quota-pct', dataset: { tone: quotaTone(pct) } }, `${pct}%`) : null));
+          el('span', { className: 'agy-lab-rail-subhead' }, 'Google'), select,
+          pct != null ? el('span', { className: 'agy-lab-pill agy-lab-quota-pct', dataset: { tone: quotaTone(pct) } }, `${pct}%`) : null),
+        subscriptionRow(subscription));
     }
 
     function renderQuotaPool() {
@@ -202,6 +252,7 @@
             `Vault ${historyState.vaultCount || 0} · Pending ${historyState.pendingUpdates || 0}`,
           )
         : '';
+      subscriptionSelect.replaceChildren(...subscriptionOptions(subscriptionSelect.value));
       accountSelect.replaceChildren(...accountOptions(accountSelect.value, null));
       renderQuotaPool();
       if (!state.clones.length) {
@@ -230,6 +281,8 @@
       }
     }
 
+    const offSubscriptions = api.onSiwcQuotaChange?.(() => void refreshSubscriptions());
+    void refreshSubscriptions();
     const offChange = api.onClonesChange?.(() => void refresh()) || null;
     const offHistory = api.onCloneHistoryChange?.(() => void refresh()) || null;
     void refresh();
@@ -237,6 +290,7 @@
     return {
       destroy() {
         destroyed = true;
+        offSubscriptions?.();
         try { offChange?.(); } catch { /* ignore */ }
         try { offHistory?.(); } catch { /* ignore */ }
         root.remove();

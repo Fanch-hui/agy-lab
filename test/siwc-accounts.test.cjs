@@ -202,3 +202,21 @@ test('switching during a refresh keeps the account identity and token together',
     accountId: second.id, email: 'two@example.test', accessToken: 'token-two',
   });
 });
+
+test('a clone can refresh another account without moving the master or falling back after removal', async t => {
+  const { accounts, instances } = fixture(t);
+  await accounts.add({ subject: 'master' });
+  const [master, clone] = await accounts.add({ subject: 'clone' });
+  const gate = Promise.withResolvers();
+  const instance = [...instances.values()].find(item => item.getSubject() === 'clone');
+  instance.getAccessToken = () => gate.promise;
+  const pending = accounts.getCredentialsForAccount(clone.id);
+  assert.equal(accounts.getActiveAccount().id, master.id);
+  assert.equal((await accounts.getActiveCredentials()).accessToken, 'token-master');
+  gate.resolve('token-clone');
+  assert.deepEqual(await pending, { accountId: clone.id, email: 'clone@example.test', accessToken: 'token-clone' });
+  await accounts.remove(clone.id);
+  await assert.rejects(accounts.getCredentialsForAccount(clone.id), /已移除/);
+  await assert.rejects(accounts.getCredentialsForAccount('../invalid'), /已移除/);
+  assert.equal(accounts.getActiveAccount().id, master.id);
+});

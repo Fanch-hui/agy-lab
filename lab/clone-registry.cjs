@@ -95,6 +95,12 @@ function createCloneRegistry(masterDir) {
     return row ? { ...row } : undefined;
   }
 
+  function subscriptionId(id) {
+    const clone = get(id);
+    if (!clone) throw new Error('分身不存在，无法确认 ChatGPT 账号。');
+    return clone.preferredChatgptAccountId ?? null;
+  }
+
   function create({ name, color, preferredGoogleEmail, preferredChatgptAccountId } = {}) {
     const data = load();
     if (data.clones.length >= MAX_CLONES) throw new Error(`最多只能创建 ${MAX_CLONES} 个分身。`);
@@ -145,7 +151,7 @@ function createCloneRegistry(masterDir) {
     return { ...removed };
   }
 
-  return { list, get, create, update, remove, clonesDir };
+  return { list, get, subscriptionId, create, update, remove, clonesDir };
 }
 
 module.exports = { createCloneRegistry, PALETTE, MAX_CLONES };

@@ -178,6 +178,7 @@ function createCloneManager({
       const resolvedEndpoint = typeof officialEndpoint === 'function' ? officialEndpoint() : officialEndpoint;
       const proxyInfo = await cloudDesktop.createCloneProxy({
         cloneId,
+        getSubscriptionId: () => registry.subscriptionId(cloneId),
         officialEndpoint: resolvedEndpoint || DEFAULT_OFFICIAL_ENDPOINT,
         cloneDir,
       });

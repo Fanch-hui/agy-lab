@@ -133,7 +133,7 @@ async function cloudEndpoint(officialEndpoint) {
   return (await sharedProxy(officialEndpoint)).url;
 }
 
-async function createCloneProxy({ cloneId, officialEndpoint, cloneDir = null }) {
+async function createCloneProxy({ cloneId, officialEndpoint, cloneDir = null, getSubscriptionId }) {
   if (cloneProxies.has(cloneId)) {
     const existing = cloneProxies.get(cloneId);
     return { url: existing.url, port: existing.port };
@@ -150,7 +150,7 @@ async function createCloneProxy({ cloneId, officialEndpoint, cloneDir = null }) 
   const baseDir = cloneDir || path.join(masterDir, 'clones', cloneId);
   const route = createNativeRoute({
     listConnections: connections.listConnections,
-    getConnection: connections.resolveConnection,
+    getConnection: (id, signal) => connections.resolveConnection(id, signal, getSubscriptionId),
     generate,
     activity: externalActivity,
     onSiwcGeneration: event => chatgptQuota.recordGeneration(event),

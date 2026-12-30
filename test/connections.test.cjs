@@ -620,3 +620,42 @@ test('rejects manual or cross-protocol duplicate saves while preserving existing
     assert.equal(connections.getConnection(existing.id).supportsImages, false);
   }
 });
+
+test('live clone subscription choices follow or pin independently and never affect API keys', async t => {
+  const { connections, directory } = desktopConnections(t);
+  const { createCloneRegistry } = require('../lab/clone-registry.cjs');
+  const registry = createCloneRegistry(directory);
+  const a = registry.create({ name: 'A' });
+  const b = registry.create({ name: 'B', preferredChatgptAccountId: 'fixed' });
+  const accounts = require('../lab/siwc-desktop.cjs');
+  let current = 'one';
+  const credentials = accountId => ({ accountId, accessToken: 'token-' + accountId, email: accountId + '@example.test' });
+  t.mock.method(accounts, 'getActiveCredentials', () => credentials(current));
+  t.mock.method(accounts, 'getCredentialsForAccount', id => {
+    if (id === 'removed') throw new Error('已移除');
+    return credentials(id);
+  });
+  const models = [{ id: 'gpt-5.4' }];
+  const [api] = connections.saveDiscoveredModels({ baseUrl: 'https://relay.example.test/v1', apiKey: 'shared', models });
+  const [sub] = connections.saveDiscoveredModels({ authType: 'siwc', models });
+  const resolve = (clone, id = sub.id) => connections.resolveConnection(id, undefined, () => registry.subscriptionId(clone.id));
+  const first = resolve(b);
+  registry.update(b.id, { preferredChatgptAccountId: 'other' });
+  assert.equal((await first).apiKey, 'token-fixed');
+  assert.equal((await resolve(a)).apiKey, 'token-one');
+  current = 'two';
+  const [follower, pinned] = await Promise.all([resolve(a), resolve(b)]);
+  assert.equal(follower.siwcAccountId, 'two');
+  assert.equal(pinned.siwcAccountId, 'other');
+  assert.equal(pinned.siwcAccountEmail, 'other@example.test');
+  assert.equal(createCloneRegistry(directory).subscriptionId(b.id), 'other');
+  registry.update(b.id, { preferredChatgptAccountId: 'removed' });
+  await assert.rejects(resolve(b), /已移除/);
+  assert.equal((await resolve(b, api.id)).apiKey, 'shared');
+  assert.deepEqual(await resolve(a, api.id), await resolve(b, api.id));
+  registry.update(b.id, { preferredChatgptAccountId: null });
+  assert.equal((await resolve(b)).siwcAccountId, 'two');
+  registry.remove(b.id);
+  await assert.rejects(resolve(b), /分身不存在/);
+  assert.doesNotMatch(fs.readFileSync(path.join(directory, 'clones', 'registry.json'), 'utf8'), /token-|shared/);
+});

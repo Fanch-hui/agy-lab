@@ -152,14 +152,20 @@ function createSiwcAccounts({ directory, encryption, createAuth = createSiwcAuth
   async function getAccessToken(signal) {
     return tokenFor(requireActiveId(), signal);
   }
+  async function getCredentialsForAccount(accountId, signal) {
+    requireAccount(readIndex(), accountId);
+    return credentials(accountId, signal);
+  }
   async function getActiveCredentials(signal) {
-    // Pin one index snapshot even if another process changes the active account mid-refresh.
-    const accountId = requireActiveId();
+    return credentials(requireActiveId(), signal);
+  }
+  // Pin the account before token rotation so later selection changes only affect new requests.
+  async function credentials(accountId, signal) {
     const email = statusOf(accountId).account?.email;
     const accessToken = await tokenFor(accountId, signal);
     return { accountId, email, accessToken };
   }
-  return { list, add, signIn, setActive, remove, getAccessToken, getActiveAccount, getActiveCredentials };
+  return { list, add, signIn, setActive, remove, getAccessToken, getActiveAccount, getActiveCredentials, getCredentialsForAccount };
 }
 
 module.exports = { createSiwcAccounts };

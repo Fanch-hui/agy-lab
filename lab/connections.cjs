@@ -198,19 +198,21 @@ function removeConnection(id) {
   write(records().filter(item => item.id !== id));
 }
 
-async function subscriptionCredentials(signal) {
-  const { accountId, email, accessToken } = await accounts.getActiveCredentials(signal);
+async function subscriptionCredentials(signal, preferredId) {
+  const { accountId, email, accessToken } = preferredId == null
+    ? await accounts.getActiveCredentials(signal)
+    : await accounts.getCredentialsForAccount(preferredId, signal);
   return {
     apiKey: accessToken, siwcAccountId: accountId,
     ...(email ? { siwcAccountEmail: email } : {}),
   };
 }
 
-async function resolveConnection(id, signal) {
+async function resolveConnection(id, signal, getSubscriptionId) {
   const row = records().find(item => item.id === id);
   if (!row) throw new Error('该连接已移除。');
   if (row.authType !== 'siwc') return getConnection(id);
-  return { ...publicRow(row), ...await subscriptionCredentials(signal) };
+  return { ...publicRow(row), ...await subscriptionCredentials(signal, getSubscriptionId?.()) };
 }
 
 function activeSiwcId() {
