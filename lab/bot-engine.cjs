@@ -115,6 +115,7 @@ function createBotEngine({
     const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
     return {
       config,
+      jobs: botTools.scheduler?.list().map(({ id, title, status }) => ({ id, title, status })) || [],
       connections: conns.map(c => ({
         id: c.id,
         name: c.displayName || c.name || c.model || c.id,
@@ -192,7 +193,8 @@ function createBotEngine({
           if (hint.targetCloneId) call.args.cloneId = hint.targetCloneId;
           if (hint.useWorktree) call.args.useWorktree = true;
           if (hint.check) call.args.check = hint.check;
-          if (hint.autoHandoff) call.args.autoHandoff = true;
+          call.args.autoHandoff = hint.autoHandoff === true;
+          if (hint.dependsOn?.length) call.args.dependsOn = [...new Set([...hint.dependsOn, ...(call.args.dependsOn || [])])];
         }
         emitEvent({ type: 'tool_call', name: call.name, args: call.args });
         let result;

@@ -96,9 +96,24 @@
     });
     const checkInput = el('input', { className: 'agy-lab-input', placeholder: txt('验收命令，例如 npm test', 'Check, e.g. npm test') });
     const transfer = el('input', { type: 'checkbox' });
+    const dependencyList = el('div', { className: 'agy-lab-stack' });
+    const dependencies = new Set();
+    async function loadDependencies() {
+      try {
+        const { jobs = [] } = await api.botState();
+        if (destroyed) return;
+        dependencyList.replaceChildren(...jobs.filter(j => j.status !== 'cancelled').reverse().map(j => {
+          const box = el('input', { type: 'checkbox', checked: dependencies.has(j.id),
+            onChange: () => box.checked ? dependencies.add(j.id) : dependencies.delete(j.id) });
+          return el('label', { className: 'agy-lab-check' }, box, j.title);
+        }));
+      } catch (error) { statusEl.textContent = cleanError(error); }
+    }
+    const prereqs = el('details', { onToggle: () => { if (prereqs.open) void loadDependencies(); } },
+      el('summary', null, txt('等待前置任务验收', 'Wait for prerequisite acceptance')), dependencyList);
     const options = el('details', { className: 'agy-lab-stack' },
-      el('summary', null, txt('验收与接力', 'Checks & handoff')),
-      checkInput, el('label', { className: 'agy-lab-check' }, transfer,
+      el('summary', null, txt('前置任务、验收与接力', 'Dependencies, checks & handoff')),
+      prereqs, checkInput, el('label', { className: 'agy-lab-check' }, transfer,
         txt('额度耗尽且执行失败时自动接力一次', 'Transfer once after quota exhaustion and failure')));
     const composerCard = el('div', { className: 'agy-lab-bot-composer-card' },
       el('div', { className: 'agy-lab-bot-composer' }, inputEl, sendBtn),
@@ -378,7 +393,7 @@
         const contextHint = api.cloneDispatchTask ? {
           targetCloneId: targetSelect.value && targetSelect.value !== 'auto' ? targetSelect.value : undefined,
           projectId: projectSelect.value || undefined,
-          check: checkInput.value.trim() || undefined, autoHandoff: transfer.checked,
+          dependsOn: [...dependencies], check: checkInput.value.trim() || undefined, autoHandoff: transfer.checked,
           useWorktree: Boolean(projectSelect.value && worktreeBox.checked),
         } : undefined;
         const result = await api.botSend(text, contextHint);
@@ -417,7 +432,7 @@
           cloneId: targetSelect.value || 'auto',
           prompt,
           projectId: projectSelect.value || undefined,
-          check: checkInput.value.trim() || undefined, autoHandoff: transfer.checked,
+          dependsOn: [...dependencies], check: checkInput.value.trim() || undefined, autoHandoff: transfer.checked,
           useWorktree: Boolean(projectSelect.value && worktreeBox.checked),
         });
         if (res?.ok === false) {

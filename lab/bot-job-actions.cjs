@@ -18,9 +18,10 @@ function createActions({ jobs, find, native, progress, change, reserve, save, in
     }
     const s = clone.summaries[j.conversationId];
     if (!s) return change(j, j.status, '等待同步会话状态');
-    if (s.waitingSteps?.length) return change(j, 'waiting', '请在分身中处理审批或输入请求');
+    if (j.status !== 'stopping' && s.waitingSteps?.length) return change(j, 'waiting', '请在分身中处理审批或输入请求');
     const idle = s.status === 'CASCADE_RUN_STATUS_IDLE' || s.status === 1;
     const modified = Date.parse(s.lastModifiedTime);
+    if (!s.status || s.status === 'CASCADE_RUN_STATUS_UNSPECIFIED') return change(j, j.status, '等待有效的原生运行状态');
     if (!idle) {
       if (j.status === 'stopping') return;
       if (s.status === 'CASCADE_RUN_STATUS_CANCELING') return change(j, 'stopping');
@@ -41,7 +42,12 @@ function createActions({ jobs, find, native, progress, change, reserve, save, in
       }
       return;
     }
-    const proof = await native.evidence(j, s);
+    let proof;
+    try { proof = await native.evidence(j, s); }
+    catch (error) {
+      j.result = s.summary;
+      return change(j, 'review', '无法读取验收证据：' + error.message);
+    }
     Object.assign(j, proof);
     if (Number.isInteger(proof.exitCode) && proof.exitCode !== 0) return change(j, 'failed', '验收命令退出码 ' + proof.exitCode);
     if (j.check && proof.exitCode === 0 && reason === 'EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL') {
@@ -83,6 +89,11 @@ function createActions({ jobs, find, native, progress, change, reserve, save, in
       j = { id: randomUUID(), title: p.title || conversationId, original: p.summary || p.title, dependsOn: [],
         projectId: p.projectId, environmentId: p.environmentId, cloneId: fromCloneId, conversationId };
       jobs.push(j);
+    }
+    if (!j.workspacePath && j.projectId) {
+      const source = await native.readProject(fromCloneId, j.projectId);
+      const dirs = require('./bot-native.cjs').projectFolders(source);
+      if (dirs.length === 1) j.workspacePath = dirs[0];
     }
     const tail = p.transcriptTail.map(item => '[' + item.role + '] ' + item.text).join('\n').slice(-14000);
     j.prompt = ['接续原任务：' + j.original, '原会话：' + conversationId, p.summary, tail, note].filter(Boolean).join('\n');

@@ -110,31 +110,20 @@ function initCloneRuntime(cloneCtx, {
       if (strict) throw new Error('分身尚未连接，无法确认会话状态。');
       return [];
     }
-    let list;
-    try {
-      if (convClient.runningIds) {
-        const busy = new Set(await convClient.runningIds(localEndpoint));
-        list = { conversations: [...new Set([...busy, ...trackedRunStates.keys()])].map(id => ({
-          id, state: { runState: busy.has(id) ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE' },
-        })) };
-      } else list = await convClient.listConversations(localEndpoint, { pageSize: 50, includeArchived: false });
-    } catch (error) {
+    let busy;
+    try { busy = new Set(await convClient.runningIds(localEndpoint)); }
+    catch (error) {
       if (strict) throw error;
       return getRunningIds();
     }
-    for (const conv of (list?.conversations || [])) {
-      const id = conv?.id;
-      if (!id) continue;
-      const runState = conv?.state?.runState;
-      const isRunning = runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING';
-      const prev = trackedRunStates.get(id);
-      if (isRunning) {
+    for (const id of new Set([...busy, ...trackedRunStates.keys()])) {
+      if (busy.has(id)) {
         trackedRunStates.set(id, 'RUNNING');
         await request('conversation-lock', {
           body: { epoch: cloneCtx.epoch, conversationId: id },
         }).catch(() => {});
-      } else if (prev === 'RUNNING') {
-        trackedRunStates.set(id, 'IDLE');
+      } else {
+        trackedRunStates.delete(id);
         await request('conversation-unlock', {
           body: { epoch: cloneCtx.epoch, conversationId: id },
         }).catch(() => {});

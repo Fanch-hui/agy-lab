@@ -84,7 +84,8 @@ function createCloneHistoryBridge({
     recordEndpoint(cloneId, body);
   }
 
-  function onHistoryCommit(cloneId, { runningIds = [] } = {}) {
+  async function onHistoryCommit(cloneId, { runningIds = [] } = {}) {
+    runningIds = [...runningIds, ...await masterRunningIds()];
     return historySync.commitIdleFromInstance({
       instanceId: cloneId,
       appDir: cloneAppDir(cloneId),
@@ -96,7 +97,8 @@ function createCloneHistoryBridge({
     return historySync.getStatusForInstance(cloneAppDir(cloneId));
   }
 
-  function onHistorySync(cloneId, { runningIds = [] } = {}) {
+  async function onHistorySync(cloneId, { runningIds = [] } = {}) {
+    runningIds = [...runningIds, ...await masterRunningIds()];
     const committed = historySync.commitIdleFromInstance({
       instanceId: cloneId,
       appDir: cloneAppDir(cloneId),
@@ -145,8 +147,7 @@ function createCloneHistoryBridge({
     const masterRunning = await masterRunningIds();
     const targets = cloneId ? [cloneId] : [...new Set(activeCloneIds)];
     const busy = new Set(masterRunning);
-    for (const id of targets) {
-      if (!activeCloneIds.includes(id)) continue;
+    for (const id of activeCloneIds) {
       const ep = getCloneEndpoint(id);
       if (!ep) throw new Error('分身尚未连接，无法安全同步。');
       for (const key of await require('./clone-conversation-client.cjs').runningIds(ep)) busy.add(key);

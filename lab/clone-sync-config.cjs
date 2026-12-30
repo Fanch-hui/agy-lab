@@ -84,10 +84,10 @@ function sanitizeCloneStorage(masterDir, cloneDir) {
   let data = {};
   try {
     const stat = fs.lstatSync(source);
-    if (stat.isFile() && stat.size <= MAX_CONFIG_BYTES) {
-      const parsed = JSON.parse(fs.readFileSync(source, 'utf8'));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) data = { ...parsed };
-    }
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) throw new Error('应用设置格式或大小异常');
+    const parsed = JSON.parse(fs.readFileSync(source, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('应用设置格式异常');
+    data = { ...parsed };
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
   }

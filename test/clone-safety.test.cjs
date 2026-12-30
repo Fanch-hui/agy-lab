@@ -70,3 +70,47 @@ test('project edits return, master deletion persists, conflicts preserve both', 
   assert.throws(sync, /两端/);
   assert.equal(JSON.parse(fs.readFileSync(b)).name, 'b');
 });
+
+test('manual sync reads all live windows and blocks writes on failed status reads', async t => {
+  const { createCloneHistoryBridge } = require('../lab/clone-history-bridge.cjs');
+  const http = require('node:http');
+  let failing = false;
+  const server = http.createServer((req, res) => {
+    assert.match(req.url, /LanguageServerService\/GetAllCascadeTrajectories$/);
+    assert.equal(req.headers['x-codeium-csrf-token'], 'temporary');
+    res.writeHead(failing ? 503 : 200);
+    res.end(JSON.stringify({ trajectorySummaries: {
+      working: { status: 'CASCADE_RUN_STATUS_RUNNING' },
+      approval: { status: 'CASCADE_RUN_STATUS_IDLE', waitingSteps: [{}] },
+      ready: { status: 'CASCADE_RUN_STATUS_IDLE' },
+    } }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const reads = [];
+  const historySync = {
+    commitIdleFromInstance({ runningIds }) { reads.push([...runningIds]); return { committed: [] }; },
+    syncVaultToInstance({ runningIds }) { reads.push([...runningIds]); return { updated: [], removed: [] }; },
+    syncProjects() {},
+  };
+  const bridge = createCloneHistoryBridge({ masterDir: scratch(t), historySync });
+  bridge.setMasterRunningIdsProvider(async () => ['main']);
+  bridge.recordEndpoint('a', { port: server.address().port, csrfToken: 'temporary' });
+  const opts = { cloneId: 'b', activeCloneIds: ['a'] };
+  await bridge.syncHistory(opts);
+  assert.deepEqual(reads, Array(4).fill(['main', 'working', 'approval']));
+  failing = true;
+  await assert.rejects(bridge.syncHistory(opts), /503/);
+  assert.equal(reads.length, 4);
+});
+
+test('cancelling to idle is never announced as success', async t => {
+  let runState = 'RUN_STATE_CANCELLING';
+  const engine = createBotEngine({ masterDir: scratch(t), botTools: {
+    listTasks: () => ({ targets: [{ cloneId: 'a', conversations: [{ id: 'task', runState }] }] }),
+    getQuotaOverview: () => ({}),
+  } });
+  await engine.pollEvents();
+  runState = 'RUN_STATE_IDLE';
+  assert.deepEqual((await engine.pollEvents()).map(e => e.type), ['task_cancelled']);
+});

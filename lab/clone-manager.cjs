@@ -77,13 +77,13 @@ function createCloneManager({
       if (typeof onOpenMasterLogin === 'function') await onOpenMasterLogin(cloneId);
     },
     onHistoryCommit: async (cloneId, options) => {
-      const res = historyBridge.onHistoryCommit(cloneId, options);
+      const res = await historyBridge.onHistoryCommit(cloneId, options);
       events.emit('change');
       return res;
     },
     onHistoryStatus: async cloneId => historyBridge.onHistoryStatus(cloneId),
     onHistorySync: async (cloneId, options) => {
-      const res = historyBridge.onHistorySync(cloneId, options);
+      const res = await historyBridge.onHistorySync(cloneId, options);
       events.emit('change');
       return res;
     },
@@ -224,11 +224,24 @@ function createCloneManager({
     const clone = registry.get(cloneId);
     if (!clone) throw new Error('分身不存在。');
     const snapshot = await google.list();
-    const exists = snapshot.accounts?.some(row => row.email.toLowerCase() === String(newEmail).toLowerCase());
-    if (!exists) throw new Error('该 Google 账号未保存在主体账号池中。');
-    if (running.has(cloneId)) {
+    const target = snapshot.accounts?.find(row => row.email.toLowerCase() === String(newEmail).toLowerCase());
+    if (!target) throw new Error('该 Google 账号未保存在主体账号池中。');
+    const holder = leases.isLeasedByClone(target.email);
+    if (target.current || (holder && holder.cloneId !== cloneId)) throw new Error('该账号已在其他窗口使用。');
+    const current = running.get(cloneId);
+    if (current) {
+      if (current.email.toLowerCase() === target.email.toLowerCase()) return { alreadyRunning: true, cloneId };
+      const ep = historyBridge.getCloneEndpoint(cloneId);
+      if (!ep || (await require('./clone-conversation-client.cjs').runningIds(ep)).length) {
+        throw new Error('请等待分身连接并结束当前任务，再切换账号。');
+      }
       await stopClone(cloneId);
-      return launchClone(cloneId, { googleEmail: newEmail });
+      try { return await launchClone(cloneId, { googleEmail: newEmail }); }
+      catch (error) {
+        try { await launchClone(cloneId, { googleEmail: current.email }); }
+        catch (rollback) { throw new Error(error.message + '；原账号恢复失败：' + rollback.message, { cause: error }); }
+        throw new Error(error.message + '；已恢复原账号。', { cause: error });
+      }
     }
     const updated = registry.update(cloneId, { preferredGoogleEmail: newEmail });
     emitChange();

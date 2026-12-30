@@ -86,7 +86,7 @@
         options.push(el('option', {
           value: acct.email,
           selected: selected && acct.email.toLowerCase() === selected.toLowerCase(),
-          disabled: Boolean(acct.leasedBy && acct.leasedBy.cloneId !== runningCloneId && !selected),
+          disabled: Boolean(acct.current || (acct.leasedBy && acct.leasedBy.cloneId !== runningCloneId)),
         }, `${acct.email}${owner}`));
       }
       return options;
@@ -100,6 +100,7 @@
         await action();
         await refresh();
       } catch (error) {
+        await refresh();
         statusEl.textContent = cleanError(error);
       } finally {
         busy = false;

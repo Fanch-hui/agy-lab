@@ -131,7 +131,13 @@ function createCloneHistorySync(masterDir, {
     const hash = files.computeEntriesHash(entries);
     const location = path.resolve(appDir);
     if (existing && !existing.deletedAt) {
-      if (existing.contentHash === hash) return false;
+      if (existing.contentHash === hash) {
+        if (!existing.bases?.[location]) {
+          (existing.bases ??= {})[location] = hash;
+          files.writeJsonAtomic(indexFile, data);
+        }
+        return false;
+      }
       const base = existing.bases?.[location];
       if (base && (hash === base || base !== existing.contentHash)) return false;
     }
@@ -220,6 +226,10 @@ function createCloneHistorySync(masterDir, {
           const local = files.computeEntriesHash(localEntries);
           const base = meta.bases?.[path.resolve(appDir)];
           if (local === meta.contentHash) {
+            // Break links left by previous builds before a window writes in place.
+            for (const entry of localEntries) {
+              if (fs.lstatSync(entry.abs).nlink > 1) files.installSnapshot(entry.abs, entry.abs);
+            }
             if (base !== local) {
               (meta.bases ??= {})[path.resolve(appDir)] = local;
               files.writeJsonAtomic(indexFile, data);

@@ -74,7 +74,7 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
       try {
         const model = await native.selectModel(c.id, j.model, j.requiresImages);
         return { ...c, model };
-      } catch (error) { j.reason = error.message; }
+      } catch (error) { if (options.at(-1) === c) return { unavailable: error.message }; }
     }
     return null;
   }
@@ -84,6 +84,7 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
     const pending = deps.filter(d => d.status !== 'completed');
     if (pending.length) return change(j, 'queued', '等待验收 · ' + pending.map(d => d.title).join('、'));
     const target = await choose(j, fleet);
+    if (target?.unavailable) return change(j, 'queued', target.unavailable);
     if (!target) {
       const err = fleet.find(c => c.error && (c.id === j.target || j.target === 'auto'));
       return change(j, 'queued', err?.error || '等待有额度且空闲的匹配分身和模型');
@@ -164,7 +165,7 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
         JSON.stringify(j.dependsOn) === JSON.stringify(dependsOn));
       if (same) return response(same);
       if (jobs.length >= 200) {
-        const i = jobs.findIndex(j => ['completed', 'cancelled'].includes(j.status) && !jobs.some(x => x.dependsOn.includes(j.id)));
+        const i = jobs.findIndex(j => !dependsOn.includes(j.id) && ['completed', 'cancelled'].includes(j.status) && !jobs.some(x => x.dependsOn.includes(j.id)));
         if (i < 0) throw new Error('任务已达上限，请处理积压任务。');
         jobs.splice(i, 1);
       }
@@ -201,6 +202,8 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
     for (const j of jobs.filter(j => j.status === 'queued')) {
       if (!enabled()) break;
       await attempt(j, fleet);
+      if (j.status !== 'queued') events.push({ type: 'task_' + j.status, jobId: j.id, title: j.title,
+        conversationId: j.conversationId, cloneId: j.cloneId, cloneName: j.cloneName, reason: j.reason });
     }
     return events;
   }

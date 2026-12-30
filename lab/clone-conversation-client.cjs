@@ -179,7 +179,7 @@ function readTranscriptTail(appDir, conversationId, maxEntries = 12) {
 async function runningIds(endpoint) {
   const { trajectorySummaries } = await language(endpoint, 'GetAllCascadeTrajectories');
   return Object.entries(trajectorySummaries || {}).filter(([, s]) =>
-    s.status !== 'CASCADE_RUN_STATUS_IDLE' && s.status !== 1).map(([id]) => id);
+    s.waitingSteps?.length || (s.status !== 'CASCADE_RUN_STATUS_IDLE' && s.status !== 1)).map(([id]) => id);
 }
 
 module.exports = {
