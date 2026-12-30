@@ -56,7 +56,7 @@ function createCloneHistoryBridge({
 
   async function masterRunningIds() {
     if (typeof getMasterRunningIds !== 'function') return [];
-    try { return await getMasterRunningIds(); } catch { return []; }
+    return getMasterRunningIds();
   }
 
   function syncConfigToClone(cloneId) {
@@ -64,7 +64,7 @@ function createCloneHistoryBridge({
   }
 
   async function prepareForLaunch(cloneId) {
-    try { syncConfigToClone(cloneId); } catch (error) { console.warn('[agy-lab] pre-launch config sync failed:', error?.message || error); }
+    syncConfigToClone(cloneId);
     try { historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(cloneId)); } catch (error) { console.warn('[agy-lab] pre-launch projects sync failed:', error?.message || error); }
     try {
       const masterRunning = await masterRunningIds();
@@ -135,7 +135,7 @@ function createCloneHistoryBridge({
       const masterRunning = await masterRunningIds();
       historySync.syncVaultToInstance({ instanceId: 'master', appDir: masterAppDir(), runningIds: masterRunning });
       historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(cloneId));
-    } catch { /* best-effort exit sync */ }
+    } catch (error) { console.warn('[agy-lab] exit sync:', error.message); }
     historySync.releaseLocksForHolder(cloneId);
     lsEndpoints.delete(cloneId);
   }
@@ -143,29 +143,30 @@ function createCloneHistoryBridge({
   async function syncHistory({ cloneId = null, activeCloneIds = [] } = {}) {
     const committedAll = [];
     const masterRunning = await masterRunningIds();
+    const targets = cloneId ? [cloneId] : [...new Set(activeCloneIds)];
+    const busy = new Set(masterRunning);
+    for (const id of targets) {
+      if (!activeCloneIds.includes(id)) continue;
+      const ep = getCloneEndpoint(id);
+      if (!ep) throw new Error('分身尚未连接，无法安全同步。');
+      for (const key of await require('./clone-conversation-client.cjs').runningIds(ep)) busy.add(key);
+    }
     const masterCommit = historySync.commitIdleFromInstance({
       instanceId: 'master',
       appDir: masterAppDir(),
-      runningIds: masterRunning,
+      runningIds: busy,
     });
     committedAll.push(...masterCommit.committed);
-    const targets = cloneId ? [cloneId] : [...new Set(activeCloneIds)];
     for (const id of targets) {
-      if (!cloneId) {
-        const c = historySync.commitIdleFromInstance({
-          instanceId: id,
-          appDir: cloneAppDir(id),
-          runningIds: [],
-        });
-        committedAll.push(...c.committed);
-      }
+      const c = historySync.commitIdleFromInstance({ instanceId: id, appDir: cloneAppDir(id), runningIds: busy });
+      committedAll.push(...c.committed);
     }
     const updatedAll = [];
     const removedAll = [];
     const masterDist = historySync.syncVaultToInstance({
       instanceId: 'master',
       appDir: masterAppDir(),
-      runningIds: masterRunning,
+      runningIds: busy,
     });
     updatedAll.push(...masterDist.updated);
     removedAll.push(...masterDist.removed);
@@ -173,8 +174,9 @@ function createCloneHistoryBridge({
       const dist = historySync.syncVaultToInstance({
         instanceId: id,
         appDir: cloneAppDir(id),
-        runningIds: [],
+        runningIds: busy,
       });
+      syncConfigToClone(id);
       updatedAll.push(...dist.updated);
       removedAll.push(...dist.removed);
       historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(id));

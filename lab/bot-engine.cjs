@@ -97,6 +97,7 @@ function createBotEngine({
   let messages = loadHistory();
 
   function saveHistory() {
+    messages = messages.slice(-MAX_HISTORY);
     writeJsonAtomic(historyFile, { messages: messages.slice(-MAX_HISTORY) });
   }
 
@@ -120,7 +121,7 @@ function createBotEngine({
         model: c.model || '',
         baseUrl: c.baseUrl || '',
       })),
-      messages: messages.slice(),
+      messages: messages.filter(m => m.channel === 'desktop'),
       events: events.slice(),
     };
   }
@@ -191,6 +192,7 @@ function createBotEngine({
         let ok = true;
         try { result = await botTools.execute(call.name, call.args, { scope }); }
         catch (error) { ok = false; result = { ok: false, error: error.message }; }
+        if (result?.ok === false) ok = false;
         toolTrace.push({
           name: call.name,
           ok,
@@ -227,23 +229,24 @@ function createBotEngine({
     }));
   }
 
-  async function sendMessage({ text, channel = 'desktop', senderId = 'local', signal = null, onDelta = null, contextHint = null } = {}) {
+  async function sendMessage({ text, channel = 'desktop', senderId = 'local', chatId = '', signal = null, onDelta = null, contextHint = null } = {}) {
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw new Error('消息不能为空。');
     const scope = channel === 'desktop' ? 'desktop' : 'remote';
-    const priorMessages = messages.slice();
-    messages.push({ role: 'user', text: clean, channel, timestamp: new Date().toISOString() });
+    const thread = scope === 'desktop' ? 'desktop' : JSON.stringify([channel, senderId, chatId]);
+    const priorMessages = messages.filter(m => (m.thread ?? m.channel) === thread);
+    messages.push({ role: 'user', text: clean, channel, thread, timestamp: new Date().toISOString() });
     saveHistory();
 
     if (clean.startsWith('/')) {
-      const reply = await runSlashCommand(clean, botTools);
-      messages.push({ role: 'assistant', text: reply, channel, timestamp: new Date().toISOString() });
+      const reply = await runSlashCommand(clean, botTools, scope);
+      messages.push({ role: 'assistant', text: reply, channel, thread, timestamp: new Date().toISOString() });
       saveHistory();
       return { reply, toolTrace: [] };
     }
     if (!config.connectionId || typeof resolveConnection !== 'function' || typeof generateFn !== 'function') {
       const reply = '当前尚未配置主控 Bot 模型连接。请在 Bot 面板选择模型，或直接输入 /help 使用内置命令。';
-      messages.push({ role: 'assistant', text: reply, channel, timestamp: new Date().toISOString() });
+      messages.push({ role: 'assistant', text: reply, channel, thread, timestamp: new Date().toISOString() });
       saveHistory();
       return { reply, toolTrace: [] };
     }
@@ -255,7 +258,7 @@ function createBotEngine({
     messages.push({
       role: 'assistant',
       text: result.reply,
-      channel,
+      channel, thread,
       timestamp: new Date().toISOString(),
       ...(trace.length ? { toolTrace: trace } : {}),
     });
@@ -273,10 +276,11 @@ function createBotEngine({
           const key = `${target.cloneId}:${conv.id}`;
           const running = conv.runState === 'RUN_STATE_RUNNING' || conv.runState === 'RUN_STATE_CANCELLING';
           const prev = lastRunStates.get(key);
-          lastRunStates.set(key, running);
-          if (prev === true && !running) {
+          lastRunStates.set(key, conv.runState);
+          if (!running && conv.runState === 'RUN_STATE_IDLE' &&
+              ['RUN_STATE_RUNNING', 'RUN_STATE_CANCELLING'].includes(prev)) {
             emitted.push(emitEvent({
-              type: 'task_completed',
+              type: prev === 'RUN_STATE_CANCELLING' ? 'task_cancelled' : 'task_ended',
               cloneId: target.cloneId,
               cloneName: target.name,
               conversationId: conv.id,

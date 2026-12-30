@@ -57,22 +57,23 @@ function buildSpawnEnv({ masterDir, clone, email, token, epoch, busUrl, proxyUrl
 }
 
 function waitForChildExit(child, timeoutMs = 5_000) {
-  const exited = new Promise(resolve => {
-    if (!child?.once) return resolve();
-    let done = false;
-    const finish = () => { if (!done) { done = true; resolve(); } };
+  if (!child?.once || child.exitCode != null || child.signalCode) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    function finish(error) {
+      clearTimeout(timer);
+      child.off?.('exit', finish);
+      child.off?.('error', finish);
+      if (error instanceof Error) reject(error);
+      else resolve();
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (error) { finish(error); }
+    }, timeoutMs);
+    timer.unref?.();
     child.once('exit', finish);
     child.once('error', finish);
+    try { child.kill('SIGTERM'); } catch (error) { finish(error); }
   });
-  try { child?.kill?.('SIGTERM'); } catch { /* ignore */ }
-  const timeout = new Promise(resolve => {
-    const t = setTimeout(() => {
-      try { child?.kill?.('SIGKILL'); } catch { /* ignore */ }
-      resolve('timeout');
-    }, timeoutMs);
-    t.unref?.();
-  });
-  return Promise.race([exited, timeout]);
 }
 
 module.exports = {

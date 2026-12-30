@@ -117,16 +117,11 @@ function removeLocalConversation(appDir, id) {
   return removedAny;
 }
 
-function installFileHardlinkOrCopy(source, target) {
+function installSnapshot(source, target) {
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
   const temp = `${target}.${crypto.randomUUID()}.tmp`;
   try {
-    try {
-      fs.linkSync(source, temp);
-    } catch (error) {
-      if (!['EXDEV', 'ENOTSUP', 'EPERM', 'EACCES', 'ENOENT'].includes(error.code)) throw error;
-      fs.copyFileSync(source, temp);
-    }
+    fs.copyFileSync(source, temp, fs.constants.COPYFILE_FICLONE);
     fs.renameSync(temp, target);
   } finally {
     fs.rmSync(temp, { force: true });
@@ -152,6 +147,6 @@ module.exports = {
   collectConversationEntries,
   computeEntriesHash,
   removeLocalConversation,
-  installFileHardlinkOrCopy,
+  installSnapshot,
   listVaultEntryFiles,
 };

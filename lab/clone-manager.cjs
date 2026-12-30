@@ -70,7 +70,7 @@ function createCloneManager({
       const snapshot = await google.list();
       const exists = snapshot.accounts?.some(row => row.email.toLowerCase() === String(newEmail).toLowerCase());
       if (!exists) throw new Error('该 Google 账号未保存在主体账号池中。');
-      setImmediate(() => { void switchCloneAccount(cloneId, newEmail).catch(() => {}); });
+      setImmediate(() => { void switchAccount(cloneId, newEmail).catch(() => {}); });
       return { email: newEmail, switching: true };
     },
     onOpenMasterLogin: async cloneId => {
@@ -105,10 +105,24 @@ function createCloneManager({
     return { cloneDir, credHomeDir: path.join(cloneDir, 'cred-home') };
   }
 
-  async function finalizeExit(cloneId) {
-    const entry = running.get(cloneId);
-    if (!entry) return;
-    running.delete(cloneId);
+  const operations = new Map();
+  function serialize(action) {
+    return (id, ...args) => {
+      const previous = operations.get(id) || Promise.resolve();
+      const next = previous.then(() => action(id, ...args));
+      const clear = () => { if (operations.get(id) === barrier) operations.delete(id); };
+      const barrier = next.then(clear, clear);
+      operations.set(id, barrier);
+      return next;
+    };
+  }
+
+  function finalizeExit(cloneId, entry) {
+    if (running.get(cloneId) !== entry) return;
+    return entry.cleanup ??= cleanExit(cloneId, entry);
+  }
+
+  async function cleanExit(cloneId, entry) {
     const { credHomeDir } = clonePaths(cloneId);
     const cloneSlot = createCloneCredentialSlot(credHomeDir);
     try {
@@ -128,6 +142,7 @@ function createCloneManager({
       await cloudDesktop.closeCloneProxy?.(cloneId).catch(() => {});
       controlBus.unregisterClone(cloneId);
       leases.releaseClone(cloneId);
+      running.delete(cloneId);
       emitChange();
     }
   }
@@ -139,6 +154,7 @@ function createCloneManager({
     }
     const clone = registry.get(cloneId);
     if (!clone) throw new Error('分身不存在。');
+    await running.get(cloneId)?.cleanup;
     if (running.has(cloneId)) return { alreadyRunning: true, cloneId, email: running.get(cloneId).email };
     const email = googleEmail || clone.preferredGoogleEmail;
     if (!email) throw new Error('请先为分身选择要绑定的 Google 账号。');
@@ -178,8 +194,8 @@ function createCloneManager({
       const entry = { child, token, email, epoch: lease.epoch, proxyUrl: proxyInfo.url, label: clone.name, stopping: false };
       running.set(cloneId, entry);
       registry.update(cloneId, { preferredGoogleEmail: email, lastLaunchedAt: new Date().toISOString() });
-      child.once?.('exit', () => { void finalizeExit(cloneId); });
-      child.once?.('error', () => { void finalizeExit(cloneId); });
+      child.once?.('exit', () => { void finalizeExit(cloneId, entry); });
+      child.once?.('error', () => { if (!child.pid) void finalizeExit(cloneId, entry); });
       emitChange();
       return { cloneId, email, epoch: lease.epoch, proxyUrl: proxyInfo.url };
     } catch (error) {
@@ -197,9 +213,10 @@ function createCloneManager({
       leases.releaseClone(cloneId);
       return { stopped: true };
     }
+    if (entry.cleanup) return entry.cleanup.then(() => ({ stopped: true }));
     entry.stopping = true;
     await cloneProcess.waitForChildExit(entry.child);
-    await finalizeExit(cloneId);
+    await finalizeExit(cloneId, entry);
     return { stopped: true };
   }
 
@@ -253,7 +270,7 @@ function createCloneManager({
         results.push({ cloneId: row.id, ok: false, error: error.message });
       }
     }
-    return { ok: true, synced: results };
+    return { ok: results.every(row => row.ok), synced: results };
   }
 
   async function deleteClone(cloneId) {
@@ -297,7 +314,9 @@ function createCloneManager({
     return running.size > 0;
   }
 
+  const switchAccount = serialize(switchCloneAccount);
   async function stopAllClones() {
+    await Promise.all([...operations.values()]);
     await Promise.all([...running.keys()].map(id => stopClone(id).catch(() => {})));
   }
 
@@ -328,10 +347,10 @@ function createCloneManager({
     getState,
     createClone,
     updateClone,
-    deleteClone,
-    launchClone,
-    stopClone,
-    switchCloneAccount,
+    deleteClone: serialize(deleteClone),
+    launchClone: serialize(launchClone),
+    stopClone: serialize(stopClone),
+    switchCloneAccount: switchAccount,
     focusClone,
     syncConfigToClone,
     syncConfigToAllClones,
@@ -344,7 +363,10 @@ function createCloneManager({
     getCloneEndpoint: cloneId => historyBridge.getCloneEndpoint(cloneId),
     getMasterEndpoint: () => historyBridge.getMasterEndpoint(),
     setMasterRunningIdsProvider: fn => historyBridge.setMasterRunningIdsProvider(fn),
-    syncHistory: options => historyBridge.syncHistory({ ...options, activeCloneIds: [...running.keys()] }),
+    syncHistory: options => {
+      if (options?.cloneId && !registry.get(options.cloneId)) throw new Error('分身不存在。');
+      return historyBridge.syncHistory({ ...options, activeCloneIds: [...running.keys()] });
+    },
     getHistoryStatus: () => historyBridge.getHistoryStatus({ activeCloneIds: [...running.keys()] }),
   };
 }

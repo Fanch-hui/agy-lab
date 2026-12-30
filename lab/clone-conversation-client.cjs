@@ -41,7 +41,13 @@ function defaultHttpPost(urlString, { headers, body, signal, timeoutMs }) {
     const mod = target.protocol === 'https:' ? https : http;
     const req = mod.request(target, { method: 'POST', headers }, res => {
       const chunks = [];
-      res.on('data', chunk => chunks.push(chunk));
+      let size = 0;
+      res.on('error', reject);
+      res.on('data', chunk => {
+        size += chunk.length;
+        if (size > 32 * 1024 * 1024) res.destroy(new Error('本机服务响应过大'));
+        else chunks.push(chunk);
+      });
       res.on('end', () => resolve({
         status: res.statusCode || 0,
         text: Buffer.concat(chunks).toString('utf8'),
@@ -58,15 +64,23 @@ function defaultHttpPost(urlString, { headers, body, signal, timeoutMs }) {
   });
 }
 
-async function callConversationMethod(endpoint, method, payload = {}, options = {}) {
+function callConversationMethod(endpoint, method, payload, options) {
+  return callLocal(endpoint, 'product.v1.ConversationService', method, payload, options);
+}
+
+function language(endpoint, method, payload, options) {
+  return callLocal(endpoint, 'exa.language_server_pb.LanguageServerService', method, payload, options);
+}
+
+async function callLocal(endpoint, service, method, payload = {}, options = {}) {
   const { baseUrl, csrfToken } = resolveEndpoint(endpoint);
-  const url = `${baseUrl}/product.v1.ConversationService/${method}`;
+  const url = `${baseUrl}/${service}/${method}`;
   const body = JSON.stringify(payload);
   const headers = {
     'Content-Type': 'application/json',
     'Content-Length': String(Buffer.byteLength(body)),
     'Connect-Protocol-Version': '1',
-    ...(csrfToken ? { 'x-antigravity-csrf-token': csrfToken } : {}),
+    ...(csrfToken ? { 'x-antigravity-csrf-token': csrfToken, 'x-codeium-csrf-token': csrfToken } : {}),
   };
   const requestFn = options.requestFn || defaultHttpPost;
   const response = await requestFn(url, {
@@ -79,7 +93,10 @@ async function callConversationMethod(endpoint, method, payload = {}, options = 
   if (response.status < 200 || response.status >= 300) {
     let detail = response.text || '';
     try { detail = JSON.parse(response.text)?.message || detail; } catch { /* raw */ }
-    throw new Error(`ConversationService/${method} 失败（HTTP ${response.status}）${detail ? `：${detail}` : ''}`);
+    if (service === 'product.v1.ConversationService' && response.status === 404 && /^404 page not found\s*$/.test(detail)) {
+      return callLocal(endpoint, 'jetski.' + service, method, payload, options);
+    }
+    throw new Error(`${service}/${method} 失败（HTTP ${response.status}）${detail ? `：${detail}` : ''}`);
   }
   if (!response.text) return {};
   try { return JSON.parse(response.text); } catch { throw new Error(`ConversationService/${method} 返回了无效 JSON。`); }
@@ -159,7 +176,14 @@ function readTranscriptTail(appDir, conversationId, maxEntries = 12) {
   return entries.slice(-Math.max(1, maxEntries));
 }
 
+async function runningIds(endpoint) {
+  const { trajectorySummaries } = await language(endpoint, 'GetAllCascadeTrajectories');
+  return Object.entries(trajectorySummaries || {}).filter(([, s]) =>
+    s.status !== 'CASCADE_RUN_STATUS_IDLE' && s.status !== 1).map(([id]) => id);
+}
+
 module.exports = {
+  runningIds, language,
   isLoopbackEndpoint: endpoint => { try { resolveEndpoint(endpoint); return true; } catch { return false; } },
   createConversation,
   listConversations,

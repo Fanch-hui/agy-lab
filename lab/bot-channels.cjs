@@ -46,6 +46,8 @@ function readEncrypted(file, encryption) {
 }
 
 function formatEventNotice(event) {
+  if (event.type === 'task_cancelled') return '任务已取消 · ' + (event.title || event.conversationId);
+  if (event.type === 'task_ended') return '执行结束，待验收 · ' + (event.title || event.conversationId);
   if (event.type === 'task_completed') {
     return `✅ 任务完成 [${event.cloneName || event.cloneId}] ${event.title || event.conversationId}`;
   }
@@ -182,7 +184,7 @@ function createBotChannelManager({
     recent.push(stamp);
     rateBuckets.set(bucketKey, recent);
     appendAudit(channel, sender, 'allowed');
-    const result = await botEngine.sendMessage({ text, channel, senderId: sender });
+    const result = await botEngine.sendMessage({ text, channel, senderId: sender, chatId });
     const adapter = adapters[channel];
     if (adapter && chatId) {
       await adapter.send({ chatId, text: result.reply }).catch(() => {});
@@ -275,6 +277,7 @@ function createBotChannelManager({
   }
 
   const offBotEvent = botEngine?.onEvent?.(event => {
+    if (botEngine.getState?.().config?.autoNotifyEvents === false) return;
     const text = formatEventNotice(event);
     if (!text) return;
     for (const channel of ['telegram', 'feishu']) {

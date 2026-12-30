@@ -1,7 +1,7 @@
 'use strict';
 
 // Idle-only conversation history synchronization between Master and Clones.
-// Uses canonical history vault + no-symlink hardlink distribution + active conversation locks.
+// Uses canonical history vault + no-symlink independent snapshots + active conversation locks.
 // Pure Node module: no Electron or CLI imports.
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -129,7 +129,12 @@ function createCloneHistorySync(masterDir, {
     const existing = data.conversations[id];
     if (existing?.deletedAt && existing.deletedAt >= maxMtime) return false;
     const hash = files.computeEntriesHash(entries);
-    if (existing && !existing.deletedAt && existing.contentHash === hash) return false;
+    const location = path.resolve(appDir);
+    if (existing && !existing.deletedAt) {
+      if (existing.contentHash === hash) return false;
+      const base = existing.bases?.[location];
+      if (base && (hash === base || base !== existing.contentHash)) return false;
+    }
     const staging = path.join(vaultDir, `.staging-${crypto.randomUUID()}`);
     const entryTarget = path.join(entriesDir, id);
     try {
@@ -155,6 +160,7 @@ function createCloneHistorySync(masterDir, {
       id,
       revision: (existing?.revision || 0) + 1,
       contentHash: hash,
+      bases: { ...existing?.bases, [location]: hash },
       updatedAt: new Date(stamp).toISOString(),
       ownerId: existing?.ownerId || instanceId,
       deletedAt: null,
@@ -211,13 +217,25 @@ function createCloneHistorySync(masterDir, {
       const localEntries = files.collectConversationEntries(appDir, id);
       if (localEntries.length && localEntries.some(e => e.rel === `conversations/${id}.pb`)) {
         try {
-          if (files.computeEntriesHash(localEntries) === meta.contentHash) { skipped.push(id); continue; }
-        } catch { /* copy fresh */ }
+          const local = files.computeEntriesHash(localEntries);
+          const base = meta.bases?.[path.resolve(appDir)];
+          if (local === meta.contentHash) {
+            if (base !== local) {
+              (meta.bases ??= {})[path.resolve(appDir)] = local;
+              files.writeJsonAtomic(indexFile, data);
+            }
+            skipped.push(id);
+            continue;
+          }
+          if (!base || local !== base) { skipped.push(id); continue; }
+        } catch (error) { throw new Error('无法校验本地会话', { cause: error }); }
       }
       for (const file of vaultFiles) {
         const rel = file.rel.replace(/^\/+/, '');
-        files.installFileHardlinkOrCopy(file.abs, path.join(appDir, rel));
+        files.installSnapshot(file.abs, path.join(appDir, rel));
       }
+      (meta.bases ??= {})[path.resolve(appDir)] = meta.contentHash;
+      files.writeJsonAtomic(indexFile, data);
       updated.push(id);
     }
     return { updated, removed, skipped };

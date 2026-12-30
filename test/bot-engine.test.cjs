@@ -174,7 +174,7 @@ test('bot engine handles slash commands without LLM and runs multi-turn tool loo
   assert.equal(res.toolTrace[0].name, 'dispatch_task');
 });
 
-test('proactive monitor emits task_completed and deduplicated quota_alert events', async t => {
+test('proactive monitor emits task_ended and deduplicated quota_alert events', async t => {
   const env = makeFakeCloud(t);
   const tools = createBotTools({
     masterDir: env.dir,
@@ -195,7 +195,7 @@ test('proactive monitor emits task_completed and deduplicated quota_alert events
     accounts: [{ email: 'low@example.test', leasedBy: { cloneId: 'clone-1', label: '分身 1' }, groups: [{ displayName: 'Gemini', buckets: [{ effectiveFraction: 0.05 }] }] }],
   });
   const emitted = await engine.pollEvents();
-  assert.ok(emitted.some(e => e.type === 'task_completed' && e.conversationId === 'conv-mon-1'));
+  assert.ok(emitted.some(e => e.type === 'task_ended' && e.conversationId === 'conv-mon-1'));
   assert.ok(emitted.some(e => e.type === 'quota_alert' && e.remainingPercent === 5));
 
   // Second poll inside cooldown must not emit a duplicate quota_alert.

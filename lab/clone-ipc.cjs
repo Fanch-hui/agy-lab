@@ -56,15 +56,8 @@ function createCloneStack({
 
   cloneManager.setMasterRunningIdsProvider(async () => {
     const ep = cloneManager.getMasterEndpoint();
-    if (!ep) return [];
-    try {
-      const res = await conversationClient.listConversations(ep, { pageSize: 50, includeArchived: false });
-      return (res?.conversations || [])
-        .filter(c => c.state?.runState === 'RUN_STATE_RUNNING' || c.state?.runState === 'RUN_STATE_CANCELLING')
-        .map(c => c.id);
-    } catch {
-      return [];
-    }
+    if (!ep) throw new Error('主体尚未连接，无法确认会话状态。');
+    return conversationClient.runningIds(ep);
   });
 
   const { safeStorage } = require('electron');

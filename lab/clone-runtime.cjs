@@ -105,12 +105,21 @@ function initCloneRuntime(cloneCtx, {
     commitDebounce.unref?.();
   }
 
-  async function pollRunStates() {
-    if (disposed || !localEndpoint) return [];
+  async function pollRunStates(strict = false) {
+    if (disposed || !localEndpoint) {
+      if (strict) throw new Error('分身尚未连接，无法确认会话状态。');
+      return [];
+    }
     let list;
     try {
-      list = await convClient.listConversations(localEndpoint, { pageSize: 50, includeArchived: false });
-    } catch {
+      if (convClient.runningIds) {
+        const busy = new Set(await convClient.runningIds(localEndpoint));
+        list = { conversations: [...new Set([...busy, ...trackedRunStates.keys()])].map(id => ({
+          id, state: { runState: busy.has(id) ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE' },
+        })) };
+      } else list = await convClient.listConversations(localEndpoint, { pageSize: 50, includeArchived: false });
+    } catch (error) {
+      if (strict) throw error;
       return getRunningIds();
     }
     for (const conv of (list?.conversations || [])) {
@@ -136,7 +145,7 @@ function initCloneRuntime(cloneCtx, {
   }
 
   async function syncHistoryNow() {
-    const runningIds = await pollRunStates();
+    const runningIds = await pollRunStates(true);
     if (runningIds.length) throw new Error('当前有正在运行的会话，请等待运行结束后再同步历史。');
     const res = await request('history-sync', {
       body: { epoch: cloneCtx.epoch, runningIds: [] },
