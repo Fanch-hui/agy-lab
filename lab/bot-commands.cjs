@@ -66,15 +66,24 @@ function formatTasksReply(res) {
   return lines.join('\n');
 }
 
+function formatProjectsReply(res) {
+  const projects = res?.projects || [];
+  if (!projects.length) return '暂无已配置项目。';
+  return projects.map(p => `- ${p.name} (${p.id})${p.path ? ` · ${p.path}` : ''}`).join('\n');
+}
+
 async function runSlashCommand(text, botTools) {
   const [rawCmd, ...rest] = text.trim().split(/\s+/);
   const cmd = rawCmd.toLowerCase();
   const argText = rest.join(' ').trim();
   if (cmd === '/help') {
-    return '可用命令：/clones（或 /status）、/quota、/tasks、/sync、/help。也可以直接用自然语言让 Bot 派活、查看进度或接力任务。';
+    return '可用命令：/clones（或 /status）、/projects、/quota、/tasks、/sync、/dispatch <分身|auto> <任务>、/handoff <源分身> <会话ID> <目标分身> [说明]、/help。也可以直接用自然语言让 Bot 派活、查看进度或接力任务。';
   }
   if (cmd === '/clones' || cmd === '/status') {
     return formatClonesReply(await botTools.execute('list_clones', {}, { scope: 'desktop' }));
+  }
+  if (cmd === '/projects') {
+    return formatProjectsReply(await botTools.execute('list_projects', {}, { scope: 'desktop' }));
   }
   if (cmd === '/quota') {
     return formatQuotaReply(await botTools.execute('get_quota_overview', {}, { scope: 'desktop' }));
@@ -85,6 +94,25 @@ async function runSlashCommand(text, botTools) {
   if (cmd === '/sync') {
     const res = await botTools.execute('sync_history', argText ? { cloneId: argText } : {}, { scope: 'desktop' });
     return `历史同步完成：归档 ${res?.committed?.length || 0} 条，分发更新 ${res?.updated?.length || 0} 条，清理 ${res?.removed?.length || 0} 条。`;
+  }
+  if (cmd === '/dispatch') {
+    const [target = 'auto', ...promptParts] = rest;
+    const prompt = promptParts.join(' ').trim();
+    if (!prompt) return '用法：/dispatch <分身ID|auto> <任务内容>';
+    const res = await botTools.execute('dispatch_task', { cloneId: target, prompt }, { scope: 'desktop' });
+    if (res?.ok === false) return `派发失败：${res.error || '未知错误'}`;
+    return `已派发到 ${res.cloneName || res.cloneId}（会话 ${res.conversationId}）：${res.title || ''}`;
+  }
+  if (cmd === '/handoff') {
+    const [fromCloneId, conversationId, toCloneId, ...noteParts] = rest;
+    if (!fromCloneId || !conversationId || !toCloneId) {
+      return '用法：/handoff <源分身> <会话ID> <目标分身> [说明]';
+    }
+    const res = await botTools.execute('handoff_task', {
+      fromCloneId, conversationId, toCloneId, note: noteParts.join(' ').trim(),
+    }, { scope: 'desktop' });
+    if (res?.ok === false) return `接力失败：${res.error || '未知错误'}`;
+    return `已接力至 ${res.toCloneId}（新会话 ${res.newConversationId}）。`;
   }
   return `未知命令：${rawCmd}。输入 /help 查看可用命令。`;
 }

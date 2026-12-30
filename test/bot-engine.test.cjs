@@ -266,4 +266,58 @@ test('bot tools support focus_clone delegation and list_projects in desktop and 
     { id: 'proj-b', name: 'Beta', path: '/work/beta' },
   ]);
   assert.deepEqual(remoteProjects.projects, desktopProjects.projects);
+
+  // Slash commands /projects, /dispatch, /handoff work without LLM.
+  const engine = createBotEngine({ masterDir: env.dir, botTools: tools });
+  const projRes = await engine.sendMessage({ text: '/projects' });
+  assert.match(projRes.reply, /Alpha \(proj-a\)/);
+  const dispRes = await engine.sendMessage({ text: '/dispatch auto Run smoke test' });
+  assert.match(dispRes.reply, /已派发到/);
+  const handoffRes = await engine.sendMessage({ text: '/handoff clone-1 conv-1234 clone-2 quota low' });
+  assert.match(handoffRes.reply, /已接力至 clone-2/);
+});
+
+test('bot engine injects dispatch contextHint and persists compact toolTrace on assistant messages', async t => {
+  const env = makeFakeCloud(t);
+  const tools = createBotTools({
+    masterDir: env.dir,
+    cloneManager: env.cloneManager,
+    googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient,
+    workspaceGuard: createWorkspaceGuard(),
+  });
+  const capturedInputs = [];
+  const engine = createBotEngine({
+    masterDir: env.dir,
+    botTools: tools,
+    listConnections: () => [{ id: 'mock-conn', displayName: 'Mock Model', model: 'mock-1' }],
+    resolveConnection: async id => ({ id, model: 'mock-1', baseUrl: 'https://example.test', apiKey: 'test' }),
+    generateFn: async ({ request, onChunk }) => {
+      const last = request.contents.at(-1);
+      if (last.role === 'user' && last.parts[0].functionResponse) {
+        onChunk({ candidates: [{ content: { parts: [{ text: '已完成派发' }] } }] });
+        return;
+      }
+      capturedInputs.push(last.parts[0].text);
+      onChunk({
+        candidates: [{
+          content: {
+            parts: [{ functionCall: { name: 'dispatch_task', args: { cloneId: 'clone-2', prompt: 'Build check' } } }],
+          },
+        }],
+      });
+    },
+  });
+  engine.setConfig({ connectionId: 'mock-conn' });
+  await engine.sendMessage({
+    text: '帮我派发构建检查',
+    contextHint: { targetCloneId: 'clone-2', projectId: 'proj-a', useWorktree: true },
+  });
+  assert.match(capturedInputs[0], /^\[调度偏好: 目标=clone-2, 项目=proj-a, useWorktree=true\]/);
+  const st = engine.getState();
+  const assistantMsg = st.messages.findLast(m => m.role === 'assistant');
+  assert.equal(assistantMsg.toolTrace.length, 1);
+  assert.equal(assistantMsg.toolTrace[0].name, 'dispatch_task');
+  assert.equal(assistantMsg.toolTrace[0].cloneId, 'clone-2');
+  assert.ok(assistantMsg.toolTrace[0].conversationId);
 });

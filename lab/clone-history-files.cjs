@@ -45,18 +45,26 @@ function collectDirFiles(root, relPrefix, out, state) {
   }
 }
 
+function resolveExistingDir(dir) {
+  try {
+    return fs.realpathSync(dir);
+  } catch {
+    return dir;
+  }
+}
+
 function collectConversationEntries(appDir, id) {
   const out = [];
   const state = { count: 0 };
-  const pb = path.join(appDir, 'conversations', `${id}.pb`);
+  const pb = path.join(resolveExistingDir(path.join(appDir, 'conversations')), `${id}.pb`);
   const pbStat = fs.lstatSync(pb, { throwIfNoEntry: false });
   if (pbStat?.isFile()) {
     out.push({ rel: `conversations/${id}.pb`, abs: pb, mtimeMs: pbStat.mtimeMs });
     state.count += 1;
   }
-  collectDirFiles(path.join(appDir, 'brain', id), `brain/${id}`, out, state);
+  collectDirFiles(path.join(resolveExistingDir(path.join(appDir, 'brain')), id), `brain/${id}`, out, state);
   for (const bucket of ['annotations', 'chapter_titles']) {
-    const dir = path.join(appDir, bucket);
+    const dir = resolveExistingDir(path.join(appDir, bucket));
     let names;
     try { names = fs.readdirSync(dir); } catch { continue; }
     for (const name of names) {
@@ -140,6 +148,7 @@ function listVaultEntryFiles(entryRoot, relPrefix, out) {
 module.exports = {
   VALID_CONV_ID,
   writeJsonAtomic,
+  resolveExistingDir,
   collectConversationEntries,
   computeEntriesHash,
   removeLocalConversation,

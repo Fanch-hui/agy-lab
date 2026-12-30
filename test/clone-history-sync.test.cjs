@@ -155,3 +155,26 @@ test('clone history bridge falls back to valid loopback origin when lsOrigin is 
   assert.equal(bridge.recordEndpoint('clone-1', { lsOrigin: 'http://127.0.0.1', port: 41236 }), true);
   assert.equal(bridge.getCloneEndpoint('clone-1').origin, 'http://127.0.0.1');
 });
+
+test('history sync commits and distributes through symlinked Master directories without creating clone symlinks', t => {
+  const masterDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hist-sym-'));
+  t.after(() => fs.rmSync(masterDir, { recursive: true, force: true }));
+  let clock = 1_000_000;
+  const sync = createCloneHistorySync(masterDir, { now: () => clock, quietWindowMs: 3_000 });
+  const masterApp = path.join(masterDir, 'gemini', 'agy-lab');
+  const cloneApp = path.join(masterDir, 'clones', 'clone-1', 'gemini', 'agy-lab');
+  const realShared = path.join(masterDir, 'shared-history');
+  seedConversation(realShared, 'conv_sym_0001', 'symlinked', clock - 10_000);
+  fs.mkdirSync(masterApp, { recursive: true });
+  fs.symlinkSync(path.join(realShared, 'conversations'), path.join(masterApp, 'conversations'), 'dir');
+  fs.symlinkSync(path.join(realShared, 'brain'), path.join(masterApp, 'brain'), 'dir');
+
+  const committed = sync.commitIdleFromInstance({ instanceId: 'master', appDir: masterApp, runningIds: [] });
+  assert.deepEqual(committed.committed, ['conv_sym_0001']);
+
+  const dist = sync.syncVaultToInstance({ instanceId: 'clone-1', appDir: cloneApp, runningIds: [] });
+  assert.deepEqual(dist.updated, ['conv_sym_0001']);
+  assert.equal(fs.lstatSync(path.join(cloneApp, 'conversations', 'conv_sym_0001.pb')).isSymbolicLink(), false);
+  assert.equal(fs.lstatSync(path.join(cloneApp, 'brain', 'conv_sym_0001')).isSymbolicLink(), false);
+  assert.equal(fs.readFileSync(path.join(cloneApp, 'conversations', 'conv_sym_0001.pb'), 'utf8'), 'pb:symlinked');
+});

@@ -298,6 +298,12 @@ function createBotChannelManager({
     }
   }
 
+  async function stopAllAdapters() {
+    await stopAdapter('telegram');
+    await stopAdapter('feishu');
+    emitChange();
+  }
+
   async function dispose() {
     if (disposed) return;
     disposed = true;
@@ -315,6 +321,7 @@ function createBotChannelManager({
     handleInbound,
     readAuditLog,
     startEnabledChannels,
+    stopAll: stopAllAdapters,
     onChange: listener => {
       events.on('change', listener);
       return () => events.off('change', listener);

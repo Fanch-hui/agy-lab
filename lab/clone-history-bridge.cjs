@@ -4,6 +4,7 @@
 // Pure Node module: no Electron or CLI imports.
 const path = require('node:path');
 const { createCloneHistorySync } = require('./clone-history-sync.cjs');
+const { syncMasterConfigToClone, clearCloneSummaryCaches } = require('./clone-sync-config.cjs');
 
 function parseLsAddress(lsAddress) {
   if (typeof lsAddress !== 'string' || !lsAddress.trim()) return null;
@@ -58,13 +59,21 @@ function createCloneHistoryBridge({
     try { return await getMasterRunningIds(); } catch { return []; }
   }
 
+  function syncConfigToClone(cloneId) {
+    return syncMasterConfigToClone(masterDir, path.join(masterDir, 'clones', cloneId));
+  }
+
   async function prepareForLaunch(cloneId) {
+    try { syncConfigToClone(cloneId); } catch (error) { console.warn('[agy-lab] pre-launch config sync failed:', error?.message || error); }
+    try { historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(cloneId)); } catch (error) { console.warn('[agy-lab] pre-launch projects sync failed:', error?.message || error); }
     try {
       const masterRunning = await masterRunningIds();
       historySync.commitIdleFromInstance({ instanceId: 'master', appDir: masterAppDir(), runningIds: masterRunning });
-      historySync.syncVaultToInstance({ instanceId: cloneId, appDir: cloneAppDir(cloneId), runningIds: [] });
-      historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(cloneId));
-    } catch { /* best-effort pre-launch sync */ }
+    } catch (error) { console.warn('[agy-lab] pre-launch history commit failed:', error?.message || error); }
+    try {
+      const dist = historySync.syncVaultToInstance({ instanceId: cloneId, appDir: cloneAppDir(cloneId), runningIds: [] });
+      if (dist.updated.length || dist.removed.length) clearCloneSummaryCaches(cloneAppDir(cloneId));
+    } catch (error) { console.warn('[agy-lab] pre-launch history sync failed:', error?.message || error); }
   }
 
   function onRegister(cloneId, body) {
@@ -98,7 +107,11 @@ function createCloneHistoryBridge({
       appDir: cloneAppDir(cloneId),
       runningIds,
     });
+    syncConfigToClone(cloneId);
     historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(cloneId));
+    if (distributed.updated.length || distributed.removed.length) {
+      clearCloneSummaryCaches(cloneAppDir(cloneId));
+    }
     return {
       committed: committed.committed,
       updated: distributed.updated,
@@ -191,6 +204,7 @@ function createCloneHistoryBridge({
     recordEndpoint,
     getCloneEndpoint,
     getMasterEndpoint,
+    syncConfigToClone,
     prepareForLaunch,
     onRegister,
     onHeartbeat,

@@ -9,6 +9,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { isEligibleContents, loopbackHttpsOrigin } = require('./powertools-electron.cjs');
 
+const CLONE_SCRIPTS = [
+  'lab-panel-core.js',
+  'lab-clone-badge.js',
+];
+
 const SHARED_SCRIPTS = [
   'lab-panel-core.js',
   'lab-panel-google.js',
@@ -17,16 +22,18 @@ const SHARED_SCRIPTS = [
   'lab-panel-models.js',
   'lab-panel-env.js',
   'lab-panel-subagents.js',
+  'lab-panel-bot-tasks.js',
   'lab-panel-bot.js',
+  'lab-workspace-host.js',
   'lab-panel-popover.js',
   'lab-panel-compact-hint.js',
 ];
 
-function buildInjectionScript(assetsDir, { powertoolsEnabled = false } = {}) {
+function buildInjectionScript(assetsDir, { powertoolsEnabled = false, isClone = false } = {}) {
   const css = fs.readFileSync(path.join(assetsDir, 'lab-panel.css'), 'utf8');
-  const scripts = powertoolsEnabled
-    ? SHARED_SCRIPTS
-    : [...SHARED_SCRIPTS, 'lab-standalone-host.js'];
+  const scripts = isClone
+    ? CLONE_SCRIPTS
+    : (powertoolsEnabled ? SHARED_SCRIPTS : [...SHARED_SCRIPTS, 'lab-standalone-host.js']);
   const parts = [
     `(() => {
   if (typeof window === 'undefined' || window !== window.top) return;
@@ -61,6 +68,7 @@ function createLabShell({
   session,
   BrowserWindow,
   powertoolsEnabled = false,
+  isClone = false,
   assetsDir = __dirname,
   onHubReady = null,
 } = {}) {
@@ -69,7 +77,7 @@ function createLabShell({
 
   function loadSource() {
     if (cachedSource !== null) return cachedSource;
-    cachedSource = buildInjectionScript(assetsDir, { powertoolsEnabled });
+    cachedSource = buildInjectionScript(assetsDir, { powertoolsEnabled, isClone });
     return cachedSource;
   }
 

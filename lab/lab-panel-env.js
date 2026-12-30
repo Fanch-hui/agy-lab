@@ -19,6 +19,8 @@
     let mcpSyncState;
     let mcpRevision = 0;
     let mcpPreview;
+    let cloneFeatureState;
+    let cloneFeatureUnsubscribe;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack', dataset: { testid: 'agy-lab-env-panel' } });
     const weakAlert = el('div', { className: 'agy-lab-alert', role: 'alert', hidden: true });
@@ -86,6 +88,22 @@
         el('label', { htmlFor: 'agy-lab-model-idle-select' }, txt('外部模型空闲超时', 'External model idle timeout')), modelIdleSelect),
       modelIdleStatus);
 
+    // 1.5 Multi-clone & Master Bot feature toggle (Master-only, default OFF)
+    const cloneFeatureSelect = el('select', { className: 'agy-lab-select', disabled: true, dataset: { testid: 'agy-lab-clone-feature-select' } });
+    cloneFeatureSelect.append(
+      new Option(txt('关闭', 'Off'), 'off'),
+      new Option(txt('开启', 'On'), 'on'),
+    );
+    const cloneFeatureNote = el('div', { className: 'agy-lab-sub', style: { padding: '0 16px 10px' }, role: 'status', hidden: true });
+    const cloneFeatureCard = typeof api.cloneFeature === 'function'
+      ? el('section', { className: 'agy-lab-card', hidden: true, dataset: { testid: 'agy-lab-clone-feature-card' } },
+          el('div', { className: 'agy-lab-row agy-lab-field' },
+            el('label', { htmlFor: 'agy-lab-clone-feature-select' },
+              txt('多窗口分身与主控 Bot（默认关闭）', 'Multi-Clone & Master Bot (off by default)')),
+            cloneFeatureSelect),
+          cloneFeatureNote)
+      : null;
+
     // 2. History sync card
     const historyMode = el('select', { className: 'agy-lab-select' });
     historyMode.append(new Option(txt('独立', 'Separate'), 'separate'), new Option(txt('同步', 'Shared'), 'shared'));
@@ -147,7 +165,7 @@
         el('span', null, txt('Antigravity Lab 更新', 'Antigravity Lab updates')),
         btn(txt('检查更新…', 'Check for updates…'), () => void api.checkForUpdates?.().catch(e => { toolsStatus.textContent = cleanError(e); })))) : null;
 
-    root.append(...[weakAlert, reviewCard, proxyCard, modelIdleCard, historyCard, mcpCard, toolsCard, toolsStatus].filter(Boolean));
+    root.append(...[weakAlert, reviewCard, proxyCard, modelIdleCard, cloneFeatureCard, historyCard, mcpCard, toolsCard, toolsStatus].filter(Boolean));
     container.replaceChildren(root);
 
     const mcpImportDisabled = () => !mcpSyncState || mcpSyncState.mode === 'shared' || mcpSyncState.active === 'shared';
@@ -227,6 +245,24 @@
         || modelIdleState.envOverride === true || modelIdleState.clone === true;
     }
 
+    function renderCloneFeatureState(state) {
+      if (destroyed || !state || !cloneFeatureCard) return;
+      cloneFeatureState = state;
+      cloneFeatureCard.hidden = false;
+      cloneFeatureSelect.value = state.enabled ? 'on' : 'off';
+      cloneFeatureSelect.disabled = busy || state.supported === false;
+      if (state.supported === false) {
+        cloneFeatureNote.textContent = txt(
+          '当前语言服务构建不支持分身凭据隔离，无法开启。',
+          'This language service build lacks clone credential isolation.',
+        );
+        cloneFeatureNote.hidden = false;
+      } else {
+        cloneFeatureNote.hidden = true;
+        cloneFeatureNote.textContent = '';
+      }
+    }
+
     function renderModelIdleState(state) {
       if (destroyed || !state) return;
       modelIdleState = state;
@@ -263,11 +299,13 @@
       reviewCard.inert = busy;
       proxyCard.inert = busy;
       modelIdleCard.inert = busy;
+      if (cloneFeatureCard) cloneFeatureCard.inert = busy;
       historyCard.inert = busy;
       mcpCard.inert = busy;
       renderReviewControls();
       renderProxyControls();
       renderModelIdleControls();
+      if (cloneFeatureCard) renderCloneFeatureState(cloneFeatureState);
       mcpApplyBtn.disabled = busy || !matchingMcpPreview() || !mcpSelection().length;
     }
 
@@ -422,6 +460,18 @@
       renderHistoryState(await api.historyMode());
     }));
     modelIdleSelect.addEventListener('change', () => void handleModelIdleChange());
+    cloneFeatureSelect.addEventListener('change', () => {
+      if (!cloneFeatureCard) return;
+      const next = cloneFeatureSelect.value === 'on';
+      void runBusy(
+        next ? txt('正在开启…', 'Enabling…') : txt('正在停止分身…', 'Stopping clones…'),
+        async () => {
+          const state = await api.setCloneFeature(next);
+          renderCloneFeatureState(state);
+        },
+        cloneFeatureNote,
+      );
+    });
     mcpMode.addEventListener('change', () => {
       const next = mcpMode.value;
       if (mcpSyncState) mcpMode.value = mcpSyncState.mode;
@@ -453,6 +503,13 @@
           modelIdleStatus.hidden = false;
           modelIdleStatus.textContent = cleanError(e);
         }),
+        api.cloneFeature?.().then(renderCloneFeatureState, e => {
+          if (destroyed || !cloneFeatureCard) return;
+          cloneFeatureCard.hidden = false;
+          cloneFeatureSelect.disabled = true;
+          cloneFeatureNote.hidden = false;
+          cloneFeatureNote.textContent = cleanError(e);
+        }),
         api.proxyState().then(renderProxyState, e => { if (!destroyed) proxySummary.textContent = cleanError(e); }),
         api.historyMode().then(renderHistoryState, () => {}),
         api.mcpSyncMode().then(renderMcpSyncState, e => { if (!destroyed) mcpStatus.textContent = cleanError(e); }),
@@ -472,6 +529,9 @@
     if (typeof api.onModelIdleChange === 'function') {
       modelIdleUnsubscribe = api.onModelIdleChange(state => renderModelIdleState(state));
     }
+    if (typeof api.onCloneFeatureChange === 'function') {
+      cloneFeatureUnsubscribe = api.onCloneFeatureChange(state => renderCloneFeatureState(state));
+    }
     void refresh();
     return {
       refresh,
@@ -481,6 +541,8 @@
         reviewUnsubscribe = undefined;
         if (typeof modelIdleUnsubscribe === 'function') modelIdleUnsubscribe();
         modelIdleUnsubscribe = undefined;
+        if (typeof cloneFeatureUnsubscribe === 'function') cloneFeatureUnsubscribe();
+        cloneFeatureUnsubscribe = undefined;
       },
     };
   }

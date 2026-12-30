@@ -14,6 +14,7 @@ function createCloneStack({
   electronApp,
   onMasterLogin = null,
   botChannelsFactory = null,
+  initialFeatureEnabled = false,
 } = {}) {
   if (cloneCtx?.isClone) {
     register('clone-self', () => cloneRuntime.getBadge());
@@ -24,12 +25,17 @@ function createCloneStack({
   }
 
   const masterDir = electronApp.getPath('userData');
+  const cloneEnv = require('./clone-env.cjs');
+  const { readCloneFeatureEnabled, writeCloneFeatureEnabled } = require('./clone-feature.cjs');
   const conversationClient = require('./clone-conversation-client.cjs');
   const { proxyFetch } = require('./proxy-transport.cjs');
   const { createWorkspaceGuard } = require('./workspace-guard.cjs');
   const { createBotTools } = require('./bot-tools.cjs');
   const { createBotEngine } = require('./bot-engine.cjs');
   const { createBotChannelManager } = require('./bot-channels.cjs');
+
+  let featureSupported = cloneEnv.supportsCloneCredHome(__dirname);
+  let featureEnabled = Boolean(initialFeatureEnabled && featureSupported);
 
   const botTools = createBotTools({
     masterDir,
@@ -74,12 +80,40 @@ function createCloneStack({
     fetchFn: proxyFetch,
   });
 
-  botEngine.startMonitor(15_000);
-  void botChannels.startEnabledChannels().catch(() => {});
+  if (featureEnabled) {
+    botEngine.startMonitor(15_000);
+    void botChannels.startEnabledChannels().catch(() => {});
+  }
 
   const offBotEvent = botEngine.onEvent(event => broadcastUiEvent('agy-lab:bot-event', event));
   const offChannels = botChannels.onChange?.((state) => broadcastUiEvent('agy-lab:bot-channels-changed', state)) || null;
 
+  function featureState() {
+    return { enabled: featureEnabled, supported: featureSupported };
+  }
+
+  register('clone-feature', () => featureState());
+  register('set-clone-feature', async enabled => {
+    const next = Boolean(enabled);
+    if (next && !featureSupported) {
+      throw new Error('当前语言服务构建尚不支持分身凭据隔离。');
+    }
+    if (next === featureEnabled) return featureState();
+    writeCloneFeatureEnabled(masterDir, next);
+    if (next) {
+      await cloneManager.start();
+      botEngine.startMonitor(15_000);
+      void botChannels.startEnabledChannels().catch(() => {});
+    } else {
+      botEngine.stopMonitor();
+      await botChannels.stopAll?.().catch(() => {});
+      await cloneManager.stopAllClones().catch(() => {});
+    }
+    featureEnabled = next;
+    const state = featureState();
+    broadcastUiEvent('agy-lab:clone-feature-changed', state);
+    return state;
+  });
   register('clone-self', () => ({ isClone: false }));
   register('clone-state', () => cloneManager.getState());
   register('clone-create', input => cloneManager.createClone(input));
@@ -98,13 +132,21 @@ function createCloneStack({
     broadcastUiEvent('agy-lab:clone-history-changed');
     return result;
   });
+  register('clone-sync-config', cloneId => (cloneId
+    ? cloneManager.syncConfigToClone(cloneId)
+    : cloneManager.syncConfigToAllClones()));
   register('clone-history-status', () => cloneManager.getHistoryStatus());
+  register('clone-projects', () => botTools.execute('list_projects', {}, { scope: 'desktop' }));
+  register('clone-quota-overview', () => botTools.execute('get_quota_overview', {}, { scope: 'desktop' }));
+  register('clone-task-progress', args => botTools.execute('get_task_progress', args || {}, { scope: 'desktop' }));
   register('clone-tasks', opts => botTools.execute('list_tasks', opts || {}, { scope: 'desktop' }));
   register('clone-dispatch-task', args => botTools.execute('dispatch_task', args || {}, { scope: 'desktop' }));
   register('clone-handoff-task', args => botTools.execute('handoff_task', args || {}, { scope: 'desktop' }));
   register('bot-state', () => botEngine.getState());
   register('bot-config', patch => botEngine.setConfig(patch || {}));
-  register('bot-send', ({ text } = {}) => botEngine.sendMessage({ text, channel: 'desktop', senderId: 'local' }));
+  register('bot-send', ({ text, contextHint } = {}) => botEngine.sendMessage({
+    text, channel: 'desktop', senderId: 'local', contextHint: contextHint || null,
+  }));
   register('bot-clear', () => botEngine.clearHistory());
   register('bot-channels-state', () => ({ channels: botChannels.getState(), audit: botChannels.readAuditLog(20) }));
   register('bot-channel-save', (type, patch) => botChannels.saveChannel(type, patch || {}));

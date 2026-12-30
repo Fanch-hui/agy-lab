@@ -146,7 +146,8 @@ async function createCloneProxy({ cloneId, officialEndpoint, cloneDir = null }) 
   const { createNativeRoute } = require('./native-route.cjs');
   const { PromptStability } = require('./prompt-stability.cjs');
   const chatgptQuota = require('./chatgpt-quota-desktop.cjs');
-  const baseDir = cloneDir || path.join(app.getPath('userData'), 'clones', cloneId);
+  const masterDir = app.getPath('userData');
+  const baseDir = cloneDir || path.join(masterDir, 'clones', cloneId);
   const route = createNativeRoute({
     listConnections: connections.listConnections,
     getConnection: connections.resolveConnection,
@@ -156,12 +157,17 @@ async function createCloneProxy({ cloneId, officialEndpoint, cloneDir = null }) 
     slotTable: new SlotTable(path.join(baseDir, 'native-model-slots.json')),
     signatures: new SignatureStore(path.join(baseDir, 'native-signatures.json')),
     stability: new PromptStability(),
-    includeOrchestratorExec: false,
+    includeOrchestratorExec: true,
   });
+  const externalForClone = {
+    ...route,
+    rewriteExperiments: document =>
+      applySubagentPolicyToExperiments(disableAicodeRouting(document), readSubagentPolicy(masterDir)),
+  };
   const proxy = await startCloudProxy({
     upstream: officialEndpoint,
     inventoryFile: path.join(baseDir, 'cloud-request-inventory.json'),
-    external: route,
+    external: externalForClone,
     observeNativeCache: true,
   });
   const parsed = new URL(proxy.url);

@@ -143,14 +143,16 @@ LAB_PRELOAD_SNIPPET = f"""
         'open-lab-config-dir', 'show-cloud-inventory', 'export-errors', 'check-for-updates',
         'clone-state', 'clone-create', 'clone-update', 'clone-delete', 'clone-launch',
         'clone-stop', 'clone-switch-account', 'clone-focus', 'clone-open-master-login', 'clone-self',
-        'clone-sync-history', 'clone-history-status', 'clone-tasks', 'clone-dispatch-task', 'clone-handoff-task',
+        'clone-feature', 'set-clone-feature',
+        'clone-sync-history', 'clone-sync-config', 'clone-history-status', 'clone-projects',
+        'clone-quota-overview', 'clone-task-progress', 'clone-tasks', 'clone-dispatch-task', 'clone-handoff-task',
         'bot-state', 'bot-config', 'bot-send', 'bot-clear',
         'bot-channels-state', 'bot-channel-save', 'bot-channel-toggle', 'bot-channel-test', 'bot-audit-log',
     ]);
     const EVENTS = new Set([
         'google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed',
         'orchestrator-review-changed', 'model-idle-changed', 'open-panel', 'compact-advisory-changed',
-        'clones-changed', 'clone-history-changed', 'bot-event', 'bot-channels-changed',
+        'clones-changed', 'clone-feature-changed', 'clone-history-changed', 'bot-event', 'bot-channels-changed',
     ]);
     contextBridge.exposeInMainWorld('__agyLabBridge', {{
         invoke(command, ...args) {{

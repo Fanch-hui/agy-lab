@@ -157,7 +157,6 @@ function createCloneManager({
       }
       fs.mkdirSync(path.join(cloneDir, 'gemini'), { recursive: true, mode: 0o700 });
       sharedConfig.linkSharedConfig(path.join(cloneDir, 'gemini'), path.join(os.homedir(), '.gemini'));
-      cloneProcess.snapshotMasterMcp(masterDir, cloneDir);
       await historyBridge.prepareForLaunch(cloneId);
 
       const resolvedEndpoint = typeof officialEndpoint === 'function' ? officialEndpoint() : officialEndpoint;
@@ -239,6 +238,24 @@ function createCloneManager({
     return { ok: true, cloneId, queued };
   }
 
+  function syncConfigToClone(cloneId) {
+    if (!registry.get(cloneId)) throw new Error('分身不存在。');
+    return historyBridge.syncConfigToClone(cloneId);
+  }
+
+  function syncConfigToAllClones() {
+    const results = [];
+    for (const row of registry.list()) {
+      try {
+        historyBridge.syncConfigToClone(row.id);
+        results.push({ cloneId: row.id, ok: true });
+      } catch (error) {
+        results.push({ cloneId: row.id, ok: false, error: error.message });
+      }
+    }
+    return { ok: true, synced: results };
+  }
+
   async function deleteClone(cloneId) {
     if (running.has(cloneId)) throw new Error('请先停止该分身再删除。');
     registry.remove(cloneId);
@@ -316,6 +333,8 @@ function createCloneManager({
     stopClone,
     switchCloneAccount,
     focusClone,
+    syncConfigToClone,
+    syncConfigToAllClones,
     hasRunningClones,
     stopAllClones,
     dispose,

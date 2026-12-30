@@ -123,6 +123,9 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         self.assertIn("show-cloud-inventory", once)
         self.assertIn("model-idle", once)
         self.assertIn("model-idle-changed", once)
+        self.assertIn("clone-feature", once)
+        self.assertIn("set-clone-feature", once)
+        self.assertIn("clone-feature-changed", once)
         bundle_base.patch_preload_lab(app_root)
         self.assertEqual(preload.read_text(encoding="utf-8"), once)
 

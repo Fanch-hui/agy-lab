@@ -45,13 +45,16 @@ function makeContents({ id, session, url, type = 'window' }) {
 test('all shared Lab UI browser scripts and combined injection bundles parse cleanly', () => {
   for (const name of [
     'lab-panel-core.js',
+    'lab-clone-badge.js',
     'lab-panel-google.js',
     'lab-panel-clones.js',
     'lab-panel-chatgpt.js',
     'lab-panel-models.js',
     'lab-panel-env.js',
     'lab-panel-subagents.js',
+    'lab-panel-bot-tasks.js',
     'lab-panel-bot.js',
+    'lab-workspace-host.js',
     'lab-panel-popover.js',
     'lab-panel-compact-hint.js',
     'lab-standalone-host.js',
@@ -70,12 +73,21 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   assert.doesNotThrow(() => new vm.Script(standaloneBundle, { filename: 'lab-standalone-bundle.js' }));
   assert.match(standaloneBundle, /agy-lab-panel-style/);
   assert.match(standaloneBundle, /agy-lab-nav-trigger/);
+  assert.match(standaloneBundle, /agy-lab-workspace-nav-trigger/);
   assert.match(standaloneBundle, /agy-lab-ui-ready/);
 
   const powertoolsBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: true });
   assert.doesNotThrow(() => new vm.Script(powertoolsBundle, { filename: 'lab-powertools-bundle.js' }));
   assert.match(powertoolsBundle, /agy-lab-panel-style/);
+  assert.match(powertoolsBundle, /agy-lab-workspace-nav-trigger/);
   assert.doesNotMatch(powertoolsBundle, /agy-lab-nav-trigger/, 'Powertools bundle must not mount standalone sidebar trigger');
+
+  const cloneBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: true, isClone: true });
+  assert.doesNotThrow(() => new vm.Script(cloneBundle, { filename: 'lab-clone-bundle.js' }));
+  assert.match(cloneBundle, /agy-lab-clone-badge/);
+  assert.doesNotMatch(cloneBundle, /agy-lab-nav-trigger/);
+  assert.doesNotMatch(cloneBundle, /agy-lab-workspace-nav-trigger/);
+  assert.doesNotMatch(cloneBundle, /lab-panel-clones\.js|lab-panel-bot\.js|lab-panel-env\.js|lab-workspace-host\.js|lab-standalone-host\.js/);
 
   // Execute the shared UI bundle inside a minimal browser-like sandbox and confirm every mounter registers.
   const styleNode = { id: '', textContent: '' };
@@ -97,9 +109,23 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   sandbox.globalThis = sandbox;
   sandbox.dispatchEvent = () => {};
   vm.runInNewContext(powertoolsBundle, sandbox, { filename: 'lab-powertools-bundle.js' });
-  for (const fn of ['createLabApi', 'mountGoogleAccounts', 'mountChatgptAccounts', 'mountAccountsPanel', 'mountModelsPanel', 'mountEnvPanel', 'mountSubagentModelsPanel', 'mountClonesPanel', 'mountCloneBadge', 'mountBotPanel']) {
+  for (const fn of ['createLabApi', 'mountGoogleAccounts', 'mountChatgptAccounts', 'mountAccountsPanel', 'mountModelsPanel', 'mountEnvPanel', 'mountSubagentModelsPanel', 'mountClonesPanel', 'mountBotPanel', 'mountBotTasksView']) {
     assert.equal(typeof sandbox.__agyLabUi?.[fn], 'function', `__agyLabUi.${fn} must register`);
   }
+  // Clone bundle registers only clone badge + core API, with zero management mounters.
+  const cloneSandbox = {
+    window: null, globalThis: null,
+    location: { protocol: 'https:', hostname: '127.0.0.1' },
+    document: fakeDoc,
+    CustomEvent: class CustomEvent { constructor(type) { this.type = type; } },
+  };
+  cloneSandbox.window = cloneSandbox.top = cloneSandbox.globalThis = cloneSandbox;
+  cloneSandbox.dispatchEvent = () => {};
+  vm.runInNewContext(cloneBundle, cloneSandbox, { filename: 'lab-clone-bundle.js' });
+  assert.equal(typeof cloneSandbox.__agyLabUi?.mountCloneBadge, 'function');
+  assert.equal(cloneSandbox.__agyLabUi?.mountClonesPanel, undefined);
+  assert.equal(cloneSandbox.__agyLabUi?.mountBotPanel, undefined);
+  assert.equal(cloneSandbox.__agyLabUi?.mountEnvPanel, undefined);
 });
 
 function rendererFixture() {
@@ -174,6 +200,85 @@ test('standalone legacy Models route opens Accounts & Models with a separate API
     sandbox.__agyLabStandalone.closePage();
     assert.deepEqual(calls.splice(0).sort(), ['destroy accounts', 'destroy models']);
   }
+});
+
+test('workspace host mounts sidebar trigger only when clone feature is enabled and removes it when toggled off', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  let featureCb;
+  let openPanelCb;
+  const openCalls = [];
+  let closeStandaloneCalls = 0;
+  const sidebarItem = { parentElement: null, nextSibling: null };
+  const sidebar = {
+    parentElement: document.documentElement,
+    children: [],
+    dataset: {},
+    getBoundingClientRect: () => ({ width: 0, height: 0, top: 0, left: 0, right: 0 }),
+    insertBefore(node) {
+      node.parentElement = sidebar;
+      sidebar.children.push(node);
+    },
+    append(...nodes) {
+      nodes.forEach(node => { node.parentElement = sidebar; this.children.push(node); });
+    },
+  };
+  const navAnchor = {
+    parentElement: sidebar, nextSibling: null, children: [], dataset: {},
+    getBoundingClientRect: () => ({ width: 0, height: 0, top: 0, left: 0, right: 0 }),
+  };
+  sidebar.children = [navAnchor];
+  document.body.appendChild(sidebar);
+  document.querySelector = selector => {
+    if (selector === 'a[href="/customizations"]') return navAnchor;
+    return null;
+  };
+  sandbox.__agyLabStandalone = { closePage: () => { closeStandaloneCalls++; }, isOpen: () => false };
+  Object.assign(sandbox.__agyLabUi, {
+    createLabApi: () => ({
+      cloneSelf: async () => ({ isClone: false }),
+      cloneFeature: async () => ({ enabled: false, supported: true }),
+      onCloneFeatureChange: cb => { featureCb = cb; return () => {}; },
+      onOpenPanel: cb => { openPanelCb = cb; return () => {}; },
+      onClonesChange: () => () => {},
+      onCloneHistoryChange: () => () => {},
+      cloneState: async () => ({ clones: [], accounts: [] }),
+      cloneQuotaOverview: async () => ({ google: [] }),
+      cloneHistoryStatus: async () => ({ vaultCount: 0, pendingUpdates: 0 }),
+      botState: async () => ({ config: {}, connections: [], messages: [], events: [] }),
+      cloneProjects: async () => ({ projects: [] }),
+    }),
+    mountClonesPanel: () => ({ destroy() {}, refresh() {} }),
+    mountBotPanel: () => ({ destroy() {}, refresh() {}, setView() {} }),
+  });
+  run('lab-workspace-host.js');
+  await new Promise(setImmediate);
+  // Disabled by default -> no sidebar trigger.
+  assert.equal(findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-nav-trigger'), undefined);
+
+  // Enable live -> sidebar trigger mounts.
+  featureCb({ enabled: true, supported: true });
+  await new Promise(setImmediate);
+  const trigger = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-nav-trigger');
+  assert.ok(trigger, 'workspace sidebar trigger must appear when feature toggled on');
+
+  // Clicking trigger opens 2-column workspace overlay.
+  trigger.listeners.get('click')();
+  await new Promise(setImmediate);
+  const page = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
+  assert.ok(page, 'workspace command center page must open');
+  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-console'));
+  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-tasks'));
+  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-channels'));
+
+  // Open panel for 'bot' opens the workspace instead of standalone.
+  sandbox.__agyLabWorkspace.closePage();
+  openPanelCb({ tab: 'bot' });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), true);
+
+  // Disable live -> overlay closes and trigger is removed.
+  featureCb({ enabled: false, supported: true });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), false);
+  assert.equal(sidebar.children.some(c => c.dataset?.agyLabRoot === 'workspace-nav'), false);
 });
 
 function findNode(root, predicate) {

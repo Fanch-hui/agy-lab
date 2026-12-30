@@ -8,6 +8,8 @@ const cloneEnv = require('./clone-env.cjs');
 const cloneCtx = cloneEnv.CLONES_ENABLED
   ? cloneEnv.parseCloneContext(process.argv, process.env, app.getPath('userData'))
   : { isClone: false, masterDir: app.getPath('userData') };
+const cloneFeatureEnabled = cloneEnv.CLONES_ENABLED && !cloneCtx.isClone
+  && require('./clone-feature.cjs').readCloneFeatureEnabled(app.getPath('userData'));
 const modelIdle = require('./model-idle.cjs');
 if (!cloneCtx.isClone) modelIdle.initModelIdle(app.getPath('userData'));
 const { registerDesktop, createDesktopAction } = require('./linux-desktop.cjs');
@@ -21,6 +23,7 @@ const labShell = require('./lab-shell.cjs').createLabShell({
   session,
   BrowserWindow,
   powertoolsEnabled,
+  isClone: cloneCtx.isClone,
   onHubReady: contents => {
     if (cloneCtx.isClone) return;
     // Do not touch the keyring until the Hub has loaded and Lab UI listeners are attached.
@@ -122,7 +125,9 @@ const cloneManager = cloneEnv.CLONES_ENABLED && !cloneCtx.isClone
   : null;
 if (cloneManager) {
   google.setLeaseChecker(email => cloneManager.isAccountLeased(email));
-  void cloneManager.start().catch(error => console.warn('[agy-lab] 无法启动分身控制通道：', error?.message || error));
+  if (cloneFeatureEnabled) {
+    void cloneManager.start().catch(error => console.warn('[agy-lab] 无法启动分身控制通道：', error?.message || error));
+  }
 }
 
 app.once('ready', () => {
@@ -442,11 +447,13 @@ register('set-orchestrator-review', async value => {
   if (result.changed) {
     const { changed, restarted, ...state } = result;
     broadcastUiEvent('agy-lab:orchestrator-review-changed', state);
+    cloneManager?.syncConfigToAllClones?.();
   }
   return result;
 });
 async function saveProxy(input, { onlyRestartIfChanged = false } = {}) {
   const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery, onlyRestartIfChanged });
+  if (cloneManager && !cloneCtx.isClone) cloneManager.syncConfigToAllClones?.();
   if (!proxyRecovery) return state;
   return { ...state, activeSummary: '代理设置已保存，请退出并重新打开 Lab。' };
 }
@@ -457,6 +464,7 @@ register('mcp-sync-mode', () => mcpSync.getSyncState(app.getPath('userData')));
 register('set-mcp-sync-mode', mode => {
   const userData = app.getPath('userData');
   mcpSync.writeMode(userData, mode);
+  if (cloneManager && !cloneCtx.isClone) cloneManager.syncConfigToAllClones?.();
   return mcpSync.getSyncState(userData);
 });
 function assertMcpManualImportAllowed(userData) {
@@ -472,7 +480,9 @@ register('mcp-import-preview', text => {
 register('mcp-import-apply', (text, previewId, names) => {
   const userData = app.getPath('userData');
   assertMcpManualImportAllowed(userData);
-  return mcpImport.importMcpJson(text, previewId, names, userData);
+  const res = mcpImport.importMcpJson(text, previewId, names, userData);
+  if (cloneManager && !cloneCtx.isClone) cloneManager.syncConfigToAllClones?.();
+  return res;
 });
 register('open-lab-config-dir', async () => {
   const directory = mcpImport.ensureMcpConfigDir(app.getPath('userData'));
@@ -496,6 +506,7 @@ const cloneStack = cloneEnv.CLONES_ENABLED
       connections,
       electronApp: app,
       onMasterLogin: () => focusMasterForLogin(),
+      initialFeatureEnabled: cloneFeatureEnabled,
     })
   : null;
 register('test', async (id, mode) => {

@@ -7,8 +7,8 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { removeEntryNoFollow } = require('./safe-remove.cjs');
-const { mergeProjects } = require('./history-projects.cjs');
 const files = require('./clone-history-files.cjs');
+const { syncProjectsResilient } = require('./clone-sync-config.cjs');
 
 const VALID_CONV_ID = files.VALID_CONV_ID;
 const DEFAULT_QUIET_MS = 3_000;
@@ -169,17 +169,22 @@ function createCloneHistorySync(masterDir, {
     const committed = [];
     const skipped = [];
     let convDir;
-    try { convDir = fs.readdirSync(path.join(appDir, 'conversations')); } catch { return { committed, skipped }; }
+    try { convDir = fs.readdirSync(files.resolveExistingDir(path.join(appDir, 'conversations'))); } catch { return { committed, skipped }; }
     const stamp = now();
     for (const file of convDir.sort()) {
       if (!file.endsWith('.pb')) continue;
       const id = file.slice(0, -3);
       if (!VALID_CONV_ID.test(id)) continue;
       if (running.has(id) || data.activeLocks[id]) { skipped.push(id); continue; }
-      if (commitSingle(data, appDir, id, instanceId, stamp)) {
-        files.writeJsonAtomic(indexFile, data);
-        committed.push(id);
-      } else {
+      try {
+        if (commitSingle(data, appDir, id, instanceId, stamp)) {
+          files.writeJsonAtomic(indexFile, data);
+          committed.push(id);
+        } else {
+          skipped.push(id);
+        }
+      } catch (error) {
+        console.warn(`[agy-lab] skip conversation commit ${id}: ${error?.message || error}`);
         skipped.push(id);
       }
     }
@@ -262,11 +267,7 @@ function createCloneHistorySync(masterDir, {
   }
 
   function syncProjects(masterProjectsDir, cloneProjectsDir) {
-    fs.mkdirSync(masterProjectsDir, { recursive: true, mode: 0o700 });
-    fs.mkdirSync(cloneProjectsDir, { recursive: true, mode: 0o700 });
-    mergeProjects(cloneProjectsDir, masterProjectsDir, []);
-    mergeProjects(masterProjectsDir, cloneProjectsDir, []);
-    return { ok: true };
+    return syncProjectsResilient(masterProjectsDir, cloneProjectsDir);
   }
 
   return {

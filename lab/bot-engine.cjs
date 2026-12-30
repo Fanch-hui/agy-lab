@@ -191,7 +191,14 @@ function createBotEngine({
         let ok = true;
         try { result = await botTools.execute(call.name, call.args, { scope }); }
         catch (error) { ok = false; result = { ok: false, error: error.message }; }
-        toolTrace.push({ name: call.name, ok, args: call.args, summary: ok ? 'ok' : result.error });
+        toolTrace.push({
+          name: call.name,
+          ok,
+          args: call.args,
+          summary: ok ? 'ok' : result.error,
+          ...(result?.cloneId ? { cloneId: result.cloneId } : {}),
+          ...(result?.conversationId ? { conversationId: result.conversationId } : {}),
+        });
         emitEvent({ type: 'tool_result', name: call.name, ok, summary: ok ? '完成' : result.error });
         resultParts.push({ functionResponse: { name: call.name, response: result } });
       }
@@ -200,7 +207,27 @@ function createBotEngine({
     return { reply: '已达到最大工具调用轮次上限，请缩小范围或继续追问。', toolTrace };
   }
 
-  async function sendMessage({ text, channel = 'desktop', senderId = 'local', signal = null, onDelta = null } = {}) {
+  function buildContextHintPrefix(contextHint) {
+    if (!contextHint || typeof contextHint !== 'object') return '';
+    const parts = [];
+    if (contextHint.targetCloneId) parts.push(`目标=${contextHint.targetCloneId}`);
+    if (contextHint.projectId) parts.push(`项目=${contextHint.projectId}`);
+    if (contextHint.workspacePath) parts.push(`路径=${contextHint.workspacePath}`);
+    if (contextHint.useWorktree) parts.push('useWorktree=true');
+    return parts.length ? `[调度偏好: ${parts.join(', ')}]` : '';
+  }
+
+  function compactToolTrace(trace) {
+    if (!Array.isArray(trace)) return [];
+    return trace.map(item => ({
+      name: item.name,
+      ok: Boolean(item.ok),
+      ...(item.cloneId ? { cloneId: item.cloneId } : {}),
+      ...(item.conversationId ? { conversationId: item.conversationId } : {}),
+    }));
+  }
+
+  async function sendMessage({ text, channel = 'desktop', senderId = 'local', signal = null, onDelta = null, contextHint = null } = {}) {
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw new Error('消息不能为空。');
     const scope = channel === 'desktop' ? 'desktop' : 'remote';
@@ -221,8 +248,17 @@ function createBotEngine({
       return { reply, toolTrace: [] };
     }
     const connection = await resolveConnection(config.connectionId, signal);
-    const result = await runToolRounds(connection, clean, scope, signal, onDelta, priorMessages);
-    messages.push({ role: 'assistant', text: result.reply, channel, timestamp: new Date().toISOString() });
+    const hintPrefix = buildContextHintPrefix(contextHint);
+    const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
+    const result = await runToolRounds(connection, modelInput, scope, signal, onDelta, priorMessages);
+    const trace = compactToolTrace(result.toolTrace);
+    messages.push({
+      role: 'assistant',
+      text: result.reply,
+      channel,
+      timestamp: new Date().toISOString(),
+      ...(trace.length ? { toolTrace: trace } : {}),
+    });
     saveHistory();
     return result;
   }
