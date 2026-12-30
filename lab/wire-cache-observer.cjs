@@ -55,6 +55,9 @@ function createWireCacheObserver() {
       routing: hash([key, headers]),
     };
     const record = { id, count: items.length, ...prefix, ...compare(previous, hashes, prefix) };
+    // Protocol comes from the final outbound shape; provider names and hosts are never retained.
+    record.protocol = field === 'input' ? 'responses' : field === 'contents' ? 'gemini'
+      : payload.stream_options?.include_usage === true ? 'chat' : 'anthropic';
     const limit = payload.max_output_tokens ?? payload.max_completion_tokens ?? payload.max_tokens ??
       payload.generationConfig?.maxOutputTokens;
     if (Number.isSafeInteger(limit) && limit > 0) record.maxOutputTokens = limit;

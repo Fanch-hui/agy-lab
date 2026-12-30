@@ -130,6 +130,7 @@ Google 与 ChatGPT 均支持保存多个账号，同一时间各生效一个「�
 - **请求清单字段**　`generations` 包含工具纠正，`postAttempts` 包含建连失败，`usageReports` 只统计有用量回报的请求。输出总数已含推理。缓存命中率仅用服务端上报了缓存读数的输入计算，`unreportedPromptTokens` 为其余已知输入量，`null` 表示无有效样本。
 - **原生模型缓存**　在「显示云端请求清单」的 `/v1internal:streamGenerateContent` 下，`nativeCacheCalls` 最多保留 200 条采样。`cacheStatus` 为 `zero` 表示服务端明确返回 0，`unreported` 表示未返回缓存字段。`firstChangedContent` 从 1 开始，指上次历史中首条变化或缺失的消息。`checkpointObserved` 仅表示看到压缩请求。采样会跳过超限或缺少会话标识的请求，不能据此推断实际计费。
 - **订阅诊断**　桌面版在 Lab 数据目录的 `subscription-usage/` 按 UTC 日期保存最近 7 天的本地统计，每天最多两个 2 MiB 文件。记录含模型、会话和前缀的短哈希、重试原因及用量，不含账号、凭据、正文或工具参数；`failures` 仅额外保留受限的 `elapsedMs` 和允许的 `ECONNRESET` 码，用于区分慢首包和流断。多次尝试时，`attemptUsage` 只列出服务端回报过用量的尝试。`recoveredTerminal` 和 `recoveredToolCalls` 标记已恢复的完整回复和工具调用。实际额度以账号页面为准。
+- **外部 API 诊断**　桌面版在 Lab 数据目录的 `api-usage/` 按同样规则（UTC 最近 7 天、每天最多两个 2 MiB 文件）保存非订阅外部 API 的脱敏统计（从支持该统计的版本开始）。记录含模型短哈希、允许的公开模型名与厂商族、会话和前缀短哈希、协议、预算与用量计数、重试/失败及完成/恢复摘要；不含账号、凭据、地址、原始会话或请求 ID、正文、工具名或参数。`attempts` 仅在多次生成时列出逐次预算、协议和完成摘要，`attemptsTruncated` 标记超出上限。详细 `recentCalls` 与请求清单仅保留本次运行，重启后清空；独立 CLI 不创建该历史。统计不能作为计费依据。
 
 ---
 

@@ -8,7 +8,7 @@ const zlib = require('node:zlib');
 const { newShape, addShape, serializeShape } = require('./inventory-shape.cjs');
 const { cacheSample } = require('./provider-usage.cjs');
 const { FINISH_CATEGORIES, RECOVERY_REASONS } = require('./generation-finish.cjs');
-const { subscriptionHistory } = require('./subscription-diagnostics.cjs');
+const { createUsageHistory } = require('./subscription-diagnostics.cjs');
 
 const SAMPLED = {
   '/v1internal:streamGenerateContent': { request: true, response: true },
@@ -101,7 +101,7 @@ class Inventory {
     this.loggedVariants = new Set();
     // Desktop resets its detailed per-run trace at startup. CLI already retains separate runs.
     if (typeof file === 'string') {
-      this.subscriptionHistory = subscriptionHistory(path.dirname(file));
+      this.usageHistory = createUsageHistory(path.dirname(file));
       this.appendCalls(calls => fs.writeFileSync(calls, '', { mode: 0o600 }));
     }
   }
@@ -254,7 +254,10 @@ class Inventory {
     };
     entry.recentCalls = [...(entry.recentCalls || []), call].slice(-MAX_CALLS);
     this.logCall(url, call, shape);
-    if (subscription && this.file) this.subscriptionHistory?.append(call);
+    if (this.usageHistory) {
+      if (subscription) this.usageHistory.appendSubscription(call);
+      else this.usageHistory.appendApi(call);
+    }
     this.scheduleWrite();
   }
 
