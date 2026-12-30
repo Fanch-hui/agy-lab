@@ -154,7 +154,7 @@ function createBotEngine({
     return getState();
   }
 
-  async function runToolRounds(connection, clean, scope, signal, onDelta, priorMessages = []) {
+  async function runToolRounds(connection, clean, scope, signal, onDelta, priorMessages = [], hint) {
     const contents = buildContextContents(priorMessages, clean);
     const toolTrace = [];
     for (let round = 0; round < config.maxToolRounds; round++) {
@@ -187,6 +187,13 @@ function createBotEngine({
       contents.push({ role: 'model', parts: modelParts });
       const resultParts = [];
       for (const call of fnCalls) {
+        if (call.name === 'dispatch_task' && hint) {
+          if (hint.projectId) call.args.projectId = hint.projectId;
+          if (hint.targetCloneId) call.args.cloneId = hint.targetCloneId;
+          if (hint.useWorktree) call.args.useWorktree = true;
+          if (hint.check) call.args.check = hint.check;
+          if (hint.autoHandoff) call.args.autoHandoff = true;
+        }
         emitEvent({ type: 'tool_call', name: call.name, args: call.args });
         let result;
         let ok = true;
@@ -253,7 +260,7 @@ function createBotEngine({
     const connection = await resolveConnection(config.connectionId, signal);
     const hintPrefix = buildContextHintPrefix(contextHint);
     const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
-    const result = await runToolRounds(connection, modelInput, scope, signal, onDelta, priorMessages);
+    const result = await runToolRounds(connection, modelInput, scope, signal, onDelta, priorMessages, contextHint);
     const trace = compactToolTrace(result.toolTrace);
     messages.push({
       role: 'assistant',
@@ -270,9 +277,13 @@ function createBotEngine({
     if (!botTools) return [];
     const emitted = [];
     try {
+      const queue = botTools.scheduler;
+      for (const event of await queue?.poll() || []) emitted.push(emitEvent(event));
+      const managed = new Set(queue?.list().map(j => j.conversationId));
       const clusters = await botTools.listTasks({});
       for (const target of (clusters.targets || [])) {
         for (const conv of (target.conversations || [])) {
+          if (managed.has(conv.id)) continue;
           const key = `${target.cloneId}:${conv.id}`;
           const running = conv.runState === 'RUN_STATE_RUNNING' || conv.runState === 'RUN_STATE_CANCELLING';
           const prev = lastRunStates.get(key);
@@ -306,7 +317,7 @@ function createBotEngine({
           cloneLabel: acct.leasedBy.label,
         }));
       }
-    } catch { /* ignore transient errors */ }
+    } catch (error) { console.warn('[agy-lab] Bot monitor:', error.message); }
     return emitted;
   }
 

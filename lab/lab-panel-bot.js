@@ -8,6 +8,13 @@
   const { el, btn, cleanError, makeText } = ui;
 
   function formatEventLine(event, txt) {
+    const changes = {
+      task_ended: txt('执行结束，待核对', 'Ended, check result'), task_failed: txt('执行失败', 'Failed'),
+      task_review: txt('待验收', 'Review'), task_cancelled: txt('已取消', 'Cancelled'),
+      task_waiting: txt('等待处理', 'Waiting'), task_stalled: txt('暂无进展', 'Stalled'),
+      task_uncertain: txt('待核对', 'Check status'), task_queued: txt('已排队', 'Queued'),
+    };
+    if (changes[event.type]) return changes[event.type] + ' · ' + (event.title || event.conversationId);
     if (event.type === 'task_completed') {
       return `${txt('任务完成', 'Task done')} · ${event.cloneName || event.cloneId} · ${event.title || event.conversationId}`;
     }
@@ -87,11 +94,18 @@
     const directBtn = btn(txt('直派', 'Direct'), () => void handleDirectDispatch(), 'ghost', {
       title: txt('不经过模型，直接派发任务到目标分身', 'Dispatch directly without LLM'),
     });
+    const checkInput = el('input', { className: 'agy-lab-input', placeholder: txt('验收命令，例如 npm test', 'Check, e.g. npm test') });
+    const transfer = el('input', { type: 'checkbox' });
+    const options = el('details', { className: 'agy-lab-stack' },
+      el('summary', null, txt('验收与接力', 'Checks & handoff')),
+      checkInput, el('label', { className: 'agy-lab-check' }, transfer,
+        txt('额度耗尽且执行失败时自动接力一次', 'Transfer once after quota exhaustion and failure')));
     const composerCard = el('div', { className: 'agy-lab-bot-composer-card' },
       el('div', { className: 'agy-lab-bot-composer' }, inputEl, sendBtn),
-      el('div', { className: 'agy-lab-composer-bar' }, targetSelect, projectSelect, worktreeLabel, el('span', { className: 'agy-lab-grow' }), directBtn));
+      el('div', { className: 'agy-lab-composer-bar' }, targetSelect, projectSelect, worktreeLabel, el('span', { className: 'agy-lab-grow' }), directBtn), options);
     const chipsEl = el('div', { className: 'agy-lab-bot-chips' });
     for (const [label, cmd] of [
+      [txt('汇总', 'Report'), '/report'],
       [txt('巡检', 'Status'), '/status'],
       [txt('额度', 'Quota'), '/quota'],
       [txt('任务', 'Tasks'), '/tasks'],
@@ -196,7 +210,7 @@
         const line = formatEventLine(ev, txt);
         if (!line) return null;
         const actions = [];
-        if (ev.type === 'task_completed' && ev.cloneId && ev.cloneId !== 'master' && typeof api.cloneFocus === 'function') {
+        if (ev.type.startsWith('task_') && ev.cloneId && ev.cloneId !== 'master' && typeof api.cloneFocus === 'function') {
           actions.push(btn(txt('聚焦', 'Focus'), () => { void api.cloneFocus(ev.cloneId).catch(() => {}); }, 'ghost'));
         } else if (ev.type === 'quota_alert') {
           actions.push(btn(txt('接力', 'Handoff'), () => {
@@ -364,6 +378,7 @@
         const contextHint = api.cloneDispatchTask ? {
           targetCloneId: targetSelect.value && targetSelect.value !== 'auto' ? targetSelect.value : undefined,
           projectId: projectSelect.value || undefined,
+          check: checkInput.value.trim() || undefined, autoHandoff: transfer.checked,
           useWorktree: Boolean(projectSelect.value && worktreeBox.checked),
         } : undefined;
         const result = await api.botSend(text, contextHint);
@@ -402,6 +417,7 @@
           cloneId: targetSelect.value || 'auto',
           prompt,
           projectId: projectSelect.value || undefined,
+          check: checkInput.value.trim() || undefined, autoHandoff: transfer.checked,
           useWorktree: Boolean(projectSelect.value && worktreeBox.checked),
         });
         if (res?.ok === false) {
@@ -410,7 +426,7 @@
           inputEl.value = '';
           state.messages = [...(state.messages || []),
             { role: 'user', text: prompt, timestamp: new Date().toISOString() },
-            { role: 'assistant', text: txt(`已派发到 ${res.cloneName || res.cloneId}（会话 ${res.conversationId}）`, `Dispatched to ${res.cloneName || res.cloneId} (${res.conversationId})`), timestamp: new Date().toISOString() }];
+            { role: 'assistant', text: res.queued ? res.reason : txt(`已派发到 ${res.cloneName || res.cloneId}（会话 ${res.conversationId}）`, `Dispatched to ${res.cloneName || res.cloneId} (${res.conversationId})`), timestamp: new Date().toISOString() }];
           statusEl.textContent = '';
           renderConsole();
         }
@@ -445,7 +461,7 @@
       if (!event || destroyed) return;
       if (sending && event.type === 'tool_call') { setProgress({ kind: 'tool_call', name: event.name }); return; }
       if (sending && event.type === 'tool_result') { setProgress({ kind: 'tool_result', name: event.name, ok: event.ok }); return; }
-      if (event.type === 'task_completed' || event.type === 'quota_alert') {
+      if (event.type.startsWith('task_') || event.type === 'quota_alert') {
         state.events = [...(state.events || []), event];
         renderEvents();
       }

@@ -4,7 +4,7 @@
 // Pure Node module: no Electron or CLI imports.
 
 const REMOTE_ALLOWED_TOOLS = new Set([
-  'list_clones', 'list_projects', 'get_quota_overview', 'dispatch_task', 'list_tasks',
+  'job_report', 'manage_task', 'list_clones', 'list_projects', 'get_quota_overview', 'dispatch_task', 'list_tasks',
   'get_task_progress', 'handoff_task', 'sync_history', 'launch_clone', 'stop_clone',
 ]);
 
@@ -73,9 +73,24 @@ const TOOL_DECLARATIONS = [
         title: { type: 'string' },
         model: { type: 'string' },
         useWorktree: { type: 'boolean' },
+        dependsOn: { type: 'array', items: { type: 'string' }, description: 'Existing jobIds that must pass acceptance first' },
+        check: { type: 'string', description: 'Exact user-requested test command to verify in native steps' },
+        requiresImages: { type: 'boolean' },
+        autoHandoff: { type: 'boolean', description: 'Only with user permission, transfer once on exhausted quota' },
       },
       required: ['prompt'],
     },
+  },
+  {
+    name: 'manage_task', description: 'Control one Bot job. Append takes text. Acceptance is manual in the desktop board.',
+    parametersJsonSchema: { type: 'object', properties: {
+      jobId: { type: 'string' }, action: { type: 'string', enum: ['pause', 'resume', 'cancel', 'retry', 'append'] },
+      text: { type: 'string' },
+    }, required: ['jobId', 'action'] },
+  },
+  {
+    name: 'job_report', description: 'Get a consolidated report of jobs, results, branches, dependency and test evidence.',
+    parametersJsonSchema: { type: 'object', properties: {} },
   },
   {
     name: 'list_tasks',

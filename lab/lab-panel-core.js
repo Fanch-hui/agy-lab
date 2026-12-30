@@ -84,6 +84,7 @@
         cloneProjects: () => call('clone-projects'),
         cloneQuotaOverview: () => call('clone-quota-overview'),
         cloneTaskProgress: args => call('clone-task-progress', args),
+        cloneJobAction: args => call('clone-job-action', args),
         cloneTasks: opts => call('clone-tasks', opts),
         cloneDispatchTask: args => call('clone-dispatch-task', args),
         cloneHandoffTask: args => call('clone-handoff-task', args),

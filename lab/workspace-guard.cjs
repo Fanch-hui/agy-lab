@@ -10,7 +10,9 @@ const BRANCH_RE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,79}$/;
 
 function normalizeKey(workspacePath) {
   if (!workspacePath) return '';
-  const resolved = path.resolve(String(workspacePath));
+  let resolved = path.resolve(String(workspacePath));
+  try { resolved = require('node:fs').realpathSync(resolved); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 

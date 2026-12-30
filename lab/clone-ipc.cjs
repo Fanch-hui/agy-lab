@@ -26,7 +26,7 @@ function createCloneStack({
 
   const masterDir = electronApp.getPath('userData');
   const cloneEnv = require('./clone-env.cjs');
-  const { readCloneFeatureEnabled, writeCloneFeatureEnabled } = require('./clone-feature.cjs');
+  const { writeCloneFeatureEnabled } = require('./clone-feature.cjs');
   const conversationClient = require('./clone-conversation-client.cjs');
   const { proxyFetch } = require('./proxy-transport.cjs');
   const { createWorkspaceGuard } = require('./workspace-guard.cjs');
@@ -34,7 +34,7 @@ function createCloneStack({
   const { createBotEngine } = require('./bot-engine.cjs');
   const { createBotChannelManager } = require('./bot-channels.cjs');
 
-  let featureSupported = cloneEnv.supportsCloneCredHome(__dirname);
+  const featureSupported = cloneEnv.supportsCloneCredHome(__dirname);
   let featureEnabled = Boolean(initialFeatureEnabled && featureSupported);
 
   const botTools = createBotTools({
@@ -44,6 +44,7 @@ function createCloneStack({
     chatgptQuota,
     conversationClient,
     workspaceGuard: createWorkspaceGuard(),
+    enabled: () => featureEnabled,
     focusClone: cloneId => cloneManager.focusClone(cloneId),
   });
   const botEngine = createBotEngine({
@@ -92,13 +93,17 @@ function createCloneStack({
       throw new Error('当前语言服务构建尚不支持分身凭据隔离。');
     }
     if (next === featureEnabled) return featureState();
-    writeCloneFeatureEnabled(masterDir, next);
     if (next) {
       await cloneManager.start();
+      writeCloneFeatureEnabled(masterDir, true);
+      featureEnabled = true;
       botEngine.startMonitor(15_000);
       void botChannels.startEnabledChannels().catch(() => {});
     } else {
+      writeCloneFeatureEnabled(masterDir, false);
+      featureEnabled = false;
       botEngine.stopMonitor();
+      await botTools.scheduler.drain();
       await botChannels.stopAll?.().catch(() => {});
       await cloneManager.stopAllClones().catch(() => {});
     }
@@ -106,6 +111,11 @@ function createCloneStack({
     const state = featureState();
     broadcastUiEvent('agy-lab:clone-feature-changed', state);
     return state;
+  });
+  const registerCommand = register;
+  register = (name, handler) => registerCommand(name, (...args) => {
+    if (!featureEnabled && name !== 'clone-self') throw new Error('请先启用分身与 Bot。');
+    return handler(...args);
   });
   register('clone-self', () => ({ isClone: false }));
   register('clone-state', () => cloneManager.getState());
@@ -134,6 +144,7 @@ function createCloneStack({
   register('clone-task-progress', args => botTools.execute('get_task_progress', args || {}, { scope: 'desktop' }));
   register('clone-tasks', opts => botTools.execute('list_tasks', opts || {}, { scope: 'desktop' }));
   register('clone-dispatch-task', args => botTools.execute('dispatch_task', args || {}, { scope: 'desktop' }));
+  register('clone-job-action', args => botTools.scheduler.act(args));
   register('clone-handoff-task', args => botTools.execute('handoff_task', args || {}, { scope: 'desktop' }));
   register('bot-state', () => botEngine.getState());
   register('bot-config', patch => botEngine.setConfig(patch || {}));
@@ -152,6 +163,7 @@ function createCloneStack({
     botTools,
     botChannels,
     async dispose() {
+      featureEnabled = false;
       offBotEvent?.();
       offChannels?.();
       botEngine.stopMonitor();

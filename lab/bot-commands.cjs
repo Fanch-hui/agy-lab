@@ -16,6 +16,8 @@ const SYSTEM_INSTRUCTION = [
   '1. 用简洁中文或英文（跟随用户语言）回复，先给结论与下一步。',
   '2. 不要要求或输出任何账号密码、令牌或密钥。',
   '3. 派发任务前若涉及同一代码目录，优先使用 list_tasks 或通过 dispatch_task 检测冲突；冲突时可建议 useWorktree: true。',
+  '并行请求按职责拆为多个 dispatch_task，项目并发修改用独立 worktree。用返回的 jobId 指定 dependsOn，验收通过才启动后续任务。不同工作树不会自动合并，集成测试须先整合成果。',
+  '排队不等于执行。使用 job_report 汇总各任务结果、目录、测试证据、风险和待决事项，不能自行确认验收。check 仅填用户明确要求的验收命令。',
   '4. 账号额度紧张或任务卡住时，可建议 handoff_task 接力给其他分身。',
 ].join('\n');
 
@@ -76,8 +78,17 @@ async function runSlashCommand(text, botTools, scope = 'desktop') {
   const [rawCmd, ...rest] = text.trim().split(/\s+/);
   const cmd = rawCmd.toLowerCase();
   const argText = rest.join(' ').trim();
+  if (cmd === '/report') {
+    const { jobs } = await botTools.execute('job_report', {}, { scope });
+    return jobs.slice(-20).map(j => [j.title, j.id, j.status, j.reason, j.workspacePath, j.branch, j.result?.slice(-500)].filter(Boolean).join(' · ')).join('\n') || '暂无调度任务。';
+  }
+  if (['/pause', '/resume', '/retry', '/append', '/cancel'].includes(cmd)) {
+    const [jobId, ...parts] = rest;
+    const res = await botTools.execute('manage_task', { jobId, action: cmd.slice(1), text: parts.join(' ') }, { scope });
+    return [res.title, res.status, res.reason].filter(Boolean).join(' · ');
+  }
   if (cmd === '/help') {
-    return '可用命令：/clones（或 /status）、/projects、/quota、/tasks、/sync、/dispatch <分身|auto> <任务>、/handoff <源分身> <会话ID> <目标分身> [说明]、/help。也可以直接用自然语言让 Bot 派活、查看进度或接力任务。';
+    return '可用命令：/report（汇总与任务ID）、/pause /resume /retry /cancel <任务ID>、/append <任务ID> <指令>、/clones（或 /status）、/projects、/quota、/tasks、/sync、/dispatch <分身|auto> <任务>、/handoff <源分身> <会话ID> <目标分身> [说明]、/help。也可以直接用自然语言让 Bot 派活、查看进度或接力任务。';
   }
   if (cmd === '/clones' || cmd === '/status') {
     return formatClonesReply(await botTools.execute('list_clones', {}, { scope }));
@@ -101,6 +112,7 @@ async function runSlashCommand(text, botTools, scope = 'desktop') {
     if (!prompt) return '用法：/dispatch <分身ID|auto> <任务内容>';
     const res = await botTools.execute('dispatch_task', { cloneId: target, prompt }, { scope });
     if (res?.ok === false) return `派发失败：${res.error || '未知错误'}`;
+    if (res.queued) return `已排队 ${res.jobId} · ${res.reason}`;
     return `已派发到 ${res.cloneName || res.cloneId}（会话 ${res.conversationId}）：${res.title || ''}`;
   }
   if (cmd === '/handoff') {
@@ -112,6 +124,7 @@ async function runSlashCommand(text, botTools, scope = 'desktop') {
       fromCloneId, conversationId, toCloneId, note: noteParts.join(' ').trim(),
     }, { scope });
     if (res?.ok === false) return `接力失败：${res.error || '未知错误'}`;
+    if (res.queued) return `接力已排队 · ${res.reason}`;
     return `已接力至 ${res.toCloneId}（新会话 ${res.newConversationId}）。`;
   }
   return `未知命令：${rawCmd}。输入 /help 查看可用命令。`;

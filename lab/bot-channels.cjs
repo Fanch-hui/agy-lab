@@ -46,6 +46,9 @@ function readEncrypted(file, encryption) {
 }
 
 function formatEventNotice(event) {
+  const labels = { task_review: '待验收', task_stalled: '长时间无进展', task_failed: '执行失败',
+    task_waiting: '等待审批或输入', task_uncertain: '请核对派发结果', task_queued: '等待调度' };
+  if (labels[event.type]) return labels[event.type] + ' · ' + event.title;
   if (event.type === 'task_cancelled') return '任务已取消 · ' + (event.title || event.conversationId);
   if (event.type === 'task_ended') return '执行结束，待验收 · ' + (event.title || event.conversationId);
   if (event.type === 'task_completed') {

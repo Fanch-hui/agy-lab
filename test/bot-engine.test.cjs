@@ -31,7 +31,19 @@ function makeFakeCloud(t, { quota = { google: [], chatgpt: [] } } = {}) {
     syncHistory: async () => ({ committed: ['conv_1'], updated: ['conv_1'], removed: [] }),
     setMasterRunningIdsProvider() {},
   };
+  const projects = new Map();
   const conversationClient = {
+    async language(ep, method, data) {
+      if (method === 'GetAllCascadeTrajectories') {
+        const items = tasksState.get(ep.port) || [];
+        return { trajectorySummaries: Object.fromEntries(items.map(c => [c.id, {
+          status: c.state.runState.replace('RUN_STATE_', 'CASCADE_RUN_STATUS_'),
+        }])) };
+      }
+      if (method === 'CreateProject') { projects.set(data.project.id, data.project); return {}; }
+      if (method === 'ReadProject') return { project: projects.get(data.id) || { id: data.id, path: dir } };
+      throw new Error(method);
+    },
     async createConversation(endpoint, opts) {
       created.push({ endpoint, opts });
       return { id: `conv-${created.length}-0000`, annotations: { title: opts.title } };
@@ -79,10 +91,14 @@ test('dispatch_task auto-selects highest-quota idle clone, enforces workspace co
 
   // Workspace conflict blocks without useWorktree, succeeds with useWorktree.
   const ws = path.join(env.dir, 'repo');
+  fs.mkdirSync(ws);
+  env.tasksState.clear();
   guard.registerTask({ holderId: 'clone-2', label: '分身 2', conversationId: dispatched.conversationId, workspacePath: ws });
   const blocked = await tools.execute('dispatch_task', { cloneId: 'clone-1', prompt: 'Edit', workspacePath: ws });
-  assert.equal(blocked.ok, false);
-  assert.equal(blocked.conflict, true);
+  assert.equal(blocked.queued, true);
+  assert.match(blocked.reason, /目录/);
+  assert.equal(env.created.length, 1);
+  await tools.scheduler.act({ jobId: blocked.jobId, action: 'cancel' });
 
   let wtCalled = 0;
   const toolsWithWt = createBotTools({
@@ -94,6 +110,7 @@ test('dispatch_task auto-selects highest-quota idle clone, enforces workspace co
       ...guard,
       createWorktree: async ({ branchName, worktreeRoot }) => {
         wtCalled++;
+        fs.mkdirSync(path.join(worktreeRoot, branchName), { recursive: true });
         return { worktreePath: path.join(worktreeRoot, branchName), branchName };
       },
     },
@@ -102,6 +119,7 @@ test('dispatch_task auto-selects highest-quota idle clone, enforces workspace co
   assert.equal(isolated.ok, true);
   assert.equal(wtCalled, 1);
   assert.ok(isolated.worktreePath);
+  assert.ok(env.created.at(-1).opts.projectId);
 
   // Handoff reads transcript and dispatches to target clone.
   const handoff = await tools.execute('handoff_task', {
@@ -274,7 +292,7 @@ test('bot tools support focus_clone delegation and list_projects in desktop and 
   const dispRes = await engine.sendMessage({ text: '/dispatch auto Run smoke test' });
   assert.match(dispRes.reply, /已派发到/);
   const handoffRes = await engine.sendMessage({ text: '/handoff clone-1 conv-1234 clone-2 quota low' });
-  assert.match(handoffRes.reply, /已接力至 clone-2/);
+  assert.match(handoffRes.reply, /接力已排队/);
 });
 
 test('bot engine injects dispatch contextHint and persists compact toolTrace on assistant messages', async t => {
@@ -311,9 +329,9 @@ test('bot engine injects dispatch contextHint and persists compact toolTrace on 
   engine.setConfig({ connectionId: 'mock-conn' });
   await engine.sendMessage({
     text: '帮我派发构建检查',
-    contextHint: { targetCloneId: 'clone-2', projectId: 'proj-a', useWorktree: true },
+    contextHint: { targetCloneId: 'clone-2', projectId: 'proj-a', useWorktree: false },
   });
-  assert.match(capturedInputs[0], /^\[调度偏好: 目标=clone-2, 项目=proj-a, useWorktree=true\]/);
+  assert.match(capturedInputs[0], /^\[调度偏好: 目标=clone-2, 项目=proj-a\]/);
   const st = engine.getState();
   const assistantMsg = st.messages.findLast(m => m.role === 'assistant');
   assert.equal(assistantMsg.toolTrace.length, 1);
