@@ -317,6 +317,8 @@ test('workspace host places Clones & Bot as a full-width vertical row below AGY 
     append(...nodes) { nodes.forEach(n => { n.parentElement = this; this.children.push(n); }); syncNextSiblings(this.children); },
     insertBefore(node, before) {
       node.parentElement = navContainer;
+      const existing = navContainer.children.indexOf(node);
+      if (existing >= 0) navContainer.children.splice(existing, 1);
       const idx = before ? navContainer.children.indexOf(before) : -1;
       if (idx >= 0) navContainer.children.splice(idx, 0, node);
       else navContainer.children.push(node);
@@ -364,6 +366,20 @@ test('workspace host places Clones & Bot as a full-width vertical row below AGY 
   const navIdx = navContainer.children.indexOf(navWrap);
   assert.equal(navIdx, labIdx + 1, 'Clones & Bot row must sit immediately below AGY Lab row');
   assert.equal(navWrap.nextSibling, following);
+
+  // When Powertools moves sidebar-running-group ahead of workspace-nav, host yields instead of ping-ponging.
+  const runningGroup = { parentElement: navContainer, dataset: { agyPowertoolsRoot: 'sidebar-running-group' }, children: [] };
+  navContainer.children = [labRow, navWrap, runningGroup, following];
+  syncNextSiblings(navContainer.children);
+  featureCb({ enabled: true, supported: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(navContainer.children.map(c => c.dataset?.agyLabRoot || c.dataset?.agyPowertoolsRoot || 'following'), ['management', 'workspace-nav', 'sidebar-running-group', 'following']);
+  // Simulate Powertools inserting sidebar-running-group before workspace-nav.
+  navContainer.children = [labRow, runningGroup, navWrap, following];
+  syncNextSiblings(navContainer.children);
+  featureCb({ enabled: true, supported: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(navContainer.children.map(c => c.dataset?.agyLabRoot || c.dataset?.agyPowertoolsRoot || 'following'), ['management', 'sidebar-running-group', 'workspace-nav', 'following']);
 
   // Fallback when AGY Lab row is not present: walk up past horizontal Plugins row and insert under navContainer.
   featureCb({ enabled: false, supported: true });

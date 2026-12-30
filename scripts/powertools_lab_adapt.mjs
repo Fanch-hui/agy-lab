@@ -21,11 +21,17 @@ function patchUi(src, replaceOnce) {
 ${consumeRequestedTab}`,
     'native-ui.js Lab open-panel listener',
   );
-  return replaceOnce(
+  src = replaceOnce(
     src,
     '        disposed = true;',
     '        disposed = true; try { offLabOpenPanel?.(); } catch {}',
     'native-ui.js Lab open-panel cleanup',
+  );
+  return replaceOnce(
+    src,
+    '      const runningBefore = mgmtMount?.isConnected ? mgmtMount.nextSibling : navTarget?.before;',
+    '      let runningBefore = mgmtMount?.isConnected ? mgmtMount.nextSibling : navTarget?.before;\n      while (runningBefore?.dataset?.agyLabRoot) runningBefore = runningBefore.nextSibling;',
+    'native-ui.js skip Lab nav siblings before sidebar-running-group',
   );
 }
 

@@ -485,6 +485,7 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.match(clientSrc, /opts\?\.__labManualForce === true && globalThis\.__agyLabForceQuotaRefresh === true/);
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
   assert.match(uiSrc, /force && explicitManual && options\.labForceQuotaRefresh !== true\) \{[\s\S]*?tag: 'agy-lab-quota-cached'/);
+  assert.match(uiSrc, /let runningBefore = mgmtMount\?\.isConnected \? mgmtMount\.nextSibling : navTarget\?\.before;\s*while \(runningBefore\?\.dataset\?\.agyLabRoot\) runningBefore = runningBefore\.nextSibling;/);
   await t.test('uses newer native Google quota without misattributing a late response', () => {
     const sync = uiSrc.match(/    let lastNativeQuotaKey;[\s\S]+?(?=    async function loadQuotaHistory\(\))/)?.[0];
     assert.ok(sync);

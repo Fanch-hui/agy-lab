@@ -38,6 +38,7 @@
   let navWrap = null;
   let navButton = null;
   let navDot = null;
+  let placedBeforeRunningGroup = false;
   let railToggleBtn = null;
   let railToggleDot = null;
   let tasksToggleBtn = null;
@@ -140,6 +141,7 @@
     navWrap = null;
     navButton = null;
     navDot = null;
+    placedBeforeRunningGroup = false;
   }
 
   function isHorizontalRow(node) {
@@ -195,7 +197,26 @@
     const target = resolveSidebarTarget();
     if (!target) return;
     const { parent, before } = target;
-    if (before === navWrap || (navWrap.parentElement === parent && navWrap.nextSibling === before)) return;
+    const isBeforeRunningGroup = before?.dataset?.agyPowertoolsRoot === 'sidebar-running-group';
+    if (before === navWrap) {
+      if (navWrap.parentElement === parent && navWrap.nextSibling?.dataset?.agyPowertoolsRoot === 'sidebar-running-group') {
+        placedBeforeRunningGroup = true;
+      }
+      return;
+    }
+    if (navWrap.parentElement === parent && navWrap.nextSibling === before) {
+      if (isBeforeRunningGroup) placedBeforeRunningGroup = true;
+      return;
+    }
+    if (
+      isBeforeRunningGroup
+      && navWrap.parentElement === parent
+      && placedBeforeRunningGroup
+      && before.nextSibling === navWrap
+    ) {
+      return;
+    }
+    placedBeforeRunningGroup = isBeforeRunningGroup;
     parent.insertBefore(navWrap, before);
   }
 
