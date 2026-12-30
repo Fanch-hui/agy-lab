@@ -519,3 +519,69 @@ test('AGY Bot stays usable when multi-clone is disabled while clone-only tools a
   assert.deepEqual(events, []);
   assert.ok(polls >= 1, 'Master task polling still works when clones are OFF');
 });
+
+test('AGY Bot toggles clonesEnabled and manages Powertools settings with remote restrictions', async t => {
+  const env = makeFakeCloud(t);
+  const updatedSettings = [];
+  const updatedPowertools = [];
+  const labAdmin = {
+    getSettings: async () => ({
+      clonesFeature: { enabled: true, supported: true },
+      powertools: { available: true, enabled: true },
+      modelIdle: { minutes: 15 },
+    }),
+    updateSettings: async patch => {
+      updatedSettings.push(patch);
+      return { ok: true, updated: Object.keys(patch), settings: await labAdmin.getSettings() };
+    },
+    listModels: async () => ({ models: [] }),
+    configureModel: async args => ({ ok: true, model: { id: args.id } }),
+    switchMasterAccount: async ({ provider, account }) => ({ ok: true, provider, current: account }),
+    getPowertoolsSettings: async () => ({
+      available: true,
+      ready: true,
+      settings: { compact: true, sidebarRunningGroup: true, composerWorkingBeam: false },
+      allowedKeys: ['compact', 'sidebarRunningGroup', 'composerWorkingBeam'],
+    }),
+    updatePowertoolsSettings: async patch => {
+      updatedPowertools.push(patch);
+      return { ok: true, updated: Object.keys(patch || {}), settings: { compact: true, ...(patch || {}) } };
+    },
+  };
+  const tools = createBotTools({
+    masterDir: env.dir,
+    cloneManager: env.cloneManager,
+    googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient,
+    workspaceGuard: createWorkspaceGuard(),
+    labAdmin,
+    enabled: () => false,
+  });
+
+  const declNames = tools.getDeclarations('desktop').map(d => d.name);
+  assert.ok(declNames.includes('get_powertools_settings'));
+  assert.ok(declNames.includes('update_powertools_settings'));
+
+  const res1 = await tools.execute('update_lab_settings', { clonesEnabled: true });
+  assert.equal(res1.ok, true);
+  assert.deepEqual(updatedSettings, [{ clonesEnabled: true }]);
+
+  const pwRead = await tools.execute('get_powertools_settings', {});
+  assert.equal(pwRead.settings.sidebarRunningGroup, true);
+  const pwWrite = await tools.execute('update_powertools_settings', { settings: { composerWorkingBeam: true } });
+  assert.equal(pwWrite.ok, true);
+  assert.deepEqual(updatedPowertools, [{ composerWorkingBeam: true }]);
+
+  // Remote scope allows read-only Powertools settings but blocks mutation.
+  await tools.execute('get_powertools_settings', {}, { scope: 'remote' });
+  await assert.rejects(
+    () => tools.execute('update_powertools_settings', { settings: { compact: false } }, { scope: 'remote' }),
+    /不允许/,
+  );
+
+  // /settings slash command includes multi-clone and Powertools summary.
+  const engine = createBotEngine({ masterDir: env.dir, botTools: tools });
+  const reply = await engine.sendMessage({ text: '/settings' });
+  assert.match(reply.reply, /多窗口分身：开启/);
+  assert.match(reply.reply, /Powertools：开启/);
+});

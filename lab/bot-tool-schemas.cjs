@@ -6,7 +6,7 @@
 const REMOTE_ALLOWED_TOOLS = new Set([
   'job_report', 'manage_task', 'list_clones', 'list_projects', 'get_quota_overview', 'dispatch_task', 'list_tasks',
   'get_task_progress', 'handoff_task', 'sync_history', 'launch_clone', 'stop_clone',
-  'get_lab_settings', 'list_models', 'sync_clone_config',
+  'get_lab_settings', 'list_models', 'sync_clone_config', 'get_powertools_settings',
 ]);
 
 const CLONE_ONLY_TOOLS = new Set([
@@ -216,6 +216,7 @@ const TOOL_DECLARATIONS = [
           required: ['enabled'],
         },
         codexQuotaBridge: { type: 'boolean', description: 'Enable or disable Codex quota bridge.' },
+        clonesEnabled: { type: 'boolean', description: 'Enable or disable Multi-Clone Windows (default off).' },
       },
     },
   },
@@ -261,6 +262,25 @@ const TOOL_DECLARATIONS = [
         force: { type: 'boolean', description: 'Switch even if active context is large.' },
       },
       required: ['provider', 'account'],
+    },
+  },
+  {
+    name: 'get_powertools_settings',
+    description: 'Read current allowed Powertools UI/feature settings and list of configurable keys.',
+    parametersJsonSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'update_powertools_settings',
+    description: 'Update one or more safe Powertools UI/feature settings live (desktop only). Call get_powertools_settings first to inspect valid keys and current values.',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        settings: {
+          type: 'object',
+          description: 'Key-value map of Powertools settings to update (e.g. sidebarRunningGroup, composerWorkingBeam, userBubbleTint, compact, autoExpandThinking, autoCollapseMcpTools, officePreview).',
+        },
+      },
+      required: ['settings'],
     },
   },
 ];

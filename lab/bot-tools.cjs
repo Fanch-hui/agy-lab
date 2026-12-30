@@ -253,6 +253,8 @@ function createBotTools({
     list_models: async () => requireLabAdmin('listModels')(),
     configure_model: async args => requireLabAdmin('configureModel')(args),
     switch_master_account: async args => requireLabAdmin('switchMasterAccount')(args),
+    get_powertools_settings: async () => requireLabAdmin('getPowertoolsSettings')(),
+    update_powertools_settings: async ({ settings } = {}) => requireLabAdmin('updatePowertoolsSettings')(settings),
   };
 
   async function execute(name, args = {}, { scope = 'desktop' } = {}) {

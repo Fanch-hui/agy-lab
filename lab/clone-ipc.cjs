@@ -105,8 +105,7 @@ function createCloneStack({
     });
   }
 
-  register('clone-feature', () => featureState());
-  register('set-clone-feature', async enabled => {
+  async function setFeatureEnabled(enabled) {
     const next = Boolean(enabled);
     if (next && !featureSupported) {
       throw new Error('当前语言服务构建尚不支持分身凭据隔离。');
@@ -125,7 +124,10 @@ function createCloneStack({
     const state = featureState();
     broadcastUiEvent('agy-lab:clone-feature-changed', state);
     return state;
-  });
+  }
+
+  register('clone-feature', () => featureState());
+  register('set-clone-feature', setFeatureEnabled);
   register('clone-self', () => ({ isClone: false }));
   register('clone-state', () => (featureEnabled
     ? cloneManager.getState()
@@ -173,6 +175,8 @@ function createCloneStack({
     botEngine,
     botTools,
     botChannels,
+    getFeatureState: featureState,
+    setFeatureEnabled,
     async dispose() {
       featureEnabled = false;
       offBotEvent?.();

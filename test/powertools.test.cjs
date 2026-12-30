@@ -17,7 +17,12 @@ const {
   isEligibleContents,
   loopbackHttpsOrigin,
 } = require('../lab/powertools-electron.cjs');
-const { enablePowertools } = require('../lab/powertools.cjs');
+const {
+  BOT_POWERTOOLS_ALLOWED_KEYS,
+  enablePowertools,
+  filterPowertoolsSettings,
+  validatePowertoolsPatch,
+} = require('../lab/powertools.cjs');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const STAGED_POWERTOOLS = path.join(PROJECT_ROOT, 'build', 'source', 'agy-powertools');
@@ -486,6 +491,9 @@ async function checkBundledIsolation(t, stagedDir) {
   const uiSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-ui.js'), 'utf8');
   assert.match(uiSrc, /force && explicitManual && options\.labForceQuotaRefresh !== true\) \{[\s\S]*?tag: 'agy-lab-quota-cached'/);
   assert.match(uiSrc, /let runningBefore = mgmtMount\?\.isConnected \? mgmtMount\.nextSibling : navTarget\?\.before;\s*while \(runningBefore\?\.dataset\?\.agyLabRoot\) runningBefore = runningBefore\.nextSibling;/);
+  const hostSrc = fs.readFileSync(path.join(bundledDir, 'lib', 'native-host.mjs'), 'utf8');
+  assert.match(hostSrc, /stop\.getSettings = \(\) => settings\.get\(\);/);
+  assert.match(hostSrc, /stop\.updateSettings = async patch =>/);
   await t.test('uses newer native Google quota without misattributing a late response', () => {
     const sync = uiSrc.match(/    let lastNativeQuotaKey;[\s\S]+?(?=    async function loadQuotaHistory\(\))/)?.[0];
     assert.ok(sync);
@@ -1689,4 +1697,39 @@ test('bundled Powertools 2.20.21 includes approved new features within Lab risk 
   assert.ok(panels.includes('data-testid":"agy-project-link"') || panels.includes("'data-testid':'agy-project-link'"), 'About() must keep upstream project link');
   assert.ok(panels.includes("'data-testid':'agy-about-version'"), 'About() must keep upstream version display');
   assert.ok(panels.includes('Agy Powertools（MIT 许可）') && panels.includes('Agy Powertools (MIT License)'), 'About() must retain MIT license attribution');
+});
+
+test('powertools Bot settings allowlist permits safe UI keys and blocks disabled or risky keys', () => {
+  assert.ok(Array.isArray(BOT_POWERTOOLS_ALLOWED_KEYS) && BOT_POWERTOOLS_ALLOWED_KEYS.includes('sidebarRunningGroup'));
+  const raw = {
+    compact: true,
+    sidebarRunningGroup: true,
+    composerWorkingBeam: true,
+    userBubbleTint: false,
+    autoExpandThinking: true,
+    officePreview: false,
+    multiAccount: true,
+    proxyEnabled: true,
+    externalSubagents: true,
+    syncEnabled: true,
+    autoAllow: true,
+    localHtmlPreview: true,
+    webdavEnabled: true,
+    webdavUrl: 'https://secret.example/dav',
+    stageUpdates: true,
+    betaPromptEnhance: true,
+  };
+  const filtered = filterPowertoolsSettings(raw);
+  assert.equal(filtered.sidebarRunningGroup, true);
+  assert.equal(filtered.composerWorkingBeam, true);
+  assert.equal(filtered.compact, true);
+  for (const blocked of ['multiAccount', 'proxyEnabled', 'externalSubagents', 'syncEnabled', 'autoAllow', 'localHtmlPreview', 'webdavEnabled', 'webdavUrl', 'stageUpdates', 'betaPromptEnhance']) {
+    assert.equal(Object.hasOwn(filtered, blocked), false, `${blocked} must be stripped from filtered output`);
+    assert.throws(() => validatePowertoolsPatch({ [blocked]: true }), /不允许通过 Bot 修改/, `${blocked} must be rejected`);
+  }
+  assert.deepEqual(validatePowertoolsPatch({ sidebarRunningGroup: false, composerWorkingBeam: true }), {
+    sidebarRunningGroup: false,
+    composerWorkingBeam: true,
+  });
+  assert.throws(() => validatePowertoolsPatch({}), /未指定/);
 });

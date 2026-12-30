@@ -15,6 +15,49 @@ const googleQuotaDesktop = require('./google-quota-desktop.cjs');
 
 const POWERTOOLS_DIR = path.join(__dirname, 'powertools');
 
+const BOT_POWERTOOLS_ALLOWED_KEYS = Object.freeze([
+  'enabled', 'compact', 'customCssEnabled', 'customCssTheme', 'customFont', 'customFontWeight',
+  'animationFps', 'language', 'overviewRange', 'pricingMode', 'tokenUnit', 'currency',
+  'accountViewMode', 'accountQuotaWindow', 'hideClaudeQuota', 'accountPrivacyMode',
+  'userBubbleTint', 'userBubblePreset', 'userBubbleColor', 'userBubbleStrength',
+  'speedStats', 'composerIndicatorTone', 'composerIndicatorCompact', 'composerGitBar',
+  'composerHideVoiceButton', 'composerQuotaHalo', 'composerQuotaHaloWindow', 'composerQuotaHaloTone',
+  'composerWorkingBeam', 'composerWorkingBeamPalette', 'composerWorkingBeamSpeed', 'composerWorkingBeamThickness',
+  'sidebarRunningBeam', 'sidebarRunningBeamPalette', 'sidebarRunningBeamStyle', 'sidebarRunningBeamSpeed',
+  'sidebarHideNativeSpinner', 'sidebarRunningGroup', 'sidebarRunningGroupKeepUnread', 'sidebarRunningGroupKeepRead',
+  'sidebarFolderDrop', 'sidebarFolderDropPin', 'sidebarTitleContext', 'sidebarHideLocalMachine',
+  'sidebarProjectLimit', 'confirmArchive',
+  'timing', 'toolDetails', 'turnMeta', 'responseBranch', 'messageEdit', 'fileContextMenu',
+  'officePreview', 'progress', 'progressOrb', 'overviewQuota', 'overviewCodexQuota',
+  'titlebarQuickPanel', 'subagentTelemetry', 'keepTurnOutline', 'keepOverviewOpen', 'pinOverview',
+  'taskbarBadge', 'autoExpandThinking', 'autoCollapseMcpTools', 'autoCollapseMcpMode',
+  'pasteCollapse', 'pasteCollapseThreshold', 'sshCommandPaste',
+]);
+const BOT_POWERTOOLS_ALLOWED_SET = new Set(BOT_POWERTOOLS_ALLOWED_KEYS);
+
+function filterPowertoolsSettings(raw) {
+  if (!raw || typeof raw !== 'object') return {};
+  const out = {};
+  for (const key of BOT_POWERTOOLS_ALLOWED_KEYS) {
+    if (Object.hasOwn(raw, key)) out[key] = raw[key];
+  }
+  return out;
+}
+
+function validatePowertoolsPatch(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('请提供要修改的 Powertools 设置对象。');
+  }
+  const keys = Object.keys(patch);
+  if (!keys.length) throw new Error('未指定要修改的 Powertools 设置项。');
+  for (const key of keys) {
+    if (!BOT_POWERTOOLS_ALLOWED_SET.has(key)) {
+      throw new Error(`不允许通过 Bot 修改此 Powertools 设置：${key}`);
+    }
+  }
+  return { ...patch };
+}
+
 function readPrecomputedNames(filePath) {
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -295,11 +338,42 @@ function enablePowertools(app, session, ipcMain, options = {}) {
     bridge.dispose();
   });
 
-  return { bridge, ready: () => stopHost };
+  function getSettings() {
+    if (!stopHost) return { available: true, ready: false, settings: {}, allowedKeys: BOT_POWERTOOLS_ALLOWED_KEYS };
+    let raw = null;
+    try {
+      raw = stopHost.getSettings?.() || sshUsage?.settings?.get?.() || null;
+    } catch { /* ignore */ }
+    return {
+      available: true,
+      ready: Boolean(raw),
+      settings: raw ? filterPowertoolsSettings(raw) : {},
+      allowedKeys: BOT_POWERTOOLS_ALLOWED_KEYS,
+    };
+  }
+
+  async function updateSettings(patch) {
+    const safePatch = validatePowertoolsPatch(patch);
+    if (!stopHost) throw new Error('Powertools 尚未就绪，请稍后再试。');
+    if (typeof stopHost.updateSettings === 'function') {
+      const next = await stopHost.updateSettings(safePatch);
+      return { ok: true, updated: Object.keys(safePatch), settings: filterPowertoolsSettings(next) };
+    }
+    if (typeof sshUsage?.settings?.set === 'function') {
+      const next = sshUsage.settings.set(safePatch);
+      return { ok: true, updated: Object.keys(safePatch), settings: filterPowertoolsSettings(next), requiresRestart: true };
+    }
+    throw new Error('当前 Powertools 版本不支持在线修改设置。');
+  }
+
+  return { bridge, ready: () => stopHost, getSettings, updateSettings };
 }
 
 module.exports = {
   POWERTOOLS_DIR,
+  BOT_POWERTOOLS_ALLOWED_KEYS,
+  filterPowertoolsSettings,
+  validatePowertoolsPatch,
   buildIsolatedPaths,
   createDisabledAccountStubs,
   enablePowertools,

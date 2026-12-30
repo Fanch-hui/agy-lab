@@ -17,7 +17,8 @@ const menuActions = require('./menu-actions.cjs');
 const { storageWarning } = require('./linux-storage-warning.cjs');
 const proxy = require('./proxy-desktop.cjs').initProxy(app, session);
 const mcpImport = require('./mcp-import.cjs');
-const powertoolsEnabled = Boolean(require('./powertools.cjs').enablePowertools(app, session, ipcMain));
+const powertoolsRuntime = require('./powertools.cjs').enablePowertools(app, session, ipcMain) || null;
+const powertoolsEnabled = Boolean(powertoolsRuntime);
 const labShell = require('./lab-shell.cjs').createLabShell({
   app,
   session,
@@ -579,6 +580,10 @@ const labAdmin = {
       if (typeof snap?.codexEnabled === 'boolean') codexQuotaBridge = snap.codexEnabled;
     } catch { /* unavailable */ }
     return {
+      clonesFeature: cloneStack?.getFeatureState?.() || { enabled: false, supported: false },
+      powertools: powertoolsRuntime
+        ? { available: true, enabled: Boolean(powertoolsRuntime.getSettings?.()?.settings?.enabled) }
+        : { available: false, enabled: false },
       historyMode: { mode: history.readMode(userData), active: history.activeMode() },
       mcpSyncMode: mcpSync.getSyncState(userData),
       proxy: {
@@ -598,6 +603,11 @@ const labAdmin = {
     const userData = app.getPath('userData');
     const updated = [];
     let requiresRestart = false;
+    if (patch.clonesEnabled !== undefined) {
+      if (!cloneStack?.setFeatureEnabled) throw new Error('当前环境不支持多窗口分身。');
+      await cloneStack.setFeatureEnabled(Boolean(patch.clonesEnabled));
+      updated.push('clonesEnabled');
+    }
     if (patch.historyMode !== undefined) {
       history.writeMode(userData, patch.historyMode);
       updated.push('historyMode');
@@ -645,6 +655,15 @@ const labAdmin = {
   },
   listModels() {
     return { models: connections.describeConnections().map(sanitizePublicModel) };
+  },
+  getPowertoolsSettings() {
+    return powertoolsRuntime
+      ? powertoolsRuntime.getSettings()
+      : { available: false, ready: false, settings: {}, reason: '当前版本未启用 Powertools。' };
+  },
+  async updatePowertoolsSettings(patch) {
+    if (!powertoolsRuntime) throw new Error('当前版本未启用 Powertools。');
+    return await powertoolsRuntime.updateSettings(patch);
   },
   async configureModel(args = {}) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';

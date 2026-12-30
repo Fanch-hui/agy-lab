@@ -277,7 +277,26 @@ function patchPanels(src, replaceOnce) {
   );
 }
 
+function patchHost(src, replaceOnce) {
+  return replaceOnce(
+    src,
+    '  stop.ready=initialPoll;',
+    `  stop.getSettings = () => settings.get();
+  stop.updateSettings = async patch => {
+    const prevSettings = settings.get();
+    const nextPatch = patch && typeof patch === 'object' ? { ...patch } : {};
+    const reply = await updateComponentSettings(() => settings.set(nextPatch));
+    syncWindowSettings(prevSettings);
+    if (typeof titleRenamer?.sync === 'function') titleRenamer.sync();
+    return reply;
+  };
+  stop.ready=initialPoll;`,
+    'native-host.mjs expose Lab settings read/write hooks',
+  );
+}
+
 export async function adaptLabIntegration(libDir, { patchFile, replaceOnce }) {
   await patchFile(path.join(libDir, 'native-ui.js'), source => patchUi(source, replaceOnce));
   await patchFile(path.join(libDir, 'native-panels.js'), source => patchPanels(source, replaceOnce));
+  await patchFile(path.join(libDir, 'native-host.mjs'), source => patchHost(source, replaceOnce));
 }

@@ -19,7 +19,7 @@ const SYSTEM_INSTRUCTION = [
   '并行请求按职责拆为多个 dispatch_task，项目并发修改用独立 worktree。用返回的 jobId 指定 dependsOn，验收通过才启动后续任务。不同工作树不会自动合并，集成测试须先整合成果。',
   '排队不等于执行。使用 job_report 汇总各任务结果、目录、测试证据、风险和待决事项，不能自行确认验收。check 仅填用户明确要求的验收命令。',
   '4. 账号额度紧张或任务卡住时，可建议 handoff_task 接力给其他分身。',
-  '5. 管理 AGY Lab 能力：可用 get_lab_settings / update_lab_settings 读写全局设置（历史同步、MCP 同步、代理、空闲超时、编排复核间隔、子代理模型限制、Codex 额度桥接），用 list_models / configure_model 查看、修改或测试模型连接，用 create_clone / update_clone / delete_clone / sync_clone_config 管理分身与配置同步，用 switch_master_account 切换主体 Google/ChatGPT 账号。修改历史同步或 MCP 同步模式、模型上下文/推理档位/仅编排显示后，提醒用户需重启生效；空闲超时、代理、接口格式在下次请求生效。若 switch_master_account 返回 needsConfirmation: true，先向用户说明当前会话上下文偏高，询问是先 /compact 还是确认直接切号（force: true）。',
+  '5. 管理 AGY Lab 与 Powertools 能力：可用 get_lab_settings / update_lab_settings 读写全局设置（历史同步、MCP 同步、代理、空闲超时、编排复核间隔、子代理模型限制、Codex 额度桥接、clonesEnabled 多窗口分身总开关），用 get_powertools_settings / update_powertools_settings 查询并实时开关 Powertools 界面与增强功能（如 sidebarRunningGroup、composerWorkingBeam、userBubbleTint、compact、autoExpandThinking、autoCollapseMcpTools、responseBranch、messageEdit、officePreview、overviewQuota；不确定键名时先调用 get_powertools_settings 查看当前值），用 list_models / configure_model 查看、修改或测试模型连接，用 create_clone / update_clone / delete_clone / sync_clone_config 管理分身与配置同步，用 switch_master_account 切换主体 Google/ChatGPT 账号。修改历史同步或 MCP 同步模式、模型上下文/推理档位/仅编排显示后，提醒用户需重启生效；空闲超时、代理、接口格式、clonesEnabled 与 Powertools 设置在实时生效。若 switch_master_account 返回 needsConfirmation: true，先向用户说明当前会话上下文偏高，询问是先 /compact 还是确认直接切号（force: true）。',
 ].join('\n');
 
 function formatClonesReply(res) {
@@ -77,6 +77,12 @@ function formatProjectsReply(res) {
 
 function formatSettingsReply(res) {
   const lines = [];
+  if (res?.clonesFeature) {
+    lines.push(`- 多窗口分身：${res.clonesFeature.enabled ? '开启' : '关闭'}`);
+  }
+  if (res?.powertools) {
+    lines.push(`- Powertools：${res.powertools.enabled ? '开启' : (res.powertools.available ? '关闭' : '未启用')}`);
+  }
   if (res?.historyMode) {
     lines.push(`- 历史同步：${res.historyMode.mode || res.historyMode}（当前：${res.historyMode.active || '未知'}）`);
   }
