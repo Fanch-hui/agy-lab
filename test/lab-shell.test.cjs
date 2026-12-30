@@ -270,6 +270,22 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-tasks'));
   assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-channels'));
 
+  // Main conversation canvas renders before the collapsible right-side clones rail.
+  const grid = findNode(page, n => n.className === 'agy-lab-workspace-grid');
+  assert.ok(grid, 'workspace grid must mount');
+  const mainIdx = grid.children.findIndex(n => n.className === 'agy-lab-workspace-main');
+  const railIdx = grid.children.findIndex(n => n.className === 'agy-lab-workspace-rail');
+  assert.ok(mainIdx >= 0 && railIdx >= 0 && mainIdx < railIdx, 'main canvas must precede right rail');
+  const railToggle = findNode(page, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle');
+  assert.ok(railToggle, 'rail toggle button must mount in header');
+  const initialOpen = grid.dataset.railOpen;
+  railToggle.listeners.get('click')();
+  assert.equal(grid.dataset.railOpen, initialOpen === 'true' ? 'false' : 'true');
+  assert.equal(railToggle.attrs['aria-pressed'], grid.dataset.railOpen);
+  railToggle.listeners.get('click')();
+  assert.equal(grid.dataset.railOpen, initialOpen);
+  assert.equal(railToggle.attrs['aria-pressed'], initialOpen);
+
   // Open panel for 'bot' opens the workspace instead of standalone.
   sandbox.__agyLabWorkspace.closePage();
   openPanelCb({ tab: 'bot' });
@@ -1887,4 +1903,61 @@ test('ChatGPT account switch warns before switching when active conversation con
   await new Promise(setImmediate);
   assert.deepEqual(activated, ['acct-b']);
   assert.equal(guardEl.hidden, true);
+});
+
+test('Bot panel matches native conversation layout with floating composer, collapsible options, and Enter send', async t => {
+  const { sandbox, run, document } = rendererFixture();
+  run('lab-panel-bot.js');
+  const sent = [];
+  let cleared = 0;
+  const api = {
+    botState: async () => ({ config: { connectionId: 'c1' }, connections: [{ id: 'c1', name: 'deepseek' }], messages: [], events: [] }),
+    cloneProjects: async () => ({ projects: [] }),
+    botConfig: async patch => ({ config: patch, connections: [{ id: 'c1', name: 'deepseek' }], messages: [], events: [] }),
+    botSend: async (text, hint) => { sent.push({ text, hint }); return { reply: 'ok', toolTrace: [{ name: 'list_tasks', ok: true, cloneId: 'c1' }] }; },
+    botClear: async () => { cleared++; return { config: {}, connections: [], messages: [], events: [] }; },
+  };
+  const panel = sandbox.__agyLabUi.mountBotPanel(document.body, { api, lang: 'zh-CN' });
+  t.after(() => panel.destroy());
+  await new Promise(setImmediate);
+
+  const feed = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-feed');
+  assert.equal(feed.dataset.empty, 'true');
+  const input = findNode(document.body, n => n.tagName === 'textarea');
+  assert.ok(input, 'composer must use an auto-growing textarea');
+  const composerCard = findNode(document.body, n => n.className === 'agy-lab-bot-composer-card');
+  assert.ok(findNode(composerCard, n => n.tagName === 'select' && n.className.includes('agy-lab-bot-model')));
+  assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-target'));
+  assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-project'));
+  assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-bot-send'));
+
+  const optionsToggle = findNode(document.body, n => n.dataset?.testid === 'agy-lab-composer-options-toggle');
+  const optionsPanel = findNode(document.body, n => n.dataset?.testid === 'agy-lab-composer-options');
+  assert.equal(optionsPanel.hidden, true);
+  optionsToggle.listeners.get('click')();
+  assert.equal(optionsPanel.hidden, false);
+  const checkInput = findNode(optionsPanel, n => n.tagName === 'input' && n.className === 'agy-lab-input');
+  checkInput.value = 'npm test';
+  checkInput.listeners.get('input')();
+  assert.equal(optionsToggle.dataset.active, 'true');
+
+  const clearBtn = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-clear');
+  assert.equal(clearBtn.disabled, true);
+  input.value = '巡检一下';
+  let prevented = false;
+  input.listeners.get('keydown')({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].text, '巡检一下');
+  assert.equal(feed.dataset.empty, 'false');
+  assert.equal(clearBtn.disabled, false);
+  assert.ok(findNode(feed, n => n.className === 'agy-lab-bot-msg assistant'));
+  assert.ok(findNode(feed, n => n.className?.includes('agy-lab-bot-tool-pill')));
+
+  clearBtn.listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.equal(cleared, 1);
+  assert.equal(feed.dataset.empty, 'true');
 });

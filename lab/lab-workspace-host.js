@@ -18,16 +18,22 @@
   ];
   const CLOSE_ICON = ['M18 6L6 18', 'M6 6l12 12'];
   const SYNC_ICON = ['M21 12a9 9 0 0 1-15 6.7L3 16', 'M3 12a9 9 0 0 1 15-6.7L21 8', 'M3 21v-5h5', 'M21 3v5h-5'];
+  const RAIL_ICON = ['M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z', 'M15 3v18'];
 
   let featureEnabled = false;
   let open = false;
   let activeView = 'console';
   let clones = [];
   let runningCount = 0;
+  let railOpen = true;
+  let railPinned = false;
   let pageEl = null;
+  let gridEl = null;
   let navWrap = null;
   let navButton = null;
   let navDot = null;
+  let railToggleBtn = null;
+  let railToggleDot = null;
   let activeLeft = null;
   let activeRight = null;
   let layoutObserver = null;
@@ -82,6 +88,19 @@
     return { pane: null, rect: { top: 0, left: 0, width: window.innerWidth, height: window.innerHeight } };
   }
 
+  function syncRailState() {
+    if (!railPinned) {
+      const width = pageEl?.getBoundingClientRect?.().width || window.innerWidth || 1280;
+      railOpen = width >= 1040;
+    }
+    if (gridEl) gridEl.dataset.railOpen = String(railOpen);
+    if (railToggleBtn) {
+      railToggleBtn.setAttribute('aria-pressed', String(railOpen));
+      railToggleBtn.dataset.active = String(railOpen);
+    }
+    if (railToggleDot) railToggleDot.hidden = runningCount <= 0;
+  }
+
   function applyPageBounds() {
     if (!pageEl) return;
     const { rect } = findLayoutBounds();
@@ -89,6 +108,7 @@
     pageEl.style.left = `${Math.max(0, Math.round(rect.left))}px`;
     pageEl.style.width = `${Math.max(320, Math.round(rect.width))}px`;
     pageEl.style.height = `${Math.max(240, Math.round(rect.height))}px`;
+    if (open && !railPinned && gridEl) syncRailState();
   }
 
   function syncNavHighlight() {
@@ -165,6 +185,7 @@
   function updateRunningDot() {
     runningCount = clones.filter(c => c.running).length;
     if (navDot) navDot.hidden = runningCount <= 0;
+    if (railToggleDot) railToggleDot.hidden = runningCount <= 0;
   }
 
   function refreshCloneState() {
@@ -185,9 +206,9 @@
   function renderHeader(txt) {
     const tasksCount = clones.reduce((acc, c) => acc + (c.running ? 1 : 0), 0);
     const segItems = [
-      ['console', txt('控制台', 'Console')],
+      ['console', txt('对话', 'Chat')],
       ['tasks', txt('任务', 'Tasks') + (tasksCount ? ` (${tasksCount})` : '')],
-      ['channels', txt('通道与规则', 'Channels & Rules')],
+      ['channels', txt('通道', 'Channels')],
     ];
     const seg = el('nav', { className: 'agy-lab-seg', role: 'tablist' },
       ...segItems.map(([id, label]) => el('button', {
@@ -201,6 +222,17 @@
           renderBody();
         },
       }, label)));
+    railToggleDot = el('span', { className: 'agy-lab-rail-toggle-dot', hidden: runningCount <= 0, 'aria-hidden': 'true' });
+    railToggleBtn = btn(el('span', { className: 'agy-lab-rail-toggle-ico' }, svgIcon(RAIL_ICON, 14), railToggleDot), () => {
+      railPinned = true;
+      railOpen = !railOpen;
+      syncRailState();
+    }, 'ghost icon agy-lab-rail-toggle', {
+      title: txt('分身与额度', 'Clones & Quota'),
+      'aria-label': txt('分身与额度', 'Clones & Quota'),
+      'aria-pressed': String(railOpen),
+      dataset: { testid: 'agy-lab-ws-rail-toggle', active: String(railOpen) },
+    });
     const syncBtn = btn(svgIcon(SYNC_ICON, 14), () => {
       void api.cloneSyncHistory?.().then(() => refreshCloneState()).catch(() => {});
     }, 'ghost icon', { title: txt('同步历史与配置', 'Sync history & config'), 'aria-label': txt('同步', 'Sync') });
@@ -213,7 +245,7 @@
       el('div', { className: 'agy-lab-brand' },
         el('span', { className: 'agy-lab-brand-icon' }, svgIcon(WORKSPACE_ICON, 16)),
         txt('分身与 Bot', 'Clones & Bot')),
-      el('div', { className: 'agy-lab-toolbar' }, seg, syncBtn, closeBtn));
+      el('div', { className: 'agy-lab-toolbar' }, seg, railToggleBtn, syncBtn, closeBtn));
   }
 
   function renderBody() {
@@ -222,11 +254,13 @@
     renderedLang = lang;
     const txt = makeText(lang);
     unmountPanels();
-    const railSlot = el('aside', { className: 'agy-lab-workspace-rail' });
     const mainSlot = el('section', { className: 'agy-lab-workspace-main' });
-    const grid = el('div', { className: 'agy-lab-workspace-grid' }, railSlot, mainSlot);
+    const railSlot = el('aside', { className: 'agy-lab-workspace-rail' });
+    const grid = el('div', { className: 'agy-lab-workspace-grid', dataset: { railOpen: String(railOpen) } }, mainSlot, railSlot);
+    gridEl = grid;
 
     pageEl.replaceChildren(renderHeader(txt), grid);
+    syncRailState();
     activeLeft = ui.mountClonesPanel?.(railSlot, { api, lang }) || null;
     activeRight = ui.mountBotPanel?.(mainSlot, {
       api,
@@ -289,6 +323,10 @@
     layoutObserver = null;
     pageEl?.remove();
     pageEl = null;
+    gridEl = null;
+    railToggleBtn = null;
+    railToggleDot = null;
+    railPinned = false;
     syncNavHighlight();
   }
 

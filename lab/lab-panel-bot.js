@@ -1,11 +1,22 @@
 'use strict';
 
-// Master Bot workspace panel: 3 views (Console / Tasks / Channels) with model selection,
-// tool traces, workflow chips, rich dispatch composer, automation rules, and remote IM channels.
+// Master Bot workspace panel: 3 views (Console / Tasks / Channels) styled to match
+// AGY Lab's native conversation canvas with model selection, tool traces, quick chips,
+// a floating rounded composer, automation rules, and remote IM channels.
 (() => {
   const ui = globalThis.__agyLabUi;
   if (!ui) return;
-  const { el, btn, cleanError, makeText } = ui;
+  const { el, btn, cleanError, makeText, svgIcon } = ui;
+
+  const SEND_ICON = ['M12 19V5', 'M5 12l7-7 7 7'];
+  const SLIDERS_ICON = ['M4 21v-7', 'M4 10V3', 'M12 21v-9', 'M12 8V3', 'M20 21v-5', 'M20 12V3', 'M2 14h4', 'M10 8h4', 'M18 16h4'];
+  const TRASH_ICON = ['M3 6h18', 'M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6'];
+  const BOT_ICON = ['M12 3v3', 'M7 8h10a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-5a3 3 0 0 1 3-3z', 'M9 13h.01', 'M15 13h.01'];
+
+  function icon(paths, size = 14) {
+    if (typeof svgIcon === 'function') return svgIcon(paths, size);
+    return el('span', { 'aria-hidden': 'true' });
+  }
 
   function formatEventLine(event, txt) {
     const changes = {
@@ -42,94 +53,172 @@
     let channels = { channels: { telegram: {}, feishu: {} }, audit: [] };
     let projects = [];
     let tasksMount = null;
-    let drawerOpen = false;
+    let optionsOpen = false;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack agy-lab-bot-root', dataset: { testid: 'agy-lab-bot-section' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
 
     // Console view nodes
     const modelSelect = el('select', {
-      className: 'agy-lab-select agy-lab-bot-model',
+      className: 'agy-lab-composer-pill-select agy-lab-bot-model',
+      'aria-label': txt('Bot 模型', 'Bot model'),
+      title: txt('选择主控 Bot 使用的模型', 'Select model for Master Bot'),
       onChange: () => {
         const value = modelSelect.value || null;
         void api.botConfig({ connectionId: value }).then(next => { state = { ...state, ...next }; })
           .catch(error => { statusEl.textContent = cleanError(error); });
       },
     });
-    const clearBtn = btn(txt('清空', 'Clear'), () => {
+    const clearBtn = btn(icon(TRASH_ICON, 14), () => {
       void api.botClear().then(next => { state = next; renderConsole(); })
         .catch(error => { statusEl.textContent = cleanError(error); });
-    }, 'ghost');
-    const consoleBar = el('div', { className: 'agy-lab-console-bar' }, modelSelect, clearBtn);
+    }, 'ghost icon', {
+      title: txt('清空对话', 'Clear conversation'),
+      'aria-label': txt('清空对话', 'Clear conversation'),
+      dataset: { testid: 'agy-lab-bot-clear' },
+    });
     const feedEl = el('div', { className: 'agy-lab-bot-feed', dataset: { testid: 'agy-lab-bot-feed' } });
+    const feedScroll = el('div', { className: 'agy-lab-bot-scroll-stage' }, feedEl);
     const progressEl = el('div', { className: 'agy-lab-bot-progress', hidden: true, dataset: { testid: 'agy-lab-bot-progress' } });
 
-    const inputEl = el('input', {
-      type: 'text',
-      className: 'agy-lab-input agy-lab-bot-input',
-      placeholder: txt('告诉 Bot 要调度、查看或接力什么任务…', 'Ask Bot to dispatch, inspect, or hand off tasks…'),
+    const inputEl = el('textarea', {
+      rows: 1,
+      className: 'agy-lab-bot-input',
+      placeholder: txt('向主控 Bot 下达指令，或输入 /help…', 'Message Master Bot, or type /help…'),
+      onInput: () => resizeInput(),
       onKeydown: event => {
-        if (event.key === 'Enter' && !event.shiftKey) {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
           event.preventDefault();
           void handleSend();
         }
       },
     });
-    const sendBtn = btn(txt('发送', 'Send'), () => void handleSend(), 'primary');
+    function resizeInput() {
+      if (!inputEl.style) return;
+      inputEl.style.height = 'auto';
+      if (typeof inputEl.scrollHeight === 'number' && inputEl.scrollHeight > 0) {
+        inputEl.style.height = `${Math.min(160, Math.max(44, inputEl.scrollHeight))}px`;
+      }
+    }
+    const sendBtn = btn(icon(SEND_ICON, 15), () => void handleSend(), 'primary agy-lab-send-btn', {
+      title: txt('发送', 'Send'),
+      'aria-label': txt('发送', 'Send'),
+      dataset: { testid: 'agy-lab-bot-send' },
+    });
 
-    const targetSelect = el('select', { className: 'agy-lab-select agy-lab-composer-select', dataset: { testid: 'agy-lab-composer-target' } },
-      el('option', { value: 'auto' }, txt('自动选最优分身', 'Auto (best quota)')));
+    const targetSelect = el('select', {
+      className: 'agy-lab-composer-pill-select',
+      'aria-label': txt('目标分身', 'Target clone'),
+      dataset: { testid: 'agy-lab-composer-target' },
+    }, el('option', { value: 'auto' }, txt('自动分身', 'Auto clone')));
     const projectSelect = el('select', {
-      className: 'agy-lab-select agy-lab-composer-select',
+      className: 'agy-lab-composer-pill-select',
+      'aria-label': txt('项目', 'Project'),
       dataset: { testid: 'agy-lab-composer-project' },
       onChange: () => renderComposerOptions(),
-    }, el('option', { value: '' }, txt('项目（可选）', 'Project (optional)')));
+    }, el('option', { value: '' }, txt('项目', 'Project')));
+
     const worktreeBox = el('input', {
       type: 'checkbox',
       disabled: true,
-      onChange: () => renderComposerOptions(),
+      onChange: () => { syncOptionsIndicator(); },
     });
     const worktreeLabel = el('label', { className: 'agy-lab-check agy-lab-composer-wt' }, worktreeBox, el('span', null, 'Worktree'));
-    const directBtn = btn(txt('直派', 'Direct'), () => void handleDirectDispatch(), 'outline', {
-      title: txt('不经过模型，直接派发任务到目标分身', 'Dispatch directly without LLM'),
+    const checkInput = el('input', {
+      className: 'agy-lab-input',
+      placeholder: txt('验收命令，例如 npm test', 'Check, e.g. npm test'),
+      onInput: () => syncOptionsIndicator(),
     });
-    const checkInput = el('input', { className: 'agy-lab-input', placeholder: txt('验收命令，例如 npm test', 'Check, e.g. npm test') });
-    const transfer = el('input', { type: 'checkbox' });
+    const transfer = el('input', { type: 'checkbox', onChange: () => syncOptionsIndicator() });
     const dependencyList = el('div', { className: 'agy-lab-stack' });
     const dependencies = new Set();
+
     async function loadDependencies() {
       try {
         const { jobs = [] } = await api.botState();
         if (destroyed) return;
         dependencyList.replaceChildren(...jobs.filter(j => j.status !== 'cancelled').reverse().map(j => {
-          const box = el('input', { type: 'checkbox', checked: dependencies.has(j.id),
-            onChange: () => box.checked ? dependencies.add(j.id) : dependencies.delete(j.id) });
+          const box = el('input', {
+            type: 'checkbox',
+            checked: dependencies.has(j.id),
+            onChange: () => {
+              if (box.checked) dependencies.add(j.id);
+              else dependencies.delete(j.id);
+              syncOptionsIndicator();
+            },
+          });
           return el('label', { className: 'agy-lab-check' }, box, j.title);
         }));
       } catch (error) { statusEl.textContent = cleanError(error); }
     }
+
     const prereqs = el('details', { onToggle: () => { if (prereqs.open) void loadDependencies(); } },
       el('summary', null, txt('等待前置任务验收', 'Wait for prerequisite acceptance')), dependencyList);
-    const options = el('details', { className: 'agy-lab-composer-details' },
-      el('summary', null, txt('前置任务、验收与接力', 'Dependencies, checks & handoff')),
-      el('div', { className: 'agy-lab-composer-details-body' },
-        prereqs, checkInput, el('label', { className: 'agy-lab-check' }, transfer,
-          txt('额度耗尽且执行失败时自动接力一次', 'Transfer once after quota exhaustion and failure'))));
-    const composerCard = el('div', { className: 'agy-lab-bot-composer-card' },
-      el('div', { className: 'agy-lab-bot-composer' }, inputEl, sendBtn),
-      el('div', { className: 'agy-lab-composer-bar' }, targetSelect, projectSelect, worktreeLabel, el('span', { className: 'agy-lab-grow' }), directBtn), options);
-    const chipsEl = el('div', { className: 'agy-lab-bot-chips' });
-    for (const [label, cmd] of [
-      [txt('汇总', 'Report'), '/report'],
-      [txt('巡检', 'Status'), '/status'],
-      [txt('额度', 'Quota'), '/quota'],
-      [txt('任务', 'Tasks'), '/tasks'],
-      [txt('同步', 'Sync'), '/sync'],
-    ]) {
-      chipsEl.append(btn(label, () => { inputEl.value = cmd; void handleSend(); }, 'chip'));
+    const optionsPanel = el('div', { className: 'agy-lab-composer-options', hidden: true, dataset: { testid: 'agy-lab-composer-options' } },
+      el('div', { className: 'agy-lab-composer-opt-toggles' },
+        worktreeLabel,
+        el('label', { className: 'agy-lab-check agy-lab-composer-wt' }, transfer,
+          el('span', null, txt('额度耗尽失败自动接力一次', 'Auto-handoff once on quota exhaustion')))),
+      checkInput,
+      prereqs);
+    const optionsToggleBtn = btn(icon(SLIDERS_ICON, 14), () => {
+      optionsOpen = !optionsOpen;
+      syncOptionsIndicator();
+      if (optionsOpen && prereqs.open) void loadDependencies();
+    }, 'ghost icon agy-lab-composer-opt-btn', {
+      title: txt('前置任务、验收与接力', 'Dependencies, checks & handoff'),
+      'aria-label': txt('派发选项', 'Dispatch options'),
+      dataset: { testid: 'agy-lab-composer-options-toggle' },
+    });
+
+    function syncOptionsIndicator() {
+      const active = Boolean(
+        (projectSelect.value && worktreeBox.checked)
+        || transfer.checked
+        || checkInput.value.trim()
+        || dependencies.size > 0
+      );
+      optionsToggleBtn.dataset.active = String(active);
+      optionsToggleBtn.setAttribute('aria-expanded', String(optionsOpen));
+      optionsPanel.hidden = !optionsOpen;
     }
-    const consoleView = el('div', { className: 'agy-lab-stack agy-lab-bot-view' },
-      consoleBar, feedEl, chipsEl, progressEl, composerCard);
+
+    const directBtn = btn(txt('直派', 'Direct'), () => void handleDirectDispatch(), 'ghost agy-lab-direct-btn', {
+      title: txt('不经过模型，直接派发任务到目标分身', 'Dispatch directly without LLM'),
+    });
+
+    const composerFooter = el('div', { className: 'agy-lab-composer-footer' },
+      el('div', { className: 'agy-lab-composer-tools' }, modelSelect, targetSelect, projectSelect, optionsToggleBtn),
+      el('div', { className: 'agy-lab-composer-actions' }, clearBtn, directBtn, sendBtn));
+    const composerCard = el('div', { className: 'agy-lab-bot-composer-card' },
+      el('div', { className: 'agy-lab-bot-input-wrap' }, inputEl),
+      optionsPanel,
+      composerFooter);
+
+    function buildChips(variant) {
+      const list = [
+        [txt('汇总', 'Report'), '/report'],
+        [txt('巡检', 'Status'), '/status'],
+        [txt('额度', 'Quota'), '/quota'],
+        [txt('任务', 'Tasks'), '/tasks'],
+        [txt('同步', 'Sync'), '/sync'],
+      ];
+      return list.map(([label, cmd]) => btn(label, () => {
+        inputEl.value = cmd;
+        resizeInput();
+        void handleSend();
+      }, variant));
+    }
+
+    const emptyHeroEl = el('div', { className: 'agy-lab-bot-hero' },
+      el('div', { className: 'agy-lab-bot-hero-icon' }, icon(BOT_ICON, 20)),
+      el('h2', { className: 'agy-lab-bot-hero-title' }, txt('主控 Bot', 'Master Bot')),
+      el('div', { className: 'agy-lab-bot-hero-chips' }, ...buildChips('chip')));
+    const dockChipsEl = el('div', { className: 'agy-lab-bot-chips' }, ...buildChips('chip compact'));
+    const composerDock = el('div', { className: 'agy-lab-bot-dock' },
+      el('div', { className: 'agy-lab-bot-dock-inner' }, progressEl, dockChipsEl, composerCard));
+    const consoleView = el('div', { className: 'agy-lab-bot-view agy-lab-bot-console' },
+      feedScroll, composerDock);
 
     // Channels & automation view nodes
     const autoBox = el('input', {
@@ -205,16 +294,17 @@
       const clones = getClones().filter(c => c.running && c.connected);
       const prevTarget = targetSelect.value || 'auto';
       targetSelect.replaceChildren(
-        el('option', { value: 'auto' }, txt('自动选最优分身', 'Auto (best quota)')),
+        el('option', { value: 'auto' }, txt('自动分身', 'Auto clone')),
         ...clones.map(c => el('option', { value: c.id, selected: prevTarget === c.id }, c.name)),
       );
       const prevProj = projectSelect.value || '';
       projectSelect.replaceChildren(
-        el('option', { value: '' }, txt('项目（可选）', 'Project (optional)')),
+        el('option', { value: '' }, txt('项目', 'Project')),
         ...projects.map(p => el('option', { value: p.id, selected: prevProj === p.id }, p.name)),
       );
       worktreeBox.disabled = !projectSelect.value;
       if (!projectSelect.value) worktreeBox.checked = false;
+      syncOptionsIndicator();
     }
 
     function renderEvents() {
@@ -234,6 +324,7 @@
               `把 ${label} 上正在运行的任务接力给额度更充裕的空闲分身`,
               `Hand off the running task from ${label} to an idle clone with more quota`,
             );
+            resizeInput();
             if (view !== 'console') switchView('console');
             inputEl.focus();
           }, 'ghost'));
@@ -244,24 +335,44 @@
       }).filter(Boolean));
     }
 
+    function renderToolPill(t) {
+      const label = `${t.ok ? '✓' : '✗'} ${t.name}${t.cloneId ? ` · ${t.cloneId}` : ''}`;
+      if (t.cloneId && typeof api.cloneFocus === 'function') {
+        return el('button', {
+          type: 'button',
+          className: 'agy-lab-bot-tool-pill clickable',
+          dataset: { ok: String(Boolean(t.ok)) },
+          title: txt('聚焦分身', 'Focus clone'),
+          onClick: () => { void api.cloneFocus(t.cloneId).catch(() => {}); },
+        }, label);
+      }
+      return el('span', { className: 'agy-lab-bot-tool-pill', dataset: { ok: String(Boolean(t.ok)) } }, label);
+    }
+
     function renderConsole() {
-      const nodes = [];
-      for (const msg of (state.messages || [])) {
-        const cls = msg.role === 'user' ? 'agy-lab-bot-msg user' : 'agy-lab-bot-msg assistant';
-        const traceNodes = Array.isArray(msg.toolTrace) && msg.toolTrace.length
-          ? el('div', { className: 'agy-lab-bot-tool-trace' },
-              ...msg.toolTrace.map(t => el('span', { className: 'agy-lab-bot-tool-pill', dataset: { ok: String(Boolean(t.ok)) } },
-                `${t.ok ? '✓' : '✗'} ${t.name}${t.cloneId ? ` · ${t.cloneId}` : ''}`)))
-          : null;
-        nodes.push(el('div', { className: cls }, traceNodes, el('div', null, msg.text)));
+      const messages = state.messages || [];
+      const hasMessages = messages.length > 0;
+      clearBtn.disabled = !hasMessages;
+      if (!hasMessages) {
+        feedEl.dataset.empty = 'true';
+        feedEl.replaceChildren(emptyHeroEl);
+        dockChipsEl.hidden = true;
+        feedScroll.scrollTop = 0;
+        feedEl.scrollTop = 0;
+      } else {
+        feedEl.dataset.empty = 'false';
+        dockChipsEl.hidden = false;
+        const nodes = messages.map(msg => {
+          const cls = msg.role === 'user' ? 'agy-lab-bot-msg user' : 'agy-lab-bot-msg assistant';
+          const traceNodes = Array.isArray(msg.toolTrace) && msg.toolTrace.length
+            ? el('div', { className: 'agy-lab-bot-tool-trace' }, ...msg.toolTrace.map(renderToolPill))
+            : null;
+          return el('div', { className: cls }, traceNodes, el('div', null, msg.text));
+        });
+        feedEl.replaceChildren(...nodes);
+        feedScroll.scrollTop = feedScroll.scrollHeight;
+        feedEl.scrollTop = feedEl.scrollHeight;
       }
-      if (!nodes.length) {
-        nodes.push(el('div', { className: 'agy-lab-empty' }, txt(
-          '输入指令或点下方快捷按钮，用自然语言或直派调度分身。',
-          'Send an instruction or use quick chips below to coordinate clones.')));
-      }
-      feedEl.replaceChildren(...nodes);
-      feedEl.scrollTop = feedEl.scrollHeight;
       renderEvents();
     }
 
@@ -388,6 +499,7 @@
       directBtn.disabled = true;
       statusEl.textContent = txt('处理中…', 'Working…');
       inputEl.value = '';
+      resizeInput();
       setProgress(null);
       try {
         const contextHint = api.cloneDispatchTask ? {
@@ -439,6 +551,7 @@
           statusEl.textContent = res.error || txt('派发失败', 'Dispatch failed');
         } else {
           inputEl.value = '';
+          resizeInput();
           state.messages = [...(state.messages || []),
             { role: 'user', text: prompt, timestamp: new Date().toISOString() },
             { role: 'assistant', text: res.queued ? res.reason : txt(`已派发到 ${res.cloneName || res.cloneId}（会话 ${res.conversationId}）`, `Dispatched to ${res.cloneName || res.cloneId} (${res.conversationId})`), timestamp: new Date().toISOString() }];
