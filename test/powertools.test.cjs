@@ -1640,7 +1640,31 @@ test('bundled Powertools recognizes AGY Lab external models across overview, quo
     if (prevCliEnv === undefined) delete process.env.ANTIGRAVITY_CLI_DATA_DIR;
     else process.env.ANTIGRAVITY_CLI_DATA_DIR = prevCliEnv;
   });
-  usageDashboard(appDataDir, { force: true });
+  const archive = path.join(ptDataDir, 'usage-history-cache.json');
+  const request = {
+    id: 'shared', conversationId: 'original', timestampMs: Date.now(), retryErrors: [],
+    inputTokens: 10, cacheReadTokens: 20, outputTokens: 5, source: 'app',
+  };
+  const files = {};
+  for (const conversationId of ['original', 'branch']) {
+    const file = path.join(appDataDir, 'conversations', conversationId + '.db');
+    fs.writeFileSync(file, '');
+    files[path.basename(file)] = {
+      stamp: `${fs.statSync(file).mtimeMs}:0|`, events: [{ ...request, conversationId }],
+    };
+  }
+  fs.writeFileSync(path.join(ptDataDir, 'db-events-cache.json'), JSON.stringify({ version: 4, files }));
+  const old = { ...request, conversationId: 'deleted' };
+  const distinct = { ...old, id: 'distinct' };
+  fs.writeFileSync(archive, JSON.stringify([old, distinct, { ...distinct, conversationId: 'copy' }]));
+  const dashboard = usageDashboard(appDataDir);
+  assert.equal(dashboard.totalRequests, 2);
+  assert.equal(dashboard.days[0].tokens, 70);
+  const saved = JSON.parse(fs.readFileSync(archive, 'utf8'));
+  assert.deepEqual(saved.map(r => r.id), ['shared', 'distinct']);
+  assert.ok(['original', 'branch'].includes(saved[0].conversationId), 'live request wins over old archive');
+  assert.equal(saved[0].conversationId, dashboard.requests[0].conversationId);
+  assert.equal(usageDashboard(appDataDir, { force: true }).totalRequests, 2);
   assert.equal(fs.existsSync(path.join(appDataDir, 'plugin_data', 'agy-powertools')), false, 'analytics must not write into pruned plugin_data/');
   assert.equal(fs.existsSync(path.join(externalCliDir, 'plugin_data')), false, 'analytics must not scan or write external ANTIGRAVITY_CLI_DATA_DIR');
 

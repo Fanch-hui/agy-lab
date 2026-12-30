@@ -253,6 +253,18 @@ function usageCacheDir(entry, primaryDir) {`, 'analytics.mjs Lab cache directory
       src = replaceOnce(src, `${prefix}join(dataDir, 'plugin_data', 'agy-powertools')`,
         `${prefix}powertoolsCacheDir(dataDir)`, `analytics.mjs ${name} cache directory`);
     }
+    // Match the dashboard's first-request-wins rule before the Lab archive cap.
+    src = replaceOnce(src,
+      '  const records = liveEvents.filter(r => r.timestampMs >= cutoff).concat(mergedArchived)',
+      `  const archiveById = new Map();
+  for (const events of [liveEvents, mergedArchived]) {
+    for (const event of events) {
+      if (event.timestampMs >= cutoff && !archiveById.has(event.id)) {
+        archiveById.set(event.id, event);
+      }
+    }
+  }
+  const records = [...archiveById.values()]`, 'analytics.mjs Lab archive request identity');
     return replaceOnce(src, "  const directory = join(dataDir, 'plugin_data', 'agy-powertools');",
       '  const directory = powertoolsCacheDir(dataDir);', 'analytics.mjs archive cache directory');
   });
