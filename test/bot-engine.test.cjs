@@ -716,9 +716,13 @@ test('auto-selects first available model unless user explicitly chooses commands
 
   // Restart preserves explicit commands-only preference.
   assert.equal(make().getState().config.connectionId, null);
-  // Removed connection id falls back to first available connection.
+  // Removed explicit connection id must not silently switch billing source.
   engine.setConfig({ connectionId: 'missing-id' });
-  assert.equal(engine.getState().config.connectionId, 'c-first');
+  assert.equal(engine.getState().config.connectionId, null);
+  assert.equal(engine.getState().config.connectionUnavailable, true);
+  const unavailable = await engine.sendMessage({ text: 'hello missing' });
+  assert.match(unavailable.reply, /连接不可用/);
+  assert.equal(used.length, 1);
 });
 
 test('manages multi-session desktop conversations, migrates legacy history, and preserves remote thread isolation', async t => {

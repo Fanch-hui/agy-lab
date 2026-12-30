@@ -1,6 +1,7 @@
 """Patch the copied language server's bundled renderer at build time."""
 
 import mmap
+import os
 import re
 import shutil
 import struct
@@ -17,13 +18,18 @@ from renderer_subagents import patch_subagent_models
 from renderer_roles import IDENT, patch_source as patch_orchestrator, replace_one
 
 
-def inject_powertools_scope_bridge(source):
+def inject_powertools_scope_bridge(source, *, bot_preview=False):
     node = shutil.which("node")
     if not node:
         raise RuntimeError("Node.js is required to build the Powertools renderer bridge")
+    env = os.environ.copy()
+    if bot_preview:
+        env["AGY_LAB_BOT_NATIVE_PREVIEW"] = "1"
+    else:
+        env.pop("AGY_LAB_BOT_NATIVE_PREVIEW", None)
     result = subprocess.run(
         [node, str(Path(__file__).with_name("powertools_scope_bridge.mjs"))],
-        input=source.encode("utf-8"), capture_output=True,
+        input=source.encode("utf-8"), capture_output=True, env=env,
     )
     if result.returncode:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
@@ -31,7 +37,7 @@ def inject_powertools_scope_bridge(source):
     return result.stdout.decode("utf-8")
 
 
-def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False, compact_model_labels=False):
+def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False, compact_model_labels=False, bot_preview=False):
     source = patch_orchestrator(source)
     if compact_model_labels:
         source = patch_model_labels(source)
@@ -51,7 +57,9 @@ def patch_source(source, *, powertools_scope_bridge=False, local_gemini=False, c
             r'{asChild:!0,openOnHover:!0,delay:80,closeDelay:150}\2',
             "context and quota indicator hover",
         )
-    return inject_powertools_scope_bridge(source) if powertools_scope_bridge else source
+    return inject_powertools_scope_bridge(
+        source, bot_preview=bool(bot_preview),
+    ) if powertools_scope_bridge else source
 
 
 def _renderer_archive(binary):
@@ -197,6 +205,10 @@ def patch_renderer(binary_path, *, version=None, powertools_scope_bridge=False, 
             patched = patch_source(
                 source, powertools_scope_bridge=powertools_scope_bridge,
                 local_gemini=local_gemini, compact_model_labels=supported_desktop,
+                bot_preview=(
+                    powertools_scope_bridge and version == "2.43.1"
+                    and os.environ.get("AGY_LAB_BOT_NATIVE_PREVIEW") == "1"
+                ),
             )
             updated = patched.encode("utf-8")
             compressed = compress_renderer(updated, size)

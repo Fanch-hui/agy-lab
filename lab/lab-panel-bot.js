@@ -69,7 +69,7 @@
     modelMenu.element.dataset.testid = 'agy-lab-bot-model-menu';
 
     const clearBtn = btn(icon(TRASH_ICON, 14), () => {
-      void api.botClear().then(next => { if (next) state = next; else state.messages = []; renderChat(); })
+      void api.botClear(state.activeSessionId).then(next => { if (next) state = next; else state.messages = []; renderChat(); })
         .catch(error => { statusEl.textContent = cleanError(error); });
     }, 'ghost icon', {
       title: txt('清空对话', 'Clear conversation'),
@@ -498,7 +498,11 @@
     }
 
     async function handleStop() {
-      try { await api.botAbort?.(); } catch { /* ignore */ }
+      const reqId = activeRequestId || undefined;
+      const sid = state.activeSessionId || undefined;
+      try {
+        await api.botAbort?.(reqId ? { ...(sid ? { sessionId: sid } : {}), requestId: reqId } : undefined);
+      } catch { /* ignore */ }
     }
 
     async function handleSend() {
@@ -569,25 +573,29 @@
 
     const offEvent = api.onBotEvent?.(event => {
       if (!event || destroyed) return;
-      if (sending && event.type === 'tool_call') { setProgress({ kind: 'tool_call', name: event.name }); return; }
-      if (sending && event.type === 'tool_result') { setProgress({ kind: 'tool_result', name: event.name, ok: event.ok }); return; }
+      if (String(event.type || '').startsWith('task_') || event.type === 'quota_alert') {
+        state.events = [...(state.events || []), event];
+        renderAlerts();
+        return;
+      }
+      if (event.source !== 'bot' || event.channel !== 'desktop') return;
+      const matches = Boolean(sending && activeRequestId && event.requestId === activeRequestId
+        && (!event.sessionId || event.sessionId === state.activeSessionId));
+      if (matches && event.type === 'tool_call') { setProgress({ kind: 'tool_call', name: event.name }); return; }
+      if (matches && event.type === 'tool_result') { setProgress({ kind: 'tool_result', name: event.name, ok: event.ok }); return; }
       if (event.type === 'stream_delta') {
-        if (!activeRequestId || event.requestId === activeRequestId) {
+        if (matches) {
           streamingText += String(event.delta || '');
           renderChat();
         }
         return;
       }
       if (event.type === 'stream_reset') {
-        if (!activeRequestId || event.requestId === activeRequestId) {
+        if (matches) {
           streamingText = '';
           renderChat();
         }
         return;
-      }
-      if (String(event.type || '').startsWith('task_') || event.type === 'quota_alert') {
-        state.events = [...(state.events || []), event];
-        renderAlerts();
       }
     }) || null;
     const offChannels = api.onBotChannelsChange?.(() => { if (view === 'settings') void refreshChannels(); }) || null;

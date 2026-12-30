@@ -55,7 +55,9 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     'lab-panel-bot-tasks.js',
     'lab-panel-bot.js',
     'lab-workspace-native-views.js',
+    'lab-workspace-bot-state.js',
     'lab-workspace-native-chat.js',
+    'lab-workspace-native-conversation.js',
     'lab-workspace-native.js',
     'lab-workspace-host.js',
     'lab-panel-popover.js',
@@ -2048,7 +2050,9 @@ test('Native workspace mounts AGY native React bindings cleanly when available',
     markdown: dummy, k0: dummy,
   };
   run('lab-workspace-native-views.js');
+  run('lab-workspace-bot-state.js');
   run('lab-workspace-native-chat.js');
+  run('lab-workspace-native-conversation.js');
   run('lab-workspace-native.js');
   assert.equal(sandbox.__agyLabUi.canUseNativeWorkspace(), true);
 
@@ -2232,11 +2236,11 @@ test('Bot panel supports optimistic messages, streaming, stop, sessions, proacti
   assert.equal(aborted, 1);
 
   assert.ok(sentOpts?.requestId);
-  onBotEvent({ type: 'stream_delta', requestId: sentOpts.requestId, delta: '正在处理' });
+  onBotEvent({ type: 'stream_delta', source: 'bot', channel: 'desktop', sessionId: 's2', requestId: sentOpts.requestId, delta: '正在处理' });
   const streamNode = findNode(feed, n => n.dataset?.testid === 'agy-lab-bot-streaming');
   assert.ok(streamNode);
   assert.match(streamNode.textContent, /正在处理/);
-  onBotEvent({ type: 'stream_reset', requestId: sentOpts.requestId });
+  onBotEvent({ type: 'stream_reset', source: 'bot', channel: 'desktop', sessionId: 's2', requestId: sentOpts.requestId });
   assert.equal(findNode(feed, n => n.dataset?.testid === 'agy-lab-bot-streaming'), undefined);
 
   resolveSend({
@@ -2272,7 +2276,9 @@ test('Native workspace views render session picker, alert strip, and rich tool t
   };
   run('lab-panel-core.js');
   run('lab-workspace-native-views.js');
+  run('lab-workspace-bot-state.js');
   run('lab-workspace-native-chat.js');
+  run('lab-workspace-native-conversation.js');
   run('lab-workspace-native.js');
   const views = sandbox.__agyLabUi.createNativeWorkspaceViews({
     R: sandbox.React, h: sandbox.React.createElement, B: sandbox.__agyNativeBindings,
@@ -2350,7 +2356,9 @@ test('Native workspace recognizes React.forwardRef/memo AGY components and reuse
   sandbox.__agyNativeBindings = native;
   run('lab-panel-core.js');
   run('lab-workspace-native-views.js');
+  run('lab-workspace-bot-state.js');
   run('lab-workspace-native-chat.js');
+  run('lab-workspace-native-conversation.js');
   run('lab-workspace-native.js');
 
   assert.equal(sandbox.__agyLabUi.canUseNativeWorkspace(), true, 'must accept React.forwardRef and React.memo component objects');

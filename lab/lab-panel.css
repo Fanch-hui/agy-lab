@@ -950,6 +950,16 @@
   overflow: hidden;
   background: var(--lab-bg);
 }
+.agy-lab-bot-native-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.agy-lab-bot-native-host > div {
+  flex: 1 1 auto;
+  min-height: 0;
+}
 .agy-lab-workspace-grid {
   position: relative;
   display: grid;

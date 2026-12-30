@@ -163,10 +163,11 @@ function createCloneStack({
   register('bot-config', patch => botEngine.setConfig(patch || {}));
   register('bot-send', ({ text, contextHint, sessionId, requestId } = {}) => botEngine.sendMessage({
     text, channel: 'desktop', senderId: 'local', contextHint: contextHint || null,
-    sessionId: sessionId || null, requestId: requestId || null,
+    sessionId: sessionId === undefined ? null : sessionId,
+    requestId: requestId || null,
   }));
-  register('bot-abort', () => botEngine.abort());
-  register('bot-clear', () => botEngine.clearHistory());
+  register('bot-abort', (...args) => botEngine.abort(args.length ? args[0] : undefined));
+  register('bot-clear', sessionId => botEngine.clearHistory(sessionId === undefined ? null : sessionId));
   register('bot-new-session', title => botEngine.createSession(title || ''));
   register('bot-switch-session', sessionId => botEngine.switchSession(sessionId));
   register('bot-delete-session', sessionId => botEngine.deleteSession(sessionId));

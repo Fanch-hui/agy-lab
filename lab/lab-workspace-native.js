@@ -53,7 +53,7 @@
         }
         return null;
       }
-      componentDidCatch() {}
+      componentDidCatch(error) { try { this.props.onError?.(error); } catch { /* ignore */ } }
       render() {
         if (this.state.failed) return this.props.fallback();
         return this.props.children;
@@ -66,6 +66,9 @@
     } = views;
 
     const ChatView = ui.createNativeChat({ R, B, Icon, ErrorBoundary, isReactComponent, NativeMenuSelect, ToolTraceBlock });
+    const NativeBotConversation = ui.createNativeBotConversation?.({
+      R, h, B, Icon, isReactComponent, ErrorBoundary, NativeMenuSelect, ToolTraceBlock,
+    }) || null;
 
     function normalizeView(v) {
       if (v === 'tasks') return 'tasks';
@@ -85,13 +88,27 @@
       const [clonesState, setClonesState] = R.useState({ supported: true, clones: [], accounts: [] });
       const [quotaMap, setQuotaMap] = R.useState(() => new Map());
       const [subscriptions, setSubscriptions] = R.useState([]);
-      const [botState, setBotState] = R.useState({ config: { connectionId: '' }, connections: [], messages: [], events: [] });
-      const [sending, setSending] = R.useState(false);
-      const [pendingUserText, setPendingUserText] = R.useState('');
-      const [streamingText, setStreamingText] = R.useState('');
-      const [liveStep, setLiveStep] = R.useState(null);
-      const [errorMsg, setErrorMsg] = R.useState('');
-      const activeRequestIdRef = R.useRef('');
+      const controllerRef = R.useRef(null);
+      if (!controllerRef.current) {
+        controllerRef.current = ui.createBotWorkspaceController({
+          api,
+          onSnapshot: next => setSessionSnapshot(next),
+        });
+      }
+      const controller = controllerRef.current;
+      const [sessionSnapshot, setSessionSnapshot] = R.useState(() => controller.getSnapshot());
+      const [nativeFailed, setNativeFailed] = R.useState(false);
+      const botState = sessionSnapshot.state || {
+        config: { connectionId: '' }, connections: [], messages: [], sessions: [], events: [], revision: 0,
+      };
+      const sending = Boolean(sessionSnapshot.sending);
+      const activeSessionId = sessionSnapshot.activeSessionId || botState.activeSessionId || '';
+      const activeDraft = controller.getDraft(activeSessionId);
+      const nativeAvailable = Boolean(
+        NativeBotConversation
+        && ui.canUseNativeBotConversation?.()
+        && !nativeFailed
+      );
 
       R.useEffect(() => {
         setViewExternal = setView;
@@ -137,126 +154,23 @@
         } catch { /* ignore */ }
       }, []);
 
-      const refreshBot = R.useCallback(async () => {
-        try {
-          const next = await api.botState();
-          if (next) setBotState(next);
-        } catch (error) { setErrorMsg(cleanError(error)); }
-      }, []);
+      R.useEffect(() => {
+        void controller.start();
+        return () => { controller.dispose(); };
+      }, [controller]);
 
       R.useEffect(() => {
         if (clonesOn) void refreshClones();
         else onRunningCount?.(0);
         void refreshSubscriptions();
-        void refreshBot();
         const offs = [
           api.onCloneFeatureChange?.(st => setClonesOn(Boolean(st?.enabled))),
           api.onClonesChange?.(() => { if (clonesOn) void refreshClones(); }),
           api.onCloneHistoryChange?.(() => { if (clonesOn) void refreshClones(); }),
           api.onSiwcQuotaChange?.(() => void refreshSubscriptions()),
-          api.onBotEvent?.(ev => {
-            if (!ev) return;
-            if (ev.type === 'tool_call') setLiveStep({ kind: 'tool_call', name: ev.name });
-            else if (ev.type === 'tool_result') setLiveStep({ kind: 'tool_result', name: ev.name, ok: ev.ok });
-            else if (ev.type === 'stream_delta') {
-              if (!activeRequestIdRef.current || ev.requestId === activeRequestIdRef.current) {
-                setStreamingText(prev => prev + String(ev.delta || ''));
-              }
-            } else if (ev.type === 'stream_reset') {
-              if (!activeRequestIdRef.current || ev.requestId === activeRequestIdRef.current) setStreamingText('');
-            } else if (String(ev.type || '').startsWith('task_') || ev.type === 'quota_alert') {
-              setBotState(prev => ({ ...prev, events: [...(prev.events || []), ev] }));
-            }
-          }),
         ];
         return () => { for (const off of offs) { try { off?.(); } catch { /* ignore */ } } };
-      }, [clonesOn, refreshClones, refreshSubscriptions, refreshBot]);
-
-      async function handleSend(text) {
-        if (sending) return;
-        const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-        const sessionId = botState.activeSessionId || '';
-        activeRequestIdRef.current = requestId;
-        setSending(true);
-        setErrorMsg('');
-        setLiveStep(null);
-        setPendingUserText(text);
-        setStreamingText('');
-        try {
-          const result = await api.botSend(text, undefined, {
-            ...(sessionId ? { sessionId } : {}),
-            requestId,
-          });
-          const now = new Date().toISOString();
-          setBotState(prev => {
-            const activeId = prev.activeSessionId || sessionId;
-            const nextSessions = Array.isArray(prev.sessions)
-              ? prev.sessions.map(s => {
-                  if (s.id !== activeId) return s;
-                  const needsTitle = !s.title || s.title === '新对话' || s.title === '默认对话';
-                  const nextTitle = needsTitle ? (text.replace(/\s+/g, ' ').trim().slice(0, 26) || s.title) : s.title;
-                  return { ...s, title: nextTitle, updatedAt: now };
-                })
-              : prev.sessions;
-            return {
-              ...prev,
-              sessions: nextSessions,
-              messages: [
-                ...(prev.messages || []),
-                { role: 'user', text, timestamp: now },
-                {
-                  role: 'assistant',
-                  text: result?.reply || '',
-                  timestamp: now,
-                  ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}),
-                },
-              ],
-            };
-          });
-        } catch (error) {
-          setErrorMsg(cleanError(error));
-        } finally {
-          activeRequestIdRef.current = '';
-          setPendingUserText('');
-          setStreamingText('');
-          setSending(false);
-          setLiveStep(null);
-        }
-      }
-
-      async function handleStop() {
-        try { await api.botAbort?.(); } catch { /* ignore */ }
-      }
-
-      async function handleClear() {
-        try {
-          const next = await api.botClear();
-          if (next) setBotState(next);
-          else setBotState(prev => ({ ...prev, messages: [] }));
-        } catch (error) { setErrorMsg(cleanError(error)); }
-      }
-
-      async function handleNewSession() {
-        if (sending) return;
-        try {
-          const next = await api.botNewSession?.();
-          if (next) setBotState(next);
-        } catch (error) { setErrorMsg(cleanError(error)); }
-      }
-
-      function handleDismissEvents() {
-        setBotState(prev => ({
-          ...prev,
-          events: (prev.events || []).filter(ev => !(ev && (ev.type === 'quota_alert' || String(ev.type || '').startsWith('task_')))),
-        }));
-      }
-
-      async function handleModelChange(value) {
-        try {
-          const next = await api.botConfig({ connectionId: value || null });
-          if (next) setBotState(next);
-        } catch (error) { setErrorMsg(cleanError(error)); }
-      }
+      }, [clonesOn, refreshClones, refreshSubscriptions]);
 
       const runningCount = clonesOn ? (clonesState.clones || []).filter(c => c.running).length : 0;
       const headerBtns = [
@@ -292,10 +206,12 @@
                   h(SessionPicker, {
                     disabled: sending,
                     sessions: botState.sessions || [],
-                    activeSessionId: botState.activeSessionId || '',
+                    activeSessionId,
                     api,
                     txt,
-                    onRefresh: next => { if (next) setBotState(next); },
+                    onSwitch: id => controller.switchSession(id),
+                    onDelete: id => controller.deleteSession(id),
+                    onRefresh: next => { if (next) controller.replaceState(next); },
                   }),
                   h(Uy, {
                     variant: 'ghost', size: 'icon', type: 'button',
@@ -303,8 +219,17 @@
                     'aria-label': txt('新建对话', 'New chat'),
                     'data-testid': 'agy-lab-bot-new-session',
                     disabled: sending,
-                    onClick: () => void handleNewSession(),
-                  }, Icon('add', 15)))
+                    onClick: () => void controller.newSession(),
+                  }, Icon('add', 15)),
+                  nativeAvailable && (sessionSnapshot.messages || []).length > 0 && !sending
+                    ? h(Uy, {
+                        variant: 'ghost', size: 'icon', type: 'button',
+                        tooltip: txt('清空对话', 'Clear conversation'),
+                        'aria-label': txt('清空对话', 'Clear conversation'),
+                        'data-testid': 'agy-lab-bot-header-clear',
+                        onClick: () => void controller.clearCurrent(),
+                      }, Icon('delete', 15))
+                    : null)
               : null),
           h('div', { className: 'agy-lab-header-actions' },
             ...headerBtns.map(btn => h('span', { key: btn.key, className: 'agy-lab-hdr-btn-wrap' },
@@ -318,26 +243,48 @@
         h('div', { className: 'agy-lab-ws-body' },
           h('div', { className: 'agy-lab-ws-main' },
             view === 'chat' && AlertStrip
-              ? h(AlertStrip, { api, txt, events: botState.events || [], onDismiss: handleDismissEvents })
+              ? h(AlertStrip, { api, txt, events: sessionSnapshot.events || [], onDismiss: () => void controller.dismissEvents() })
               : null,
-            view === 'chat' ? h(ChatView, {
-              key: botState.activeSessionId || 'default',
-              api,
-              txt,
-              messages: botState.messages || [],
-              pendingUserText,
-              streamingText,
-              sending,
-              liveStep,
-              errorMsg,
-              modelValue: botState.config?.connectionId || '',
-              connections: botState.connections || [],
-              clonesEnabled: clonesOn,
-              onModelChange: value => void handleModelChange(value),
-              onSend: text => void handleSend(text),
-              onStop: () => void handleStop(),
-              onClear: () => void handleClear(),
-            }) : null,
+            view === 'chat' ? (() => {
+              const errorMsg = sessionSnapshot.errorMsg
+                && (!sessionSnapshot.errorSessionId || sessionSnapshot.errorSessionId === activeSessionId)
+                ? sessionSnapshot.errorMsg : '';
+              const restoreNonce = sessionSnapshot.restoreDraft?.nonce || 0;
+              const chatNode = h(ChatView, {
+                key: `${activeSessionId || 'default'}:${restoreNonce}`,
+                api,
+                txt,
+                messages: botState.messages || [],
+                pendingUserText: sessionSnapshot.pendingUserText || '',
+                streamingText: sessionSnapshot.streamingText || '',
+                sending,
+                liveStep: sessionSnapshot.liveStep || null,
+                errorMsg,
+                modelValue: botState.config?.connectionId || '',
+                connections: botState.connections || [],
+                clonesEnabled: clonesOn,
+                draftText: activeDraft,
+                onDraftChange: text => controller.setDraft(activeSessionId, text),
+                onModelChange: value => { void controller.updateConfig({ connectionId: value || '' }); },
+                onSend: text => controller.send(text, { sessionId: activeSessionId }),
+                onStop: () => void controller.stop(),
+                onClear: () => void controller.clearCurrent(),
+              });
+              if (!nativeAvailable) return chatNode;
+              return h(ErrorBoundary, {
+                text: `${activeSessionId || 'default'}:${restoreNonce}`,
+                onError: () => setNativeFailed(true),
+                fallback: () => chatNode,
+              }, h('div', { className: 'agy-lab-bot-native-host' },
+                h(NativeBotConversation, {
+                  key: activeSessionId || 'default',
+                  controller,
+                  snapshot: sessionSnapshot,
+                  api,
+                  txt,
+                  onOpenSettings: () => setView('settings'),
+                })));
+            })() : null,
             view === 'tasks' && TasksBridgeView ? h(TasksBridgeView, {
               api,
               lang,
@@ -350,7 +297,7 @@
               txt,
               botState,
               onBack: () => setView('chat'),
-              onSaved: next => { if (next) setBotState(prev => ({ ...prev, ...next })); },
+              onSaved: next => { if (next) controller.replaceState(next); },
             }) : null),
           view !== 'settings' && clonesOn && railOpen && ClonesDrawer ? h(ClonesDrawer, {
             api,
@@ -364,13 +311,24 @@
           }) : null));
     }
 
-    const root = ReactDOM.createRoot(container);
-    root.render(h(ErrorBoundary, {
-      text: initialView,
-      fallback: () => h('div', { className: 'agy-lab-ui agy-lab-status', role: 'alert' }, cleanError(new Error('界面渲染失败，请关闭重试'))),
-    }, h(WorkspaceApp)));
+    const cap = ui.nativeBotCapability?.();
+    let destroy;
+    if (typeof cap?.mountPortal === 'function') {
+      const detached = cap.mountPortal(container, h(ErrorBoundary, {
+        text: initialView,
+        fallback: () => h('div', { className: 'agy-lab-ui agy-lab-status', role: 'alert' }, cleanError(new Error('界面渲染失败，请关闭重试'))),
+      }, h(WorkspaceApp)));
+      destroy = () => { try { detached?.(); } catch { /* ignore */ } };
+    } else {
+      const root = ReactDOM.createRoot(container);
+      root.render(h(ErrorBoundary, {
+        text: initialView,
+        fallback: () => h('div', { className: 'agy-lab-ui agy-lab-status', role: 'alert' }, cleanError(new Error('界面渲染失败，请关闭重试'))),
+      }, h(WorkspaceApp)));
+      destroy = () => { try { root.unmount(); } catch { /* ignore */ } };
+    }
     return {
-      destroy() { try { root.unmount(); } catch { /* ignore */ } },
+      destroy,
       setView(next) { setViewExternal?.(normalizeView(next)); },
       setClonesEnabled(next) { setClonesEnabledExternal?.(Boolean(next)); },
     };

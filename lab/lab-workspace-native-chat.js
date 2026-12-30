@@ -62,11 +62,12 @@
     function ChatView({
       api: labApi, txt, messages, pendingUserText, streamingText, sending, liveStep, errorMsg,
       modelValue, connections, clonesEnabled: clonesOn, onModelChange, onSend, onStop, onClear,
+      draftText = '', onDraftChange = null,
     }) {
       const scrollRef = R.useRef(null);
       const inputRef = R.useRef(null);
       const followTail = R.useRef(true);
-      const [draft, setDraft] = R.useState('');
+      const [draft, setDraft] = R.useState(String(draftText || ''));
 
       R.useEffect(() => {
         const el = scrollRef.current;
@@ -84,12 +85,14 @@
       function submit(override) {
         const text = (override ?? draft).trim();
         if (!text || sending) return;
+        const result = onSend(text);
+        if (result && result.ok === false) return;
         if (override === undefined) {
           setDraft('');
+          onDraftChange?.('');
           if (inputRef.current) inputRef.current.style.height = 'auto';
         }
         followTail.current = true;
-        onSend(text);
       }
 
       const modelOptions = [
@@ -166,7 +169,9 @@
                 'aria-label': txt('跟 AGY Bot 对话', 'Message AGY Bot'),
                 'data-testid': 'agy-lab-bot-input',
                 onChange: e => {
-                  setDraft(e.target?.value ?? '');
+                  const next = e.target?.value ?? '';
+                  setDraft(next);
+                  onDraftChange?.(next);
                   resizeInput(e.target);
                 },
                 onKeyDown: e => {

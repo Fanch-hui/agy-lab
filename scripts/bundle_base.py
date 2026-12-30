@@ -146,7 +146,8 @@ LAB_PRELOAD_SNIPPET = f"""
         'clone-feature', 'set-clone-feature',
         'clone-sync-history', 'clone-sync-config', 'clone-history-status', 'clone-projects',
         'clone-quota-overview', 'clone-task-progress', 'clone-tasks', 'clone-job-action', 'clone-dispatch-task', 'clone-handoff-task',
-        'bot-state', 'bot-config', 'bot-send', 'bot-clear',
+        'bot-state', 'bot-config', 'bot-send', 'bot-abort', 'bot-clear',
+        'bot-new-session', 'bot-switch-session', 'bot-delete-session', 'bot-dismiss-events',
         'bot-channels-state', 'bot-channel-save', 'bot-channel-toggle', 'bot-channel-test', 'bot-audit-log',
     ]);
     const EVENTS = new Set([

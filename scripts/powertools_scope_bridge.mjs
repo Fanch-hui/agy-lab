@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { injectBotConversation } from './powertools_bot_conversation.mjs';
 
 const PREFIX = /^\(function\(\)\{(?:'use strict'|"use strict");/;
 const SUFFIX = /\}\)\.call\(this\);\s*$/;
@@ -353,7 +354,15 @@ export function injectScopeBridge(source) {
   const suffix = source.match(SUFFIX);
   if (!prefix || !suffix) return source;
   const bridge = bridgeCode(selectBindings(collectBindings(source, prefix[0].length, suffix.index)));
-  return source.slice(0, suffix.index) + bridge + source.slice(suffix.index);
+  let body = source.slice(0, suffix.index);
+  if (process.env.AGY_LAB_BOT_NATIVE_PREVIEW === '1') {
+    try {
+      body = injectBotConversation(body);
+    } catch (error) {
+      console.error('AGY Lab Bot native preview disabled: ' + error.message);
+    }
+  }
+  return body + bridge + source.slice(suffix.index);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

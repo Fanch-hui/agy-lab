@@ -74,9 +74,10 @@
       const count = trace.length;
       const rows = trace.map((t, idx) => {
         const detail = t.summary && (!t.ok || t.summary !== 'ok') ? String(t.summary) : '';
-        return h('div', { key: `${t.name}-${idx}`, className: 'agy-lab-tool-row', 'data-ok': String(Boolean(t.ok)) },
+        const pending = t.ok === null;
+        return h('div', { key: `${t.name}-${idx}`, className: 'agy-lab-tool-row', 'data-ok': pending ? 'pending' : String(Boolean(t.ok)) },
           h('div', { className: 'agy-lab-tool-row-main' },
-            Icon(t.ok ? 'check_circle' : 'error', 14, { className: 'agy-lab-tool-row-ico' }),
+            Icon(pending ? 'build' : (t.ok ? 'check_circle' : 'error'), 14, { className: 'agy-lab-tool-row-ico' }),
             h('span', { className: 'agy-lab-tool-row-name' }, t.name),
             t.argsSummary ? h('span', { className: 'agy-lab-tool-row-args', title: t.argsSummary }, t.argsSummary) : null,
             t.cloneId ? h('span', { className: 'agy-lab-tool-row-clone' }, t.cloneId) : null,
@@ -99,7 +100,7 @@
         h('div', { className: 'agy-lab-tool-list' }, ...rows));
     }
 
-    function SessionPicker({ disabled = false, sessions = [], activeSessionId = '', api, txt, onRefresh }) {
+    function SessionPicker({ disabled = false, sessions = [], activeSessionId = '', api, txt, onRefresh, onSwitch = null, onDelete = null }) {
       const [open, setOpen] = R.useState(false);
       const list = sessions.length ? sessions : [{ id: 'default', title: txt('新对话', 'New chat') }];
       const active = list.find(s => s.id === activeSessionId) || list[0];
@@ -136,7 +137,10 @@
               onClick: () => {
                 setOpen(false);
                 if (!selected) {
-                  void Promise.resolve(api.botSwitchSession?.(s.id)).then(next => onRefresh?.(next)).catch(() => {});
+                  const action = onSwitch
+                    ? Promise.resolve(onSwitch(s.id)).then(res => res?.state)
+                    : Promise.resolve(api.botSwitchSession?.(s.id));
+                  void action.then(next => onRefresh?.(next)).catch(() => {});
                 }
               },
             },
@@ -151,7 +155,10 @@
                   'data-testid': `agy-lab-bot-session-del-${s.id}`,
                   onClick: e => {
                     e?.stopPropagation?.();
-                    void Promise.resolve(api.botDeleteSession?.(s.id)).then(next => onRefresh?.(next)).catch(() => {});
+                    const action = onDelete
+                      ? Promise.resolve(onDelete(s.id)).then(res => res?.state)
+                      : Promise.resolve(api.botDeleteSession?.(s.id));
+                    void action.then(next => onRefresh?.(next)).catch(() => {});
                   },
                 }, Icon('close', 13))
               : null);
@@ -212,7 +219,7 @@
           'aria-label': txt('忽略通知', 'Dismiss'),
           'data-testid': 'agy-lab-bot-alerts-dismiss',
           onClick: () => {
-            void Promise.resolve(api.botDismissEvents?.()).then(() => onDismiss?.()).catch(() => {});
+            void Promise.resolve(onDismiss?.()).catch(() => {});
           },
         }, Icon('close', 14)));
     }

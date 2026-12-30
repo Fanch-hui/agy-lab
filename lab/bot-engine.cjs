@@ -6,6 +6,7 @@
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { DEFAULT_CONFIG, SYSTEM_INSTRUCTION, runSlashCommand } = require('./bot-commands.cjs');
+const { createDesktopRequestTracker } = require('./bot-request.cjs');
 const {
   HISTORY_FILE,
   writeJsonAtomic,
@@ -53,7 +54,7 @@ function isAbortError(error, signal) {
 function createBotEngine({
   masterDir,
   botTools,
-  listConnections = () => [],
+  listConnections = null,
   resolveConnection = null,
   generateFn = null,
 } = {}) {
@@ -66,7 +67,25 @@ function createBotEngine({
   const rateAlerts = new Map();
   const lastRunStates = new Map();
   let monitorTimer = null;
-  let activeDesktopAbort = null;
+  let revision = 0;
+  const desktopRequests = createDesktopRequestTracker();
+
+  function nextRevision() {
+    revision += 1;
+    return revision;
+  }
+
+  function assertIdle() {
+    if (desktopRequests.isBusy()) throw new Error('当前有生成中的回复，请等待完成或先停止。');
+  }
+
+  function resolveDesktopSession(sessionId) {
+    if (sessionId === undefined || sessionId === null) return historyStore.getActiveSessionId();
+    if (typeof sessionId !== 'string' || !historyStore.hasSession(sessionId)) {
+      throw new Error('未找到该对话。');
+    }
+    return sessionId;
+  }
 
   function loadConfig() {
     const saved = readJson(configFile, {});
@@ -83,24 +102,34 @@ function createBotEngine({
 
   let config = loadConfig();
 
-  function effectiveConnectionId(conns) {
-    if (config.commandsOnly) return null;
+  function connectionState(conns) {
     const list = Array.isArray(conns) ? conns : [];
+    const hasDirectory = typeof listConnections === 'function';
+    if (config.commandsOnly) return { id: null, unavailable: false };
     if (config.connectionId) {
-      if (!list.length || list.some(c => c.id === config.connectionId)) return config.connectionId;
-      return list[0].id;
+      const found = hasDirectory ? list.some(c => c.id === config.connectionId) : true;
+      if (found) return { id: config.connectionId, unavailable: false };
+      return { id: null, unavailable: true };
     }
-    return list.length ? list[0].id : null;
+    return { id: list.length ? list[0].id : null, unavailable: false };
+  }
+
+  function emitStateChanged() {
+    emitEvent({ type: 'state_changed' }, { persist: false });
   }
 
   function emitEvent(event, { persist = true } = {}) {
     const entry = {
       ...event,
+      source: event.source || 'bot',
+      revision: nextRevision(),
       id: event.id || crypto.randomUUID().slice(0, 8),
       timestamp: event.timestamp || new Date().toISOString(),
     };
-    const transient = entry.type === 'stream_delta' || entry.type === 'stream_reset';
-    if (persist && !transient) {
+    const chatProcess = entry.type === 'stream_delta' || entry.type === 'stream_reset' ||
+      entry.type === 'request_start' || entry.type === 'request_end' ||
+      entry.type === 'tool_call' || entry.type === 'tool_result';
+    if (persist && !chatProcess) {
       events.push(entry);
       if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
     }
@@ -110,10 +139,22 @@ function createBotEngine({
     return entry;
   }
 
+  function emitChat(context, event, options = { persist: false }) {
+    return emitEvent({
+      ...event,
+      source: 'bot',
+      channel: context.channel,
+      sessionId: context.sessionId ?? null,
+      requestId: context.requestId,
+    }, options);
+  }
+
   function getState() {
     const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
+    const connection = connectionState(conns);
     return {
-      config: { ...config, connectionId: effectiveConnectionId(conns) },
+      revision,
+      config: { ...config, connectionId: connection.id, connectionUnavailable: connection.unavailable },
       jobs: botTools.scheduler?.list().map(({ id, title, status }) => ({ id, title, status })) || [],
       connections: conns.map(c => ({
         id: c.id,
@@ -124,6 +165,7 @@ function createBotEngine({
       activeSessionId: historyStore.getActiveSessionId(),
       sessions: historyStore.listSessions(),
       messages: historyStore.getDesktopMessages(),
+      activeRequest: desktopRequests.snapshot(),
       events: events.slice(),
     };
   }
@@ -157,26 +199,38 @@ function createBotEngine({
       config.quotaAlertThreshold = t;
     }
     writeJsonAtomic(configFile, config);
+    emitStateChanged();
     return getState();
   }
 
   function clearHistory(sessionId = null) {
-    historyStore.clearSession(sessionId || historyStore.getActiveSessionId());
+    assertIdle();
+    const target = resolveDesktopSession(sessionId);
+    historyStore.clearSession(target);
+    emitStateChanged();
     return getState();
   }
 
   function createSession(title = '') {
+    assertIdle();
     historyStore.createSession(title);
+    emitStateChanged();
     return getState();
   }
 
   function switchSession(sessionId) {
+    assertIdle();
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error('未找到该对话。');
     historyStore.switchSession(sessionId);
+    emitStateChanged();
     return getState();
   }
 
   function deleteSession(sessionId) {
-    historyStore.deleteSession(sessionId);
+    assertIdle();
+    if (typeof sessionId !== 'string' || !sessionId) throw new Error('未找到该对话。');
+    if (!historyStore.deleteSession(sessionId)) throw new Error('未找到该对话。');
+    emitStateChanged();
     return getState();
   }
 
@@ -195,32 +249,36 @@ function createBotEngine({
     return { events: events.slice() };
   }
 
-  function abort() {
-    if (!activeDesktopAbort) return { aborted: false };
-    const current = activeDesktopAbort;
-    activeDesktopAbort = null;
-    try { current.controller.abort(); } catch { /* ignore */ }
-    return { aborted: true, requestId: current.requestId, sessionId: current.sessionId };
+  function abort(target = undefined) {
+    return desktopRequests.abort(target);
   }
 
-  async function runToolRounds(connection, clean, scope, signal, onDelta, priorMessages = [], hint, reqId = null, targetSessionId = null) {
+  function stoppedReply(text) {
+    const partial = String(text || '').trim();
+    return partial ? `${partial}\n\n（已停止生成）` : '（已停止生成）';
+  }
+
+  async function runToolRounds(connection, clean, ctx, signal, onDelta, priorMessages = [], hint, desktopEntry = null) {
     const contents = buildContextContents(priorMessages, clean);
     const toolTrace = [];
     for (let round = 0; round < config.maxToolRounds; round++) {
+      if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
       let textOut = '';
       const fnCalls = [];
-      if (round > 0 && scope === 'desktop' && reqId) {
-        emitEvent({ type: 'stream_reset', requestId: reqId, sessionId: targetSessionId }, { persist: false });
+      if (round > 0 && ctx.scope === 'desktop') {
+        if (desktopEntry) desktopRequests.update(desktopEntry, { partial: '', liveStep: null, status: 'connecting' });
+        emitChat(ctx, { type: 'stream_reset', round });
       }
       const request = {
         systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
         contents,
-        tools: [{ functionDeclarations: botTools.getDeclarations(scope) }],
+        tools: [{ functionDeclarations: botTools.getDeclarations(ctx.scope) }],
       };
       try {
         await generateFn({
           connection, request, signal,
           onChunk: chunk => {
+            if (signal?.aborted) return;
             for (const candidate of (chunk?.candidates || [])) {
               for (const part of (candidate?.content?.parts || [])) {
                 if (part?.text && !part.thought) {
@@ -240,15 +298,11 @@ function createBotEngine({
         });
       } catch (error) {
         if (isAbortError(error, signal)) {
-          const partial = textOut.trim();
-          return { reply: partial ? `${partial}\n\n（已停止生成）` : '（已停止生成）', toolTrace, aborted: true };
+          return { reply: stoppedReply(textOut), toolTrace, aborted: true };
         }
         throw error;
       }
-      if (signal?.aborted) {
-        const partial = textOut.trim();
-        return { reply: partial ? `${partial}\n\n（已停止生成）` : '（已停止生成）', toolTrace, aborted: true };
-      }
+      if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
       if (!fnCalls.length) return { reply: textOut.trim() || '（模型未返回文本内容）', toolTrace };
       const modelParts = [];
       if (textOut.trim()) modelParts.push({ text: textOut });
@@ -265,6 +319,7 @@ function createBotEngine({
       contents.push({ role: 'model', parts: modelParts });
       const resultParts = [];
       for (const call of fnCalls) {
+        if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
         if (call.name === 'dispatch_task' && hint) {
           if (hint.projectId) call.args.projectId = hint.projectId;
           if (hint.targetCloneId) call.args.cloneId = hint.targetCloneId;
@@ -273,16 +328,26 @@ function createBotEngine({
           call.args.autoHandoff = hint.autoHandoff === true;
           if (hint.dependsOn?.length) call.args.dependsOn = [...new Set([...hint.dependsOn, ...(call.args.dependsOn || [])])];
         }
+        const toolCallId = ++ctx.toolSeq;
         const argsSummary = formatArgsSummary(call.args);
-        emitEvent({ type: 'tool_call', name: call.name, ...(argsSummary ? { argsSummary } : {}) });
+        if (desktopEntry) {
+          desktopRequests.update(desktopEntry, {
+            status: 'tools', liveStep: { kind: 'tool_call', name: call.name, toolCallId },
+          });
+        }
+        emitChat(ctx, {
+          type: 'tool_call', name: call.name, toolCallId,
+          ...(argsSummary ? { argsSummary } : {}),
+        });
         let result;
         let ok = true;
-        try { result = await botTools.execute(call.name, call.args, { scope }); }
+        try { result = await botTools.execute(call.name, call.args, { scope: ctx.scope }); }
         catch (error) { ok = false; result = { ok: false, error: error.message }; }
         if (result?.ok === false) ok = false;
         const okSummary = ok
           ? (result?.message || result?.testResult || (result?.count != null ? `${result.count} 项` : 'ok'))
           : (result?.error || '执行失败');
+        const safeSummary = ok ? sanitizeText(okSummary, 160) : sanitizeText(result?.error || okSummary || '执行失败', 160);
         toolTrace.push({
           name: call.name,
           ok,
@@ -291,7 +356,16 @@ function createBotEngine({
           ...(result?.cloneId ? { cloneId: result.cloneId } : {}),
           ...(result?.conversationId ? { conversationId: result.conversationId } : {}),
         });
-        emitEvent({ type: 'tool_result', name: call.name, ok, summary: ok ? '完成' : sanitizeText(result?.error || '执行失败', 160) });
+        if (desktopEntry) {
+          desktopRequests.update(desktopEntry, {
+            status: signal?.aborted ? 'stopping' : 'streaming',
+            liveStep: { kind: 'tool_result', name: call.name, ok, toolCallId },
+          });
+        }
+        emitChat(ctx, {
+          type: 'tool_result', name: call.name, toolCallId, ok,
+          ...(safeSummary ? { summary: safeSummary } : {}),
+        });
         resultParts.push({
           functionResponse: {
             ...(call.id ? { id: call.id } : {}),
@@ -300,6 +374,7 @@ function createBotEngine({
           },
         });
       }
+      if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
       contents.push({ role: 'user', parts: resultParts });
     }
     return { reply: '已达到最大工具调用轮次上限，请缩小范围或继续追问。', toolTrace };
@@ -322,74 +397,93 @@ function createBotEngine({
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw new Error('消息不能为空。');
     const scope = channel === 'desktop' ? 'desktop' : 'remote';
-    const targetSessionId = scope === 'desktop'
-      ? (historyStore.hasSession(sessionId) ? sessionId : historyStore.getActiveSessionId())
-      : null;
-    const thread = scope === 'desktop' ? 'desktop' : JSON.stringify([channel, senderId, chatId]);
-    const priorMessages = scope === 'desktop'
-      ? historyStore.getDesktopMessages(targetSessionId)
-      : historyStore.getRemoteThreadMessages(thread);
-    historyStore.appendMessage({
-      role: 'user',
-      text: clean,
-      channel,
-      thread,
-      ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-      timestamp: new Date().toISOString(),
-    });
-
-    if (clean.startsWith('/')) {
-      const reply = await runSlashCommand(clean, botTools, scope);
-      historyStore.appendMessage({
-        role: 'assistant',
-        text: reply,
-        channel,
-        thread,
-        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-        timestamp: new Date().toISOString(),
-      });
-      return { reply, toolTrace: [] };
-    }
-
-    const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
-    const activeConnId = effectiveConnectionId(conns);
-    if (!activeConnId || typeof resolveConnection !== 'function' || typeof generateFn !== 'function') {
-      const reply = '当前尚未配置主控 Bot 模型连接。请在 Bot 面板选择模型，或直接输入 /help 使用内置命令。';
-      historyStore.appendMessage({
-        role: 'assistant',
-        text: reply,
-        channel,
-        thread,
-        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-        timestamp: new Date().toISOString(),
-      });
-      return { reply, toolTrace: [] };
-    }
-
-    const reqId = requestId || `req-${crypto.randomUUID().slice(0, 8)}`;
-    const controller = new AbortController();
-    const onExternalAbort = () => { try { controller.abort(); } catch { /* ignore */ } };
-    if (signal) {
-      if (signal.aborted) controller.abort();
-      else signal.addEventListener?.('abort', onExternalAbort, { once: true });
-    }
+    let targetSessionId = null;
+    let desktopEntry = null;
     if (scope === 'desktop') {
-      activeDesktopAbort = { controller, requestId: reqId, sessionId: targetSessionId };
+      targetSessionId = resolveDesktopSession(sessionId);
+      desktopEntry = desktopRequests.begin({ sessionId: targetSessionId, requestId, externalSignal: signal });
     }
-    const effectiveSignal = controller.signal;
-    const wrappedDelta = chunk => {
-      if (typeof onDelta === 'function') { try { onDelta(chunk); } catch { /* ignore */ } }
-      if (scope === 'desktop') {
-        emitEvent({ type: 'stream_delta', requestId: reqId, sessionId: targetSessionId, delta: chunk }, { persist: false });
-      }
+    const reqId = desktopEntry ? desktopEntry.requestId : (requestId || `req-${crypto.randomUUID().slice(0, 8)}`);
+    const ctx = { channel, scope, sessionId: targetSessionId, requestId: reqId, toolSeq: 0 };
+    const thread = scope === 'desktop' ? 'desktop' : JSON.stringify([channel, senderId, chatId]);
+    const effectiveSignal = desktopEntry ? desktopEntry.controller.signal : (signal || new AbortController().signal);
+    let terminalSent = false;
+    const finishRequest = (status, error = '') => {
+      if (terminalSent || scope !== 'desktop') return;
+      terminalSent = true;
+      desktopRequests.finish(desktopEntry);
+      emitChat(ctx, {
+        type: 'request_end', status,
+        ...(error ? { error: sanitizeText(error, 160) } : {}),
+      });
     };
 
     try {
-      const connection = await resolveConnection(activeConnId, effectiveSignal);
+      const priorMessages = scope === 'desktop'
+        ? historyStore.getDesktopMessages(targetSessionId)
+        : historyStore.getRemoteThreadMessages(thread);
+      historyStore.appendMessage({
+        role: 'user',
+        text: clean,
+        channel,
+        thread,
+        requestId: reqId,
+        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        timestamp: new Date().toISOString(),
+      });
+      if (desktopEntry) emitChat(ctx, { type: 'request_start', status: 'connecting' });
+
+      if (clean.startsWith('/')) {
+        const reply = await runSlashCommand(clean, botTools, scope);
+        historyStore.appendMessage({
+          role: 'assistant',
+          text: reply,
+          channel,
+          thread,
+          requestId: reqId,
+          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+          timestamp: new Date().toISOString(),
+        });
+        finishRequest('completed');
+        return { reply, toolTrace: [], requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
+      }
+
+      const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
+      const connection = connectionState(conns);
+      const activeConnId = connection.id;
+      if (!activeConnId || typeof resolveConnection !== 'function' || typeof generateFn !== 'function') {
+        const reply = connection.unavailable
+          ? '当前选择的模型连接不可用，请重新选择后再发送。请在 Bot 模型菜单选择可用连接。'
+          : '当前尚未配置主控 Bot 模型连接。请在 Bot 面板选择模型，或直接输入 /help 使用内置命令。';
+        historyStore.appendMessage({
+          role: 'assistant',
+          text: reply,
+          channel,
+          thread,
+          requestId: reqId,
+          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+          timestamp: new Date().toISOString(),
+        });
+        finishRequest('completed');
+        return { reply, toolTrace: [], requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
+      }
+
+      if (desktopEntry) desktopRequests.update(desktopEntry, { status: 'connecting' });
+      const wrappedDelta = chunk => {
+        if (effectiveSignal.aborted) return;
+        if (typeof onDelta === 'function') { try { onDelta(chunk); } catch { /* ignore */ } }
+        if (scope === 'desktop') {
+          const partial = `${desktopEntry?.partial || ''}${chunk}`;
+          if (desktopEntry) desktopRequests.update(desktopEntry, { partial, status: 'streaming', liveStep: null });
+          emitChat(ctx, { type: 'stream_delta', delta: chunk }, { persist: false });
+        }
+      };
+
+      const resolved = await resolveConnection(activeConnId, effectiveSignal);
       const hintPrefix = buildContextHintPrefix(contextHint);
       const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
       const result = await runToolRounds(
-        connection, modelInput, scope, effectiveSignal, wrappedDelta, priorMessages, contextHint, reqId, targetSessionId,
+        resolved, modelInput, ctx, effectiveSignal, wrappedDelta, priorMessages, contextHint, desktopEntry,
       );
       const trace = compactToolTrace(result.toolTrace);
       historyStore.appendMessage({
@@ -397,28 +491,33 @@ function createBotEngine({
         text: result.reply,
         channel,
         thread,
+        requestId: reqId,
         ...(targetSessionId ? { sessionId: targetSessionId } : {}),
         timestamp: new Date().toISOString(),
         ...(trace.length ? { toolTrace: trace } : {}),
       });
+      finishRequest(result.aborted ? 'aborted' : 'completed');
       return { ...result, toolTrace: trace, requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
     } catch (error) {
-      if (isAbortError(error, effectiveSignal)) {
-        const reply = '（已停止生成）';
+      if (scope === 'desktop' && isAbortError(error, effectiveSignal)) {
+        const reply = stoppedReply('');
         historyStore.appendMessage({
           role: 'assistant',
           text: reply,
           channel,
           thread,
+          requestId: reqId,
           ...(targetSessionId ? { sessionId: targetSessionId } : {}),
           timestamp: new Date().toISOString(),
         });
+        finishRequest('aborted');
         return { reply, toolTrace: [], aborted: true, requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
       }
+      const safeError = sanitizeText(error?.message || String(error), 160) || '执行失败';
+      finishRequest('error', safeError);
       throw error;
     } finally {
-      signal?.removeEventListener?.('abort', onExternalAbort);
-      if (activeDesktopAbort?.requestId === reqId) activeDesktopAbort = null;
+      desktopRequests.finish(desktopEntry);
     }
   }
 
