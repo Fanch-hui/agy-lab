@@ -4,6 +4,7 @@
 //   (Subagent Model Policy + Environment & Proxy/History/MCP/Diagnostics)
 // - Menu bar / tray shortcut routing via window.__agyLabBridge.on('open-panel', ...)
 import path from 'node:path';
+import { CHAT_COMPONENTS } from './powertools_scope_bridge.mjs';
 
 function patchUi(src, replaceOnce) {
   const consumeRequestedTab = "    const consumeRequestedTab=()=>{const next=requestedTab;requestedTab='';return next;};";
@@ -302,6 +303,12 @@ function patchHost(src, replaceOnce) {
 }
 
 export async function adaptLabIntegration(libDir, { patchFile, replaceOnce }) {
+  await patchFile(path.join(libDir, 'native-bindings.js'), source => {
+    const anchor = "    findOptional('markdown',";
+    const bindings = Object.entries(CHAT_COMPONENTS).map(([key, parts]) =>
+      `    findOptional('${key}', s => ${JSON.stringify(parts)}.every(part => s.includes(part)));`);
+    return replaceOnce(source, anchor, [...bindings, anchor].join('\n'), 'native-bindings.js chat components');
+  });
   await patchFile(path.join(libDir, 'native-ui.js'), source => patchUi(source, replaceOnce));
   await patchFile(path.join(libDir, 'native-panels.js'), source => patchPanels(source, replaceOnce));
   await patchFile(path.join(libDir, 'native-host.mjs'), source => patchHost(source, replaceOnce));

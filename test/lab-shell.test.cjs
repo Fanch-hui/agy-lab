@@ -55,6 +55,7 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     'lab-panel-bot-tasks.js',
     'lab-panel-bot.js',
     'lab-workspace-native-views.js',
+    'lab-workspace-native-chat.js',
     'lab-workspace-native.js',
     'lab-workspace-host.js',
     'lab-panel-popover.js',
@@ -366,6 +367,14 @@ test('workspace host places Clones & Bot as a full-width vertical row below AGY 
 
   sandbox.getComputedStyle = node => node === horizontalRow ? { display: 'flex', flexDirection: 'row' } : { display: 'block' };
   let includeLabRow = true;
+  const management = { style: { paddingLeft: '10px', gap: '8px', height: '32px', fontSize: '14px' } };
+  navContainer.querySelector = selector => includeLabRow && selector.includes('agy-management-trigger') ? management : null;
+  let updateMetrics;
+  sandbox.MutationObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { if (target === management) updateMetrics = this.callback; }
+    disconnect() {}
+  };
   document.querySelector = selector => {
     if (selector === 'a[href="/customizations"]') return customLink;
     if (selector.includes('data-agy-powertools-root="management"')) return includeLabRow ? labRow : null;
@@ -390,6 +399,12 @@ test('workspace host places Clones & Bot as a full-width vertical row below AGY 
   assert.ok(navWrap, 'workspace nav wrap must be placed under sidebar-navigation-items');
   assert.equal(navWrap.parentElement, navContainer);
   assert.equal(navWrap.className, 'block w-full');
+  const triggerStyle = navWrap.children[0].style;
+  assert.equal(triggerStyle.paddingLeft, '10px');
+  assert.equal(triggerStyle.gap, '8px');
+  management.style.gap = '5px';
+  updateMetrics();
+  assert.equal(triggerStyle.gap, '5px');
   assert.equal(horizontalRow.children.includes(navWrap), false);
   const labIdx = navContainer.children.indexOf(labRow);
   const navIdx = navContainer.children.indexOf(navWrap);
@@ -2033,6 +2048,7 @@ test('Native workspace mounts AGY native React bindings cleanly when available',
     markdown: dummy, k0: dummy,
   };
   run('lab-workspace-native-views.js');
+  run('lab-workspace-native-chat.js');
   run('lab-workspace-native.js');
   assert.equal(sandbox.__agyLabUi.canUseNativeWorkspace(), true);
 
@@ -2100,6 +2116,43 @@ test('Native workspace mounts AGY native React bindings cleanly when available',
   handleOn.destroy();
   handle.destroy();
   assert.equal(mountEl._unmounted, true);
+});
+
+test('Bot chat uses native AGY surfaces and keeps distinct controls for empty, active and streaming turns', () => {
+  const { sandbox, run } = rendererFixture();
+  run('lab-workspace-native-chat.js');
+  const R = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    Fragment: Symbol.for('react.fragment'), useRef: current => ({ current }),
+    useState: value => [value, () => {}], useEffect: () => {},
+  };
+  const B = {
+    chatComposer() {}, chatReply() {}, chatUserText() {}, chatStepProvider() {},
+    chatSend: { $$typeof: Symbol.for('react.forward_ref') }, Uy() {},
+  };
+  const Chat = sandbox.__agyLabUi.createNativeChat({
+    R, B, Icon: name => name, ErrorBoundary() {}, NativeMenuSelect() {},
+    isReactComponent: type => typeof type === 'function' || type?.$$typeof === Symbol.for('react.forward_ref'),
+  });
+  const collect = node => {
+    if (Array.isArray(node)) return node.flatMap(collect);
+    return node?.children ? [node, ...node.children.flatMap(collect)] : [];
+  };
+  const render = props => collect(Chat({ messages: [], txt: zh => zh, ...props }));
+  const empty = render({});
+  assert.ok(empty.some(n => n.type === B.chatComposer));
+  assert.ok(empty.some(n => n.type === B.chatSend && n.props.disabled));
+  assert.ok(!empty.some(n => n.props['data-testid'] === 'agy-lab-bot-clear'));
+  const messages = [{ role: 'user', text: 'hello' }, { role: 'assistant', text: 'world' }];
+  const turns = render({ messages });
+  assert.equal(turns.find(n => n.type === B.chatUserText).props.items[0].chunk.value, 'hello');
+  assert.ok(turns.some(n => n.type === B.chatStepProvider && n.props.isHostReadOnly));
+  assert.ok(turns.some(n => n.type === B.chatReply));
+  assert.ok(turns.some(n => n.children.includes('delete')));
+  const busy = render({ messages, sending: true, pendingUserText: 'next', streamingText: 'partial' });
+  assert.equal(busy.filter(n => n.type === B.chatReply).length, 2);
+  assert.ok(busy.some(n => n.children.includes('stop_circle')));
+  assert.ok(!busy.some(n => n.type === B.chatSend));
 });
 
 test('Bot panel supports optimistic messages, streaming, stop, sessions, proactive alerts, and rich tool details', async t => {
@@ -2219,6 +2272,7 @@ test('Native workspace views render session picker, alert strip, and rich tool t
   };
   run('lab-panel-core.js');
   run('lab-workspace-native-views.js');
+  run('lab-workspace-native-chat.js');
   run('lab-workspace-native.js');
   const views = sandbox.__agyLabUi.createNativeWorkspaceViews({
     R: sandbox.React, h: sandbox.React.createElement, B: sandbox.__agyNativeBindings,
@@ -2296,6 +2350,7 @@ test('Native workspace recognizes React.forwardRef/memo AGY components and reuse
   sandbox.__agyNativeBindings = native;
   run('lab-panel-core.js');
   run('lab-workspace-native-views.js');
+  run('lab-workspace-native-chat.js');
   run('lab-workspace-native.js');
 
   assert.equal(sandbox.__agyLabUi.canUseNativeWorkspace(), true, 'must accept React.forwardRef and React.memo component objects');

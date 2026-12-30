@@ -1,8 +1,6 @@
 'use strict';
 
-// Native AGY React workspace for Master "Clones & Bot":
-// Reuses AGY's native React components (Uy button, HC/IC/JC popover, dq icon,
-// markdown renderer, k0 collapsible) in Powertools builds.
+// AGY Bot workspace shell and session state in Powertools builds.
 (() => {
   const ui = globalThis.__agyLabUi;
   if (!ui) return;
@@ -39,7 +37,7 @@
     const h = R.createElement;
     const ReactDOM = globalThis.ReactDOM;
     const B = globalThis.__agyNativeBindings || {};
-    const { Uy, dq, markdown: NativeMd } = B;
+    const { Uy, dq } = B;
 
     const Icon = (name, size = 15, extra = {}) => h(dq, { name, size, 'aria-hidden': true, ...extra });
 
@@ -62,185 +60,12 @@
       }
     }
 
-    function NativeMarkdown({ text }) {
-      const str = String(text || '');
-      const fallback = () => h('div', { className: 'agy-lab-md-fallback' }, str);
-      if (!isReactComponent(NativeMd)) return fallback();
-      return h(ErrorBoundary, { text: str, fallback },
-        h('div', { className: 'pt-ext-native-md-host' },
-          h(NativeMd, {
-            markdown: str,
-            animate: false,
-            disableBrowserPreview: true,
-            className: 'pt-ext-native-md',
-          })));
-    }
-
     const views = ui.createNativeWorkspaceViews?.({ R, h, B, Icon, isReactComponent }) || {};
     const {
       NativeMenuSelect, ToolTraceBlock, ClonesDrawer, SettingsView, TasksBridgeView, SessionPicker, AlertStrip,
     } = views;
 
-    function ChatView({
-      api: labApi, txt, messages, pendingUserText, streamingText, sending, liveStep, errorMsg,
-      modelValue, connections, clonesEnabled: clonesOn, onModelChange, onSend, onStop, onClear,
-    }) {
-      const scrollRef = R.useRef(null);
-      const inputRef = R.useRef(null);
-      const [draft, setDraft] = R.useState('');
-
-      R.useEffect(() => {
-        const el = scrollRef.current;
-        if (el && typeof el.scrollHeight === 'number') el.scrollTop = el.scrollHeight;
-      }, [messages.length, pendingUserText, streamingText, sending, liveStep]);
-
-      function resizeInput(el) {
-        if (!el?.style) return;
-        el.style.height = 'auto';
-        if (typeof el.scrollHeight === 'number' && el.scrollHeight > 0) {
-          el.style.height = `${Math.min(160, el.scrollHeight)}px`;
-        }
-      }
-
-      function submit(override) {
-        const text = (override ?? draft).trim();
-        if (!text || sending) return;
-        if (override === undefined) {
-          setDraft('');
-          if (inputRef.current) resizeInput(inputRef.current);
-        }
-        onSend(text);
-      }
-
-      const modelOptions = [
-        { value: '', label: txt('仅命令模式', 'Commands only') },
-        ...(connections || []).map(conn => ({
-          value: conn.id,
-          label: conn.name || conn.model || conn.id,
-        })),
-      ];
-
-      const isEmpty = !messages.length && !pendingUserText && !streamingText;
-      return h(R.Fragment, null,
-        h('div', { ref: scrollRef, className: 'agy-lab-bot-scroll-stage' },
-          h('div', {
-            className: 'agy-lab-bot-feed',
-            'data-testid': 'agy-lab-bot-feed',
-            'data-empty': String(isEmpty),
-          },
-            isEmpty
-              ? h('div', { className: 'agy-lab-bot-hero' },
-                  h('div', { className: 'agy-lab-bot-hero-icon' }, Icon('smart_toy', 20)),
-                  h('h2', { className: 'agy-lab-bot-hero-title' }, 'AGY Bot'),
-                  h('div', { className: 'agy-lab-bot-hero-chips' },
-                    ...(clonesOn
-                      ? [
-                          [txt('查看分身与额度', 'Clones & quota'), '/quota'],
-                          [txt('汇总当前进度', 'Status report'), '/report'],
-                          [txt('同步历史会话', 'Sync history'), '/sync'],
-                        ]
-                      : [
-                          [txt('查看当前设置', 'Lab settings'), '/settings'],
-                          [txt('查看模型列表', 'Models'), '/models'],
-                          [txt('查看账号额度', 'Quota'), '/quota'],
-                        ]
-                    ).map(([label, cmd]) => h('button', {
-                      key: cmd,
-                      type: 'button',
-                      className: 'agy-lab-prompt-chip',
-                      onClick: () => submit(cmd),
-                    }, label))))
-              : messages.map((msg, idx) => {
-                  if (msg.role === 'user') {
-                    return h('div', { key: `u-${idx}`, className: 'pt-ext-user-bubble-row' },
-                      h('div', { className: 'pt-ext-user-bubble-frame' },
-                        h('div', { className: 'pt-ext-user-bubble-inner' }, msg.text)));
-                  }
-                  const hasTrace = Array.isArray(msg.toolTrace) && msg.toolTrace.length > 0;
-                  return h('div', { key: `a-${idx}`, className: 'agy-lab-bot-assistant' },
-                    hasTrace ? h(ToolTraceBlock, { trace: msg.toolTrace, api: labApi, txt }) : null,
-                    h(NativeMarkdown, { text: msg.text || '' }));
-                }),
-            pendingUserText ? h('div', { className: 'pt-ext-user-bubble-row', 'data-testid': 'agy-lab-bot-pending-user' },
-              h('div', { className: 'pt-ext-user-bubble-frame' },
-                h('div', { className: 'pt-ext-user-bubble-inner' }, pendingUserText))) : null,
-            streamingText ? h('div', { className: 'agy-lab-bot-assistant', 'data-testid': 'agy-lab-bot-streaming' },
-              h(NativeMarkdown, { text: streamingText }),
-              h('span', { className: 'agy-lab-stream-caret', 'aria-hidden': true })) : null,
-            liveStep ? h('div', { className: 'agy-lab-bot-progress', 'data-testid': 'agy-lab-bot-progress' },
-              h('span', { className: 'agy-lab-bot-step', 'data-tone': liveStep.kind === 'tool_result' && !liveStep.ok ? 'error' : 'active' },
-                liveStep.kind === 'tool_call'
-                  ? `${txt('正在调用', 'Running')} ${liveStep.name}…`
-                  : `${liveStep.ok ? '✓' : '✗'} ${liveStep.name}`)) : null,
-            errorMsg ? h('div', { className: 'agy-lab-status agy-lab-bot-error', role: 'alert' }, errorMsg) : null)),
-        h('div', { className: 'agy-lab-bot-dock' },
-          h('div', { className: 'agy-lab-bot-dock-inner' },
-            h('div', { className: 'pt-subws-composer' },
-              h('textarea', {
-                ref: inputRef,
-                rows: 1,
-                className: 'pt-subws-input',
-                value: draft,
-                disabled: sending,
-                placeholder: txt('跟 AGY Bot 说要做什么…', 'Ask AGY Bot anything…'),
-                'aria-label': txt('跟 AGY Bot 对话', 'Message AGY Bot'),
-                'data-testid': 'agy-lab-bot-input',
-                onChange: e => {
-                  setDraft(e.target?.value ?? '');
-                  resizeInput(e.target);
-                },
-                onKeyDown: e => {
-                  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing) {
-                    e.preventDefault?.();
-                    submit();
-                  }
-                },
-              }),
-              h('div', { className: 'pt-subws-composer-bar' },
-                h('div', { className: 'pt-subws-composer-meta' },
-                  h(NativeMenuSelect, {
-                    value: modelValue,
-                    options: modelOptions,
-                    placeholder: txt('仅命令模式', 'Commands only'),
-                    ariaLabel: txt('Bot 模型', 'Bot model'),
-                    title: txt('选择主控 Bot 使用的模型', 'Select model for Master Bot'),
-                    placement: 'top-start',
-                    testId: 'agy-lab-bot-model-menu',
-                    onChange: onModelChange,
-                  })),
-                h('div', { className: 'pt-subws-composer-actions' },
-                  h(Uy, {
-                    variant: 'ghost',
-                    size: 'icon',
-                    type: 'button',
-                    disabled: (!messages.length && !pendingUserText) || sending,
-                    tooltip: txt('清空对话', 'Clear conversation'),
-                    'aria-label': txt('清空对话', 'Clear conversation'),
-                    'data-testid': 'agy-lab-bot-clear',
-                    onClick: onClear,
-                  }, Icon('delete_outline', 15)),
-                  sending
-                    ? h(Uy, {
-                        variant: 'secondary',
-                        size: 'icon',
-                        type: 'button',
-                        className: 'pt-subws-send-btn agy-lab-stop-btn',
-                        tooltip: txt('停止生成', 'Stop generating'),
-                        'aria-label': txt('停止生成', 'Stop generating'),
-                        'data-testid': 'agy-lab-bot-stop',
-                        onClick: onStop,
-                      }, Icon('stop', 15))
-                    : h(Uy, {
-                        variant: 'primary',
-                        size: 'icon',
-                        type: 'button',
-                        className: 'pt-subws-send-btn',
-                        disabled: !draft.trim(),
-                        'aria-label': txt('发送', 'Send'),
-                        'data-testid': 'agy-lab-bot-send',
-                        onClick: () => submit(),
-                      }, Icon('arrow_upward', 16))))))));
-    }
+    const ChatView = ui.createNativeChat({ R, B, Icon, ErrorBoundary, isReactComponent, NativeMenuSelect, ToolTraceBlock });
 
     function normalizeView(v) {
       if (v === 'tasks') return 'tasks';
@@ -465,6 +290,7 @@
             view === 'chat' && SessionPicker
               ? h('span', { className: 'agy-lab-session-controls' },
                   h(SessionPicker, {
+                    disabled: sending,
                     sessions: botState.sessions || [],
                     activeSessionId: botState.activeSessionId || '',
                     api,
@@ -495,6 +321,7 @@
               ? h(AlertStrip, { api, txt, events: botState.events || [], onDismiss: handleDismissEvents })
               : null,
             view === 'chat' ? h(ChatView, {
+              key: botState.activeSessionId || 'default',
               api,
               txt,
               messages: botState.messages || [],

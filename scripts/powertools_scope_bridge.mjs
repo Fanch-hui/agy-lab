@@ -263,7 +263,16 @@ const REQUIRED = {
   LN: s => has('JSON.stringify', 'version:1')(s) &&
     (has('contextScope', 'chunk.case')(s) || has('singleParagraph', 'type:"root"')(s)),
 };
+// Shared with the runtime resolver. Only expose presentational parts of chat.
+export const CHAT_COMPONENTS = {
+  chatComposer: ['surface-composer-card ', 'cardDataAttributes:', 'transparentCard:'],
+  chatSend: ['agy-send-button ', 'loading:', 'aria-label', 'arrow_forward'],
+  chatReply: ['agent-message-bubble', 'bubbleClassName:', 'floatingActions:'],
+  chatStepProvider: ['cascadeContext:', 'getStepRendererConfig:', 'isHostReadOnly:', 'instanceId:', '.Provider'],
+  chatUserText: ['listClassName:', 'renderLists:', 'context-scope-mention', 'data-quotable'],
+};
 const OPTIONAL = {
+  ...Object.fromEntries(Object.entries(CHAT_COMPONENTS).map(([name, parts]) => [name, has(...parts)])),
   um: has('showNotification', 'plainTextFallback:', 'autoDismissMs:', 'primaryActionLabel:'),
   Wz: s => s.startsWith('({children:') && has('closeButtonPosition:', 'scrollToBottomOnOpen:')(s),
   MUa: short(220, s => has('ContextScopeItemSchema', 'absoluteUri:')(s) && !s.includes('switch(') &&

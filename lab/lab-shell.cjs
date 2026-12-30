@@ -25,6 +25,7 @@ const SHARED_SCRIPTS = [
   'lab-panel-bot-tasks.js',
   'lab-panel-bot.js',
   'lab-workspace-native-views.js',
+  'lab-workspace-native-chat.js',
   'lab-workspace-native.js',
   'lab-workspace-host.js',
   'lab-panel-popover.js',

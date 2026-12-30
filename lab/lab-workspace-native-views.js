@@ -99,13 +99,13 @@
         h('div', { className: 'agy-lab-tool-list' }, ...rows));
     }
 
-    function SessionPicker({ sessions = [], activeSessionId = '', api, txt, onRefresh }) {
+    function SessionPicker({ disabled = false, sessions = [], activeSessionId = '', api, txt, onRefresh }) {
       const [open, setOpen] = R.useState(false);
       const list = sessions.length ? sessions : [{ id: 'default', title: txt('新对话', 'New chat') }];
       const active = list.find(s => s.id === activeSessionId) || list[0];
       const triggerProps = {
         type: 'button',
-        className: 'agy-lab-session-trigger',
+        className: 'agy-lab-session-trigger', disabled,
         'aria-haspopup': 'listbox',
         'aria-expanded': open,
         'aria-label': txt('切换对话', 'Switch conversation'),
@@ -307,7 +307,7 @@
                 const res = await api.cloneSyncHistory?.();
                 if (res) setStatus(txt(`同步 +${res.updated?.length || 0}`, `Synced +${res.updated?.length || 0}`));
               }),
-            }, Icon('sync', 15)),
+            }, Icon('refresh', 15)),
             h(Uy, {
               variant: 'ghost',
               size: 'icon',
@@ -364,11 +364,11 @@
                             typeof api.cloneFocus === 'function'
                               ? h(Uy, { key: 'open', variant: 'ghost', size: 'sm', type: 'button', onClick: () => void runAction(() => api.cloneFocus(clone.id)) }, txt('打开', 'Open'))
                               : null,
-                            h(Uy, { key: 'stop', variant: 'ghost', size: 'icon', type: 'button', tooltip: txt('停止', 'Stop'), 'aria-label': txt('停止', 'Stop'), onClick: () => void runAction(() => api.cloneStop(clone.id)) }, Icon('stop', 15)),
+                            h(Uy, { key: 'stop', variant: 'ghost', size: 'icon', type: 'button', tooltip: txt('停止', 'Stop'), 'aria-label': txt('停止', 'Stop'), onClick: () => void runAction(() => api.cloneStop(clone.id)) }, Icon('stop_circle', 15)),
                           ]
                         : [
                             h(Uy, { key: 'launch', variant: 'primary', size: 'sm', type: 'button', disabled: busy, onClick: () => void runAction(() => api.cloneLaunch(clone.id, email || undefined)) }, txt('启动', 'Launch')),
-                            h(Uy, { key: 'del', variant: 'ghost', size: 'icon', type: 'button', tooltip: txt('删除', 'Delete'), 'aria-label': txt('删除', 'Delete'), disabled: busy, onClick: () => void runAction(() => api.cloneDelete(clone.id)) }, Icon('delete_outline', 15)),
+                            h(Uy, { key: 'del', variant: 'ghost', size: 'icon', type: 'button', tooltip: txt('删除', 'Delete'), 'aria-label': txt('删除', 'Delete'), disabled: busy, onClick: () => void runAction(() => api.cloneDelete(clone.id)) }, Icon('delete', 15)),
                           ])),
                   h(NativeMenuSelect, {
                     value: email || '',

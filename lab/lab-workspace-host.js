@@ -42,6 +42,9 @@
   let navWrap = null;
   let navButton = null;
   let navDot = null;
+  let navAnchor = null;
+  const navMetricsObserver = new MutationObserver(syncNavMetrics);
+
   let placedBeforeRunningGroup = false;
   let railToggleBtn = null;
   let railToggleDot = null;
@@ -135,6 +138,25 @@
     if (open && !railPinned && gridEl) syncRailState();
   }
 
+  function syncNavMetrics() {
+    if (!navButton) return;
+    // Powertools measures the actual plugins row, including compact mode and custom fonts.
+    const style = navAnchor?.style || {};
+    for (const key of ['paddingLeft', 'gap', 'height', 'fontSize', 'lineHeight']) {
+      navButton.style[key] = style[key] || '';
+    }
+    const icon = navButton.querySelector?.('svg');
+    if (icon) icon.style.width = navAnchor?.firstElementChild?.style.width || '';
+  }
+
+  function watchNavMetrics(anchor) {
+    if (anchor === navAnchor) return;
+    navMetricsObserver.disconnect?.();
+    navAnchor = anchor;
+    if (anchor) navMetricsObserver.observe(anchor, { attributes: true, attributeFilter: ['style'], subtree: true });
+    syncNavMetrics();
+  }
+
   function syncNavHighlight() {
     if (!navButton) return;
     navButton.setAttribute('aria-current', open ? 'page' : 'false');
@@ -143,6 +165,7 @@
   }
 
   function removeNavTrigger() {
+    watchNavMetrics(null);
     navWrap?.remove();
     navWrap = null;
     navButton = null;
@@ -185,12 +208,11 @@
   function ensureNavTrigger() {
     if (!botReady) return;
     if (!navWrap) {
-      const lang = currentLang();
       navDot = el('span', { className: 'agy-lab-nav-dot', hidden: true, 'aria-hidden': 'true' });
       navButton = el('button', {
         type: 'button',
         dataset: { testid: 'agy-lab-workspace-nav-trigger' },
-        style: { border: '0', background: 'transparent', cursor: 'pointer', font: 'inherit', textAlign: 'left' },
+        style: { border: '0', cursor: 'pointer', textAlign: 'left' },
         onClick: () => {
           if (open) closePage();
           else openPage(activeView);
@@ -202,6 +224,7 @@
     const target = resolveSidebarTarget();
     if (!target) return;
     const { parent, before } = target;
+    watchNavMetrics(parent.querySelector?.('[data-testid="agy-management-trigger"]') || null);
     const isBeforeRunningGroup = before?.dataset?.agyPowertoolsRoot === 'sidebar-running-group';
     const inParent = navWrap.parentElement === parent && (
       typeof navWrap.isConnected === 'boolean'

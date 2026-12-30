@@ -873,6 +873,7 @@
   flex-direction: column;
 }
 .agy-lab-native-ws {
+  container: bot-workspace / inline-size;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -890,6 +891,15 @@
   border-bottom: 1px solid color-mix(in srgb, var(--lab-border) 75%, transparent);
   background: var(--lab-bg);
   flex: none;
+}
+.agy-lab-ws-header .agy-lab-brand,
+.agy-lab-session-controls,
+.agy-lab-session-wrap,
+.agy-lab-session-trigger {
+  min-width: 0;
+}
+.agy-lab-ws-header .agy-lab-brand > span:first-of-type {
+  white-space: nowrap;
 }
 .agy-lab-ws-header .agy-lab-brand {
   font-size: 13.5px;
@@ -925,6 +935,7 @@
   pointer-events: none;
 }
 .agy-lab-ws-body {
+  position: relative;
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
@@ -1001,6 +1012,20 @@
   background: var(--lab-bg);
   box-sizing: border-box;
 }
+@container bot-workspace (max-width: 720px) {
+  .agy-lab-ws-body > .agy-lab-rail {
+    position: absolute;
+    inset: 0 0 0 auto;
+    z-index: 5;
+    max-width: 100%;
+    box-shadow: -6px 0 16px rgb(0 0 0 / 6%);
+  }
+}
+@container bot-workspace (max-width: 460px) {
+  .agy-lab-ws-header { padding: 0 8px; gap: 4px; }
+  .agy-lab-ws-header .agy-lab-brand > span:first-of-type { display: none; }
+  .agy-lab-header-actions { gap: 0; }
+}
 .agy-lab-rail-head {
   display: flex;
   align-items: center;
@@ -1017,6 +1042,11 @@
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+.agy-lab-rail-actions button,
+.agy-lab-clone-acts button,
+.pt-subws-composer-actions button {
+  flex-shrink: 0;
 }
 .agy-lab-rail-list {
   display: flex;
@@ -1078,7 +1108,8 @@
   background: var(--lab-card);
 }
 .agy-lab-clone-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -1309,6 +1340,25 @@
   justify-content: center;
   align-items: center;
   padding: 24px 0;
+}
+/* Keep the first prompt and editor together. Restore the bottom dock once a turn starts. */
+@container bot-workspace (min-width: 300px) {
+  .agy-lab-ws-main:has(.agy-lab-bot-feed[data-empty="true"]) {
+    justify-content: safe center;
+    overflow-y: auto;
+  }
+  .agy-lab-bot-scroll-stage:has(.agy-lab-bot-feed[data-empty="true"]) {
+    flex: none;
+    overflow: visible;
+  }
+}
+.agy-lab-native-ws .agy-lab-bot-hero-title {
+  font-size: 21px;
+  line-height: 1.35;
+}
+.agy-lab-native-ws .agy-lab-bot-suggestion {
+  font-size: 12px;
+  font-weight: 400;
 }
 .agy-lab-bot-hero {
   display: flex;
@@ -1644,6 +1694,18 @@ html[data-agy-user-bubble][data-agy-bubble-fg] .pt-ext-user-bubble-inner {
   line-height: 1.5;
   box-sizing: border-box;
   display: block;
+}
+.agy-lab-bot-dock .surface-composer-card {
+  padding: 8px;
+  gap: 8px;
+}
+.agy-lab-bot-dock .surface-composer-card .agy-lab-chat-editor {
+  padding: 4px 6px;
+  min-height: 36px;
+  font-size: 14px;
+}
+.agy-lab-bot-dock .surface-composer:focus-within {
+  outline: 1px solid color-mix(in srgb, var(--lab-primary) 35%, transparent);
 }
 .pt-subws-input::placeholder { color: var(--lab-muted); }
 .pt-subws-composer-bar {
