@@ -77,6 +77,17 @@ test('control bus enforces host/origin/token checks and CAS epoch validation', a
 
   const hbOk = await invoke(bus, { url: '/v1/clones/clone-1/heartbeat', headers: auth, body: { epoch: lease.epoch } });
   assert.equal(hbOk.status, 200);
+  assert.equal(hbOk.body.commands, undefined);
+
+  // Queued command (e.g. focus) is delivered once in heartbeat and then cleared.
+  assert.equal(bus.enqueueCommand('clone-1', 'focus'), true);
+  assert.equal(bus.enqueueCommand('clone-unknown', 'focus'), false);
+  const hbWithCmd = await invoke(bus, { url: '/v1/clones/clone-1/heartbeat', headers: auth, body: { epoch: lease.epoch } });
+  assert.equal(hbWithCmd.status, 200);
+  assert.deepEqual(hbWithCmd.body.commands, ['focus']);
+  const hbAfterCmd = await invoke(bus, { url: '/v1/clones/clone-1/heartbeat', headers: auth, body: { epoch: lease.epoch } });
+  assert.equal(hbAfterCmd.status, 200);
+  assert.equal(hbAfterCmd.body.commands, undefined);
 
   const hbStale = await invoke(bus, { url: '/v1/clones/clone-1/heartbeat', headers: auth, body: { epoch: lease.epoch + 10 } });
   assert.equal(hbStale.status, 409);

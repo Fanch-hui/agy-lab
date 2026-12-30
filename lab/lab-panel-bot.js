@@ -71,10 +71,27 @@
       },
     });
     const sendBtn = btn(txt('发送', 'Send'), () => void handleSend(), 'primary');
+    const progressEl = el('div', { className: 'agy-lab-bot-progress', hidden: true, dataset: { testid: 'agy-lab-bot-progress' } });
     const composer = el('div', { className: 'agy-lab-bot-composer' }, inputEl, sendBtn);
 
-    root.append(header, statusEl, drawerEl, feedEl, composer);
+    root.append(header, statusEl, drawerEl, feedEl, progressEl, composer);
     container.replaceChildren(root);
+
+    function setProgress(step) {
+      if (!step) {
+        progressEl.hidden = true;
+        progressEl.replaceChildren();
+        return;
+      }
+      progressEl.hidden = false;
+      const label = step.kind === 'tool_call'
+        ? `⚙ ${txt('调用', 'Running')} ${step.name}…`
+        : `${step.ok ? '✓' : '✗'} ${step.name}`;
+      progressEl.replaceChildren(el('span', {
+        className: 'agy-lab-bot-step',
+        dataset: { tone: step.kind === 'tool_result' && !step.ok ? 'error' : 'active' },
+      }, label));
+    }
 
     function buildChannelCard(type, title, fields) {
       const ch = (channels.channels && channels.channels[type]) || {};
@@ -194,7 +211,32 @@
       }
       for (const ev of (state.events || [])) {
         const line = formatEventLine(ev, txt);
-        if (line) nodes.push(el('div', { className: 'agy-lab-bot-event' }, line));
+        if (!line) continue;
+        const actions = [];
+        if (ev.type === 'task_completed') {
+          if (ev.cloneId && ev.cloneId !== 'master' && typeof api.cloneFocus === 'function') {
+            actions.push(btn(txt('聚焦', 'Focus'), () => {
+              void api.cloneFocus(ev.cloneId).catch(error => { statusEl.textContent = cleanError(error); });
+            }, 'ghost'));
+          }
+          if (typeof api.cloneSyncHistory === 'function') {
+            actions.push(btn(txt('同步', 'Sync'), () => {
+              void api.cloneSyncHistory().catch(error => { statusEl.textContent = cleanError(error); });
+            }, 'ghost'));
+          }
+        } else if (ev.type === 'quota_alert') {
+          actions.push(btn(txt('接力', 'Handoff'), () => {
+            const label = ev.cloneLabel || ev.cloneId || '';
+            inputEl.value = txt(
+              `把 ${label} 上正在运行的任务接力给额度更充裕的空闲分身`,
+              `Hand off the running task from ${label} to an idle clone with more quota`,
+            );
+            inputEl.focus();
+          }, 'ghost'));
+        }
+        nodes.push(el('div', { className: 'agy-lab-bot-event' },
+          el('span', { className: 'agy-lab-grow' }, line),
+          actions.length ? el('div', { className: 'agy-lab-toolbar' }, actions) : null));
       }
       if (!nodes.length) {
         nodes.push(el('div', { className: 'agy-lab-empty' }, txt(
@@ -213,6 +255,7 @@
       sendBtn.disabled = true;
       statusEl.textContent = txt('处理中…', 'Working…');
       inputEl.value = '';
+      setProgress(null);
       try {
         const result = await api.botSend(text);
         state.messages = [...(state.messages || []),
@@ -225,6 +268,7 @@
       } finally {
         sending = false;
         sendBtn.disabled = false;
+        setProgress(null);
       }
     }
 
@@ -241,10 +285,18 @@
 
     const offEvent = api.onBotEvent?.(event => {
       if (!event || destroyed) return;
+      if (sending && event.type === 'tool_call') {
+        setProgress({ kind: 'tool_call', name: event.name });
+        return;
+      }
+      if (sending && event.type === 'tool_result') {
+        setProgress({ kind: 'tool_result', name: event.name, ok: event.ok });
+        return;
+      }
       if (event.type === 'task_completed' || event.type === 'quota_alert') {
         state.events = [...(state.events || []), event];
+        renderFeed();
       }
-      renderFeed();
     }) || null;
     const offChannels = api.onBotChannelsChange?.(() => { if (drawerOpen) void refreshChannels(); }) || null;
     void refresh();

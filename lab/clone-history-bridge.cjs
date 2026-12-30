@@ -32,8 +32,12 @@ function createCloneHistoryBridge({
     const parsed = parseLsAddress(body.lsAddress);
     const port = parsed ? parsed.port : Number(body.port);
     if (!Number.isInteger(port) || port <= 0 || port > 65535) return false;
+    const rawOrigin = typeof body.lsOrigin === 'string' ? body.lsOrigin.trim().replace(/\/+$/, '') : '';
+    const origin = /^https?:\/\/[^/]+$/i.test(rawOrigin)
+      ? rawOrigin
+      : `http://${parsed?.host || '127.0.0.1'}`;
     lsEndpoints.set(cloneId, {
-      origin: typeof body.lsOrigin === 'string' && body.lsOrigin ? body.lsOrigin : 'http://',
+      origin,
       port,
       csrfToken: typeof body.csrfToken === 'string' ? body.csrfToken : '',
     });

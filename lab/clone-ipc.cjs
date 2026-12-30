@@ -25,6 +25,7 @@ function createCloneStack({
 
   const masterDir = electronApp.getPath('userData');
   const conversationClient = require('./clone-conversation-client.cjs');
+  const { proxyFetch } = require('./proxy-transport.cjs');
   const { createWorkspaceGuard } = require('./workspace-guard.cjs');
   const { createBotTools } = require('./bot-tools.cjs');
   const { createBotEngine } = require('./bot-engine.cjs');
@@ -37,6 +38,7 @@ function createCloneStack({
     chatgptQuota,
     conversationClient,
     workspaceGuard: createWorkspaceGuard(),
+    focusClone: cloneId => cloneManager.focusClone(cloneId),
   });
   const botEngine = createBotEngine({
     masterDir,
@@ -69,6 +71,7 @@ function createCloneStack({
     masterDir,
     encryption,
     botEngine,
+    fetchFn: proxyFetch,
   });
 
   botEngine.startMonitor(15_000);
@@ -85,6 +88,7 @@ function createCloneStack({
   register('clone-launch', (id, googleEmail) => cloneManager.launchClone(id, googleEmail ? { googleEmail } : {}));
   register('clone-stop', id => cloneManager.stopClone(id));
   register('clone-switch-account', (id, email) => cloneManager.switchCloneAccount(id, email));
+  register('clone-focus', id => cloneManager.focusClone(id));
   register('clone-open-master-login', async () => {
     onMasterLogin?.();
     return true;

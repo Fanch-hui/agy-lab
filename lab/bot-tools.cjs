@@ -3,6 +3,7 @@
 // Unified tool executor for Master Bot: clone lifecycle, quota selection, task dispatch,
 // workspace conflict/worktree isolation, progress inspection, and task handoff.
 // Pure Node module: no Electron or CLI imports.
+const fs = require('node:fs');
 const path = require('node:path');
 const convClient = require('./clone-conversation-client.cjs');
 const { createWorkspaceGuard } = require('./workspace-guard.cjs');
@@ -258,6 +259,29 @@ function createBotTools({
     };
   }
 
+  function listProjects() {
+    if (!masterDir) return { projects: [] };
+    const projectsDir = path.join(masterDir, 'gemini', 'config', 'projects');
+    let entries = [];
+    try {
+      entries = fs.readdirSync(projectsDir).filter(name => name.endsWith('.json')).slice(0, 100);
+    } catch {
+      return { projects: [] };
+    }
+    const projects = [];
+    for (const name of entries) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(projectsDir, name), 'utf8'));
+        const id = String(parsed?.id || name.replace(/\.json$/i, ''));
+        const projectName = String(parsed?.name || parsed?.displayName || id);
+        const projectPath = String(parsed?.path || parsed?.rootPath || parsed?.workspacePath || parsed?.folderPath || '');
+        projects.push({ id, name: projectName, ...(projectPath ? { path: projectPath } : {}) });
+      } catch { /* skip malformed */ }
+    }
+    projects.sort((a, b) => a.name.localeCompare(b.name));
+    return { projects };
+  }
+
   const handlers = {
     list_clones: async () => {
       const state = await cloneManager.getState();
@@ -269,6 +293,7 @@ function createBotTools({
         })),
       };
     },
+    list_projects: async () => listProjects(),
     get_quota_overview: getQuotaOverview,
     launch_clone: async ({ cloneId, googleEmail }) => cloneManager.launchClone(cloneId, googleEmail ? { googleEmail } : {}),
     stop_clone: async ({ cloneId }) => cloneManager.stopClone(cloneId),

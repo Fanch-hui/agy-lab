@@ -67,6 +67,7 @@ const settingsFile = path.join(__dirname, 'connections.html');
 let settingsWindow;
 let proxyRecovery = false;
 let quittingForClones = false;
+let quitConfirming = false;
 let pendingTest;
 let pendingSignIn;
 const siwc = require('./siwc.cjs');
@@ -105,7 +106,7 @@ function focusMasterForLogin() {
 }
 
 const cloneRuntime = cloneEnv.CLONES_ENABLED && cloneCtx.isClone
-  ? require('./clone-runtime.cjs').initCloneRuntime(cloneCtx, { app })
+  ? require('./clone-runtime.cjs').initCloneRuntime(cloneCtx, { app, getWindows: () => BrowserWindow.getAllWindows() })
   : null;
 const errorBackends = require('./error-backends.cjs');
 const cloneManager = cloneEnv.CLONES_ENABLED && !cloneCtx.isClone
@@ -174,6 +175,31 @@ app.once('ready', () => {
   timer.unref();
   powerMonitor.on('resume', onResume);
   powerMonitor.on('unlock-screen', onUnlock);
+  app.on('before-quit', event => {
+    if (!cloneManager?.hasRunningClones() || quittingForClones) return;
+    event.preventDefault();
+    if (quitConfirming) return;
+    quitConfirming = true;
+    const parent = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().find(w => !w.isDestroyed()) || undefined;
+    const zh = !app.getLocale || app.getLocale().startsWith('zh');
+    void dialog.showMessageBox(parent, {
+      type: 'warning',
+      buttons: zh ? ['取消', '停止分身并退出'] : ['Cancel', 'Stop clones and quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+      message: zh ? '有分身窗口正在运行' : 'Clone windows are still running',
+      detail: zh
+        ? '退出主体将停止全部分身并同步已完成的历史会话。'
+        : 'Quitting Master will stop all clones and sync completed history.',
+    }).then(({ response }) => {
+      quitConfirming = false;
+      if (response === 1) {
+        quittingForClones = true;
+        void cloneManager.dispose().finally(() => app.quit());
+      }
+    }).catch(() => { quitConfirming = false; });
+  });
   app.once('will-quit', event => {
     if (cloneManager?.hasRunningClones() && !quittingForClones) {
       event.preventDefault();

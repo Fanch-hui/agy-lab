@@ -46,10 +46,12 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   for (const name of [
     'lab-panel-core.js',
     'lab-panel-google.js',
+    'lab-panel-clones.js',
     'lab-panel-chatgpt.js',
     'lab-panel-models.js',
     'lab-panel-env.js',
     'lab-panel-subagents.js',
+    'lab-panel-bot.js',
     'lab-panel-popover.js',
     'lab-panel-compact-hint.js',
     'lab-standalone-host.js',
@@ -69,13 +71,11 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   assert.match(standaloneBundle, /agy-lab-panel-style/);
   assert.match(standaloneBundle, /agy-lab-nav-trigger/);
   assert.match(standaloneBundle, /agy-lab-ui-ready/);
-  assert.doesNotMatch(standaloneBundle, /lab-panel-clones\.js|lab-panel-bot\.js/);
 
   const powertoolsBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: true });
   assert.doesNotThrow(() => new vm.Script(powertoolsBundle, { filename: 'lab-powertools-bundle.js' }));
   assert.match(powertoolsBundle, /agy-lab-panel-style/);
   assert.doesNotMatch(powertoolsBundle, /agy-lab-nav-trigger/, 'Powertools bundle must not mount standalone sidebar trigger');
-  assert.doesNotMatch(powertoolsBundle, /lab-panel-clones\.js|lab-panel-bot\.js/);
 
   // Execute the shared UI bundle inside a minimal browser-like sandbox and confirm every mounter registers.
   const styleNode = { id: '', textContent: '' };
@@ -97,7 +97,7 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   sandbox.globalThis = sandbox;
   sandbox.dispatchEvent = () => {};
   vm.runInNewContext(powertoolsBundle, sandbox, { filename: 'lab-powertools-bundle.js' });
-  for (const fn of ['createLabApi', 'mountGoogleAccounts', 'mountChatgptAccounts', 'mountAccountsPanel', 'mountModelsPanel', 'mountEnvPanel', 'mountSubagentModelsPanel']) {
+  for (const fn of ['createLabApi', 'mountGoogleAccounts', 'mountChatgptAccounts', 'mountAccountsPanel', 'mountModelsPanel', 'mountEnvPanel', 'mountSubagentModelsPanel', 'mountClonesPanel', 'mountCloneBadge', 'mountBotPanel']) {
     assert.equal(typeof sandbox.__agyLabUi?.[fn], 'function', `__agyLabUi.${fn} must register`);
   }
 });

@@ -74,9 +74,18 @@ function createCloneControlBus({
   onConversationUnlock,
 } = {}) {
   const tokens = new Map();
+  const pendingCommands = new Map();
   let server;
   let port = 0;
   let url = '';
+
+  function enqueueCommand(cloneId, command) {
+    if (!tokens.has(cloneId) || typeof command !== 'string' || !command) return false;
+    const list = pendingCommands.get(cloneId) || [];
+    if (list.at(-1) !== command && list.length < 8) list.push(command);
+    pendingCommands.set(cloneId, list);
+    return true;
+  }
 
   function registerClone(cloneId, token) {
     if (!isValidCloneId(cloneId) || typeof token !== 'string' || token.length < 16) {
@@ -87,6 +96,7 @@ function createCloneControlBus({
 
   function unregisterClone(cloneId) {
     tokens.delete(cloneId);
+    pendingCommands.delete(cloneId);
   }
 
   function checkAuth(req, cloneId) {
@@ -127,7 +137,9 @@ function createCloneControlBus({
       });
       if (!rt) return { status: 409, payload: { error: { code: 409, message: '分身租约已过期。' } } };
       onHeartbeat?.(cloneId, body);
-      return { status: 200, payload: { ok: true } };
+      const commands = pendingCommands.get(cloneId) || [];
+      pendingCommands.delete(cloneId);
+      return { status: 200, payload: commands.length ? { ok: true, commands } : { ok: true } };
     }
     if (action === 'token-report') {
       const email = typeof body.email === 'string' ? body.email : '';
@@ -264,9 +276,10 @@ function createCloneControlBus({
 
   function unregisterAll() {
     tokens.clear();
+    pendingCommands.clear();
   }
 
-  return { start, close, handle, registerClone, unregisterClone, unregisterAll, get url() { return url; }, get port() { return port; } };
+  return { start, close, handle, registerClone, unregisterClone, unregisterAll, enqueueCommand, get url() { return url; }, get port() { return port; } };
 }
 
 module.exports = { createCloneControlBus };

@@ -408,7 +408,11 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.match(panelsSrc, /function LabModelsHost\(/);
   assert.match(panelsSrc, /function LabEnvHost\(/);
   assert.match(panelsSrc, /function LabSubagentModelsHost\(/);
+  assert.match(panelsSrc, /function LabClonesHost\(/);
+  assert.match(panelsSrc, /function LabBotHost\(/);
   assert.match(panelsSrc, /id:'lab-subagent-models'/);
+  assert.match(panelsSrc, /id:'lab-clones'/);
+  assert.match(panelsSrc, /id:'lab-bot'/);
   assert.match(panelsSrc, /pricing\.setOverride/);
   assert.match(panelsSrc, /pricing\.resetOverride/);
   assert.match(panelsSrc, /agy-price-add/);
@@ -562,8 +566,8 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.match(uiSrc, /const showContext = Boolean\(!globalThis\.__agyLabManaged && hasConversation && options\.contextRing\);/);
   assert.match(uiSrc, /const showQuota = Boolean\(!globalThis\.__agyLabManaged && options\.composerQuota && resolvedQuotaItems\.length\);/);
   assert.match(uiSrc, /__agyLabBridge\?\.on==='function'/);
-  assert.match(uiSrc, /offLabOpenPanel\?\.\(\)/);
-  assert.match(uiSrc, /const tab=\(payload\?\.tab==='settings'\|\|payload\?\.tab==='env'\)\?'settings':'quota';\s+openManagementTab\(tab\)/);
+  assert.match(uiSrc, /offLabOpenPanel\?\.\(\); offCloneBadgeReady\?\.\(\)/);
+  assert.match(uiSrc, /const tab=\(payload\?\.tab==='settings'\|\|payload\?\.tab==='env'\|\|payload\?\.tab==='clones'\|\|payload\?\.tab==='bot'\)\?'settings':'quota';\s+openManagementTab\(tab\)/);
   // Syntax-verify all patched renderer scripts.
   for (const [name, src] of [['native-panels.js', panelsSrc], ['native-client.js', clientSrc], ['native-ui.js', uiSrc]]) {
     assert.doesNotThrow(() => new vm.Script(src, { filename: name }), `${name} must remain valid JS`);

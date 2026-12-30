@@ -122,6 +122,11 @@
 
       const actions = [];
       if (clone.running) {
+        if (typeof api.cloneFocus === 'function') {
+          actions.push(btn(txt('聚焦', 'Focus'), () => void runAction(async () => {
+            await api.cloneFocus(clone.id);
+          }), 'ghost'));
+        }
         if (typeof api.cloneSyncHistory === 'function') {
           actions.push(btn(txt('同步', 'Sync'), () => void runAction(async () => {
             const res = await api.cloneSyncHistory(clone.id);

@@ -14,6 +14,31 @@ const MAX_HISTORY = 60;
 const MAX_EVENTS = 50;
 const QUOTA_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
 const MONITOR_INTERVAL_MS = 15_000;
+const MAX_CONTEXT_TURNS = 12;
+const MAX_CONTEXT_CHARS = 16_000;
+
+function buildContextContents(priorMessages, currentText) {
+  const selected = [];
+  let totalChars = 0;
+  for (let i = (priorMessages || []).length - 1; i >= 0 && selected.length < MAX_CONTEXT_TURNS; i--) {
+    const msg = priorMessages[i];
+    const text = typeof msg?.text === 'string' ? msg.text.trim() : '';
+    if (!text) continue;
+    if (totalChars + text.length > MAX_CONTEXT_CHARS) break;
+    selected.push({ role: msg.role === 'assistant' ? 'model' : 'user', text });
+    totalChars += text.length;
+  }
+  selected.reverse();
+  while (selected.length && selected[0].role === 'model') selected.shift();
+  selected.push({ role: 'user', text: currentText });
+  const merged = [];
+  for (const item of selected) {
+    const last = merged.at(-1);
+    if (last && last.role === item.role) last.text += `\n\n${item.text}`;
+    else merged.push({ role: item.role, text: item.text });
+  }
+  return merged.map(item => ({ role: item.role, parts: [{ text: item.text }] }));
+}
 
 function writeJsonAtomic(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -128,8 +153,8 @@ function createBotEngine({
     return getState();
   }
 
-  async function runToolRounds(connection, clean, scope, signal, onDelta) {
-    const contents = [{ role: 'user', parts: [{ text: clean }] }];
+  async function runToolRounds(connection, clean, scope, signal, onDelta, priorMessages = []) {
+    const contents = buildContextContents(priorMessages, clean);
     const toolTrace = [];
     for (let round = 0; round < config.maxToolRounds; round++) {
       let textOut = '';
@@ -179,6 +204,7 @@ function createBotEngine({
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw new Error('消息不能为空。');
     const scope = channel === 'desktop' ? 'desktop' : 'remote';
+    const priorMessages = messages.slice();
     messages.push({ role: 'user', text: clean, channel, timestamp: new Date().toISOString() });
     saveHistory();
 
@@ -195,7 +221,7 @@ function createBotEngine({
       return { reply, toolTrace: [] };
     }
     const connection = await resolveConnection(config.connectionId, signal);
-    const result = await runToolRounds(connection, clean, scope, signal, onDelta);
+    const result = await runToolRounds(connection, clean, scope, signal, onDelta, priorMessages);
     messages.push({ role: 'assistant', text: result.reply, channel, timestamp: new Date().toISOString() });
     saveHistory();
     return result;

@@ -5,7 +5,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const CLONES_ENABLED = false;
+const CLONES_ENABLED = true;
 const CLONE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,23}$/;
 const BUILD_INFO_NAME = 'build-info.json';
 const ENV_CRED_HOME = 'AGY_LAB_CRED_HOME';

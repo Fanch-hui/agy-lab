@@ -10,10 +10,26 @@ function patchUi(src, replaceOnce) {
   src = replaceOnce(
     src,
     consumeRequestedTab,
-    `    const offLabOpenPanel=globalThis.__agyLabManaged&&typeof globalThis.__agyLabBridge?.on==='function'
+    `    const offCloneBadgeReady=(()=>{
+      if(!globalThis.__agyLabManaged)return null;
+      let handle=null;
+      const tryMount=()=>{
+        if(handle||globalThis.__agyLabCloneBadgeMounted)return Boolean(handle);
+        const fn=globalThis.__agyLabUi?.mountCloneBadge;
+        if(typeof fn!=='function')return false;
+        globalThis.__agyLabCloneBadgeMounted=true;
+        handle=fn({});
+        return true;
+      };
+      if(tryMount())return ()=>{try{handle?.destroy?.();}catch{};globalThis.__agyLabCloneBadgeMounted=false;};
+      const onReady=()=>{if(tryMount())window.removeEventListener('agy-lab-ui-ready',onReady);};
+      window.addEventListener('agy-lab-ui-ready',onReady);
+      return ()=>{window.removeEventListener('agy-lab-ui-ready',onReady);try{handle?.destroy?.();}catch{};globalThis.__agyLabCloneBadgeMounted=false;};
+    })();
+    const offLabOpenPanel=globalThis.__agyLabManaged&&typeof globalThis.__agyLabBridge?.on==='function'
       ?globalThis.__agyLabBridge.on('open-panel',payload=>{
         if(disposed)return;
-        const tab=(payload?.tab==='settings'||payload?.tab==='env')?'settings':'quota';
+        const tab=(payload?.tab==='settings'||payload?.tab==='env'||payload?.tab==='clones'||payload?.tab==='bot')?'settings':'quota';
         openManagementTab(tab);
       }):null;
 ${consumeRequestedTab}`,
@@ -22,7 +38,7 @@ ${consumeRequestedTab}`,
   return replaceOnce(
     src,
     '        disposed = true;',
-    '        disposed = true; try { offLabOpenPanel?.(); } catch {}',
+    '        disposed = true; try { offLabOpenPanel?.(); offCloneBadgeReady?.(); } catch {}',
     'native-ui.js Lab open-panel cleanup',
   );
 }
@@ -114,6 +130,45 @@ function patchPanels(src, replaceOnce) {
       if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载 AGY Lab 设置…','Loading AGY Lab settings…'));
       return h('div',{ref:hostRef});
     }
+    function useLabIsClone(){
+      const [isClone,setIsClone]=R.useState(false);
+      R.useEffect(()=>{
+        let alive=true;
+        Promise.resolve(globalThis.__agyLabBridge?.invoke?.('clone-self')).then(info=>{
+          if(alive&&info?.isClone)setIsClone(true);
+        }).catch(()=>{});
+        return()=>{alive=false;};
+      },[]);
+      return isClone;
+    }
+    function LabClonesHost({lang}){
+      const hostRef=R.useRef(null);
+      const isClone=useLabIsClone();
+      const hasUi=useLabUiReady('mountClonesPanel');
+      R.useEffect(()=>{
+        const node=hostRef.current;
+        if(isClone||!node||!hasUi||!globalThis.__agyLabUi?.mountClonesPanel)return;
+        const handle=globalThis.__agyLabUi.mountClonesPanel(node,{lang});
+        return()=>{handle?.destroy?.();};
+      },[lang,hasUi,isClone]);
+      if(isClone)return null;
+      if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载分身管理…','Loading AGY Lab clones…'));
+      return h('div',{ref:hostRef});
+    }
+    function LabBotHost({lang}){
+      const hostRef=R.useRef(null);
+      const isClone=useLabIsClone();
+      const hasUi=useLabUiReady('mountBotPanel');
+      R.useEffect(()=>{
+        const node=hostRef.current;
+        if(isClone||!node||!hasUi||!globalThis.__agyLabUi?.mountBotPanel)return;
+        const handle=globalThis.__agyLabUi.mountBotPanel(node,{lang});
+        return()=>{handle?.destroy?.();};
+      },[lang,hasUi,isClone]);
+      if(isClone)return null;
+      if(!hasUi)return h('div',{className:'pt-card p-6 text-center pt-muted'},text('正在加载主控 Bot…','Loading Master Bot…'));
+      return h('div',{ref:hostRef});
+    }
     function Quotas({dashboard:quotaDashboard=null}={}){`,
     'native-panels.js Lab React host wrappers',
   );
@@ -165,6 +220,18 @@ function patchPanels(src, replaceOnce) {
           custom:true,
           search:['AGY Lab','Lab',text('子代理模型限制','Subagent Model Policy'),text('子代理','Subagent'),text('子智能体','Subagents'),text('模型限制','Model Policy'),'subagent','inherit','model policy'],
           render:()=>h(LabSubagentModelsHost,{key:'lab-subagent-models',lang:options.language})
+        },{
+          id:'lab-clones',
+          category:'lab',
+          custom:true,
+          search:['AGY Lab','Lab',text('分身','Clones'),text('多窗口','Multi-window'),text('历史同步','History Sync'),'clone','clones','window','sync'],
+          render:()=>h(LabClonesHost,{key:'lab-clones',lang:options.language})
+        },{
+          id:'lab-bot',
+          category:'lab',
+          custom:true,
+          search:['AGY Lab','Lab',text('主控 Bot','Master Bot'),text('远程通道','Remote Channels'),'bot','Telegram','Feishu',text('飞书','Feishu'),'dispatch','handoff'],
+          render:()=>h(LabBotHost,{key:'lab-bot',lang:options.language})
         },{
           id:'lab-environment',
           category:'lab',

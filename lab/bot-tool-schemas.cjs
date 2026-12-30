@@ -4,7 +4,7 @@
 // Pure Node module: no Electron or CLI imports.
 
 const REMOTE_ALLOWED_TOOLS = new Set([
-  'list_clones', 'get_quota_overview', 'dispatch_task', 'list_tasks',
+  'list_clones', 'list_projects', 'get_quota_overview', 'dispatch_task', 'list_tasks',
   'get_task_progress', 'handoff_task', 'sync_history', 'launch_clone', 'stop_clone',
 ]);
 
@@ -12,6 +12,11 @@ const TOOL_DECLARATIONS = [
   {
     name: 'list_clones',
     description: 'List all configured clones, their running/connected state, and leased Google accounts.',
+    parametersJsonSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_projects',
+    description: 'List configured workspace projects (id, name, path) so tasks can target a specific projectId.',
     parametersJsonSchema: { type: 'object', properties: {} },
   },
   {

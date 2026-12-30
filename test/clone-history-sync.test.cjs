@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createCloneHistorySync } = require('../lab/clone-history-sync.cjs');
+const { createCloneHistoryBridge } = require('../lab/clone-history-bridge.cjs');
 
 function seedConversation(appDir, id, content, mtimeMs) {
   fs.mkdirSync(path.join(appDir, 'conversations'), { recursive: true });
@@ -137,4 +138,20 @@ test('syncProjects preserves IDs and resolves display name collisions bidirectio
   const merged = JSON.parse(fs.readFileSync(path.join(masterProj, 'id-clone.json'), 'utf8'));
   assert.equal(merged.id, 'id-clone');
   assert.match(merged.name, /Project 2/);
+});
+
+test('clone history bridge falls back to valid loopback origin when lsOrigin is omitted or malformed', t => {
+  const masterDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-hist-bridge-'));
+  t.after(() => fs.rmSync(masterDir, { recursive: true, force: true }));
+  const bridge = createCloneHistoryBridge({ masterDir });
+
+  assert.equal(bridge.recordEndpoint('clone-1', { port: 41234 }), true);
+  assert.equal(bridge.getCloneEndpoint('clone-1').origin, 'http://127.0.0.1');
+
+  assert.equal(bridge.recordEndpoint('clone-1', { lsAddress: '127.0.0.1:41235', lsOrigin: 'http://' }), true);
+  assert.equal(bridge.getCloneEndpoint('clone-1').origin, 'http://127.0.0.1');
+  assert.equal(bridge.getCloneEndpoint('clone-1').port, 41235);
+
+  assert.equal(bridge.recordEndpoint('clone-1', { lsOrigin: 'http://127.0.0.1', port: 41236 }), true);
+  assert.equal(bridge.getCloneEndpoint('clone-1').origin, 'http://127.0.0.1');
 });

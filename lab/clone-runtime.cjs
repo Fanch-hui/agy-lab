@@ -22,6 +22,7 @@ function initCloneRuntime(cloneCtx, {
   app,
   fetchFn = globalThis.fetch,
   restartLs = async () => { await lsRestart.restartWith(async () => true); },
+  getWindows = null,
 } = {}) {
   if (!cloneCtx?.isClone) throw new Error('仅在分身模式下可用。');
   if (!cloneCtx.controlUrl || !cloneCtx.controlToken || !Number.isInteger(cloneCtx.epoch) || cloneCtx.epoch <= 0) {
@@ -151,6 +152,18 @@ function initCloneRuntime(cloneCtx, {
     return res.data || { vaultCount: 0, pendingUpdates: 0, activeLocks: [] };
   }
 
+  function focusCloneWindow() {
+    const wins = typeof getWindows === 'function'
+      ? (getWindows() || [])
+      : (app?.BrowserWindow?.getAllWindows?.() || []);
+    const win = wins.find(item => item && !item.isDestroyed?.());
+    if (!win) return false;
+    if (win.isMinimized?.()) win.restore?.();
+    win.show?.();
+    win.focus?.();
+    return true;
+  }
+
   async function sendHeartbeat() {
     if (disposed) return;
     try {
@@ -168,6 +181,9 @@ function initCloneRuntime(cloneCtx, {
         return;
       }
       if (!res.ok) throw new Error(`heartbeat status ${res.status}`);
+      if (Array.isArray(res.data?.commands) && res.data.commands.includes('focus')) {
+        focusCloneWindow();
+      }
       consecutiveFailures = 0;
     } catch (error) {
       consecutiveFailures += 1;

@@ -73,3 +73,44 @@ test('prepareLanguageServerEnv rejects empty or mismatched credential slot', asy
   t.after(() => runtimeMismatch.dispose());
   assert.throws(() => prepareLanguageServerEnv({}), /不一致/);
 });
+
+test('clone runtime focuses its window when heartbeat delivers focus command', async t => {
+  const ctx = makeCtx(t);
+  const cloneSlot = createCloneCredentialSlot(ctx.credHomeDir);
+  await cloneSlot.write(value('a@example.test', 'refresh-a'));
+
+  let heartbeatCalls = 0;
+  const fetchFn = async url => {
+    if (url.endsWith('/heartbeat')) {
+      heartbeatCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, ...(heartbeatCalls === 1 ? { commands: ['focus'] } : {}) }),
+      };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  const win = {
+    minimized: true,
+    shown: 0,
+    focused: 0,
+    restored: 0,
+    isDestroyed: () => false,
+    isMinimized() { return this.minimized; },
+    restore() { this.restored++; this.minimized = false; },
+    show() { this.shown++; },
+    focus() { this.focused++; },
+  };
+  const runtime = initCloneRuntime(ctx, {
+    app: { on() {}, quit() {} },
+    fetchFn,
+    getWindows: () => [win],
+  });
+  t.after(() => runtime.dispose());
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(win.restored, 1);
+  assert.equal(win.shown, 1);
+  assert.equal(win.focused, 1);
+});

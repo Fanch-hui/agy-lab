@@ -231,6 +231,14 @@ function createCloneManager({
     return row;
   }
 
+  function focusClone(cloneId) {
+    const clone = registry.get(cloneId);
+    if (!clone) throw new Error('分身不存在。');
+    if (!running.has(cloneId)) throw new Error('分身尚未运行。');
+    const queued = controlBus.enqueueCommand(cloneId, 'focus');
+    return { ok: true, cloneId, queued };
+  }
+
   async function deleteClone(cloneId) {
     if (running.has(cloneId)) throw new Error('请先停止该分身再删除。');
     registry.remove(cloneId);
@@ -307,6 +315,7 @@ function createCloneManager({
     launchClone,
     stopClone,
     switchCloneAccount,
+    focusClone,
     hasRunningClones,
     stopAllClones,
     dispose,

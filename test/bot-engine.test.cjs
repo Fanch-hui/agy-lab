@@ -202,3 +202,68 @@ test('proactive monitor emits task_completed and deduplicated quota_alert events
   const second = await engine.pollEvents();
   assert.equal(second.filter(e => e.type === 'quota_alert').length, 0);
 });
+
+test('bot engine preserves multi-turn context across consecutive messages', async t => {
+  const env = makeFakeCloud(t);
+  const tools = createBotTools({
+    masterDir: env.dir,
+    cloneManager: env.cloneManager,
+    googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient,
+    workspaceGuard: createWorkspaceGuard(),
+  });
+  const seenRequests = [];
+  let turn = 0;
+  const engine = createBotEngine({
+    masterDir: env.dir,
+    botTools: tools,
+    listConnections: () => [{ id: 'mock-conn', displayName: 'Mock Model', model: 'mock-1' }],
+    resolveConnection: async id => ({ id, model: 'mock-1', baseUrl: 'https://example.test', apiKey: 'test' }),
+    generateFn: async ({ request, onChunk }) => {
+      seenRequests.push(structuredClone(request.contents));
+      turn++;
+      onChunk({ candidates: [{ content: { parts: [{ text: `reply-${turn}` }] } }] });
+    },
+  });
+  engine.setConfig({ connectionId: 'mock-conn' });
+
+  const r1 = await engine.sendMessage({ text: 'first question' });
+  assert.equal(r1.reply, 'reply-1');
+  const r2 = await engine.sendMessage({ text: 'follow up question' });
+  assert.equal(r2.reply, 'reply-2');
+  assert.deepEqual(seenRequests[1].map(item => item.role), ['user', 'model', 'user']);
+  assert.equal(seenRequests[1][0].parts[0].text, 'first question');
+  assert.equal(seenRequests[1][1].parts[0].text, 'reply-1');
+  assert.equal(seenRequests[1][2].parts[0].text, 'follow up question');
+});
+
+test('bot tools support focus_clone delegation and list_projects in desktop and remote scopes', async t => {
+  const env = makeFakeCloud(t);
+  const focused = [];
+  const tools = createBotTools({
+    masterDir: env.dir,
+    cloneManager: env.cloneManager,
+    googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient,
+    workspaceGuard: createWorkspaceGuard(),
+    focusClone: cloneId => { focused.push(cloneId); return { ok: true, cloneId }; },
+  });
+
+  const focusRes = await tools.execute('focus_clone', { cloneId: 'clone-1' });
+  assert.equal(focusRes.ok, true);
+  assert.deepEqual(focused, ['clone-1']);
+
+  const projDir = path.join(env.dir, 'gemini', 'config', 'projects');
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, 'proj-b.json'), JSON.stringify({ id: 'proj-b', name: 'Beta', path: '/work/beta' }));
+  fs.writeFileSync(path.join(projDir, 'proj-a.json'), JSON.stringify({ id: 'proj-a', displayName: 'Alpha', rootPath: '/work/alpha' }));
+  fs.writeFileSync(path.join(projDir, 'broken.json'), '{invalid');
+
+  const desktopProjects = await tools.execute('list_projects', {}, { scope: 'desktop' });
+  const remoteProjects = await tools.execute('list_projects', {}, { scope: 'remote' });
+  assert.deepEqual(desktopProjects.projects, [
+    { id: 'proj-a', name: 'Alpha', path: '/work/alpha' },
+    { id: 'proj-b', name: 'Beta', path: '/work/beta' },
+  ]);
+  assert.deepEqual(remoteProjects.projects, desktopProjects.projects);
+});

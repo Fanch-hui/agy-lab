@@ -698,11 +698,32 @@
 }
 .agy-lab-bot-event {
   align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 10px;
   border-radius: 8px;
   border: 1px dashed var(--lab-border);
   font-size: 12px;
   color: var(--lab-muted);
+}
+.agy-lab-bot-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.agy-lab-bot-step {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: var(--lab-secondary);
+  color: var(--lab-muted);
+  font-variant-numeric: tabular-nums;
+}
+.agy-lab-bot-step[data-tone="error"] {
+  color: var(--lab-error);
 }
 .agy-lab-bot-composer {
   display: flex;

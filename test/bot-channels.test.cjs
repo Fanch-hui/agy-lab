@@ -211,3 +211,36 @@ test('feishu adapter validates https domains, signs webhooks, handles url_verifi
   await invokeWebhook(eventBody);
   assert.equal(received.length, 1);
 });
+
+test('channel manager uses injected fetchFn (proxyFetch) for Telegram and Feishu requests', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-ch-proxy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const botEngine = makeBotEngine();
+  const requestedUrls = [];
+  const fetchFn = async url => {
+    requestedUrls.push(String(url));
+    if (String(url).includes('getMe')) {
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { username: 'proxy_bot' } }) };
+    }
+    if (String(url).includes('tenant_access_token')) {
+      return { ok: true, status: 200, json: async () => ({ code: 0, tenant_access_token: 'tok', expire: 3600 }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, code: 0 }) };
+  };
+  const manager = createBotChannelManager({
+    masterDir: dir,
+    encryption: makeEncryption(),
+    botEngine,
+    fetchFn,
+  });
+  await manager.saveChannel('telegram', { token: '123:abc', allowedSenders: ['1'], enabled: false });
+  const tgRes = await manager.testChannel('telegram');
+  assert.equal(tgRes.botUsername, 'proxy_bot');
+
+  await manager.saveChannel('feishu', { mode: 'open-app', appId: 'cli_1', appSecret: 'sec_1', enabled: false });
+  const fsRes = await manager.testChannel('feishu');
+  assert.equal(fsRes.ok, true);
+  assert.ok(requestedUrls.some(u => u.includes('getMe')));
+  assert.ok(requestedUrls.some(u => u.includes('tenant_access_token')));
+  await manager.dispose();
+});
