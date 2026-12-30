@@ -6,6 +6,7 @@
 const REMOTE_ALLOWED_TOOLS = new Set([
   'job_report', 'manage_task', 'list_clones', 'list_projects', 'get_quota_overview', 'dispatch_task', 'list_tasks',
   'get_task_progress', 'handoff_task', 'sync_history', 'launch_clone', 'stop_clone',
+  'get_lab_settings', 'list_models', 'sync_clone_config',
 ]);
 
 const TOOL_DECLARATIONS = [
@@ -129,6 +130,130 @@ const TOOL_DECLARATIONS = [
     parametersJsonSchema: {
       type: 'object',
       properties: { cloneId: { type: 'string' } },
+    },
+  },
+  {
+    name: 'create_clone',
+    description: 'Create a new clone and optionally bind Google and/or ChatGPT accounts (desktop only).',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Display name for the new clone.' },
+        googleEmail: { type: 'string', description: 'Optional preferred Google account email.' },
+        chatgptAccountId: { type: 'string', description: 'Optional ChatGPT subscription account ID (empty to follow master).' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'update_clone',
+    description: 'Update a clone name, preferred Google account, or preferred ChatGPT account (desktop only).',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        cloneId: { type: 'string' },
+        name: { type: 'string' },
+        googleEmail: { type: 'string' },
+        chatgptAccountId: { type: 'string', description: 'ChatGPT account ID, or empty string to follow master.' },
+      },
+      required: ['cloneId'],
+    },
+  },
+  {
+    name: 'delete_clone',
+    description: 'Delete a stopped clone (desktop only).',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: { cloneId: { type: 'string' } },
+      required: ['cloneId'],
+    },
+  },
+  {
+    name: 'sync_clone_config',
+    description: 'Immediately sync Master non-account configuration (MCP, proxy, projects, review cadence) to one or all clones.',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: { cloneId: { type: 'string' } },
+    },
+  },
+  {
+    name: 'get_lab_settings',
+    description: 'Read sanitized AGY Lab global settings: history mode, MCP sync mode, proxy state, model idle timeout, Orchestrator review interval, subagent model policy, Codex quota bridge, and account summary.',
+    parametersJsonSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'update_lab_settings',
+    description: 'Update one or more AGY Lab global settings (desktop only).',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        historyMode: { type: 'string', enum: ['separate', 'shared'] },
+        mcpSyncMode: { type: 'string', enum: ['separate', 'shared'] },
+        proxy: {
+          type: 'object',
+          properties: {
+            mode: { type: 'string', enum: ['system', 'direct', 'custom'] },
+            url: { type: 'string' },
+          },
+          required: ['mode'],
+        },
+        modelIdleMinutes: { type: 'number', description: 'External model idle timeout in minutes (3-15).' },
+        orchestratorReviewInterval: { type: 'number', description: 'Orchestrator scheduled review interval in seconds (30-60).' },
+        subagentModels: {
+          type: 'object',
+          properties: {
+            enabled: { type: 'boolean' },
+            allowInherit: { type: 'boolean' },
+            models: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['enabled'],
+        },
+        codexQuotaBridge: { type: 'boolean', description: 'Enable or disable Codex quota bridge.' },
+      },
+    },
+  },
+  {
+    name: 'list_models',
+    description: 'List all configured external API and ChatGPT subscription model connections (sanitized metadata without keys).',
+    parametersJsonSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'configure_model',
+    description: 'Update parameters for a saved model connection or run a connectivity/tool probe (desktop only).',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Connection ID from list_models.' },
+        contextTokens: { type: 'number' },
+        orchestratorContextTokens: { type: 'number', description: 'Orchestrator context tokens; 0/null follows main model.' },
+        efforts: { type: 'array', items: { type: 'string' }, description: 'Reasoning effort override list, or null for default.' },
+        wireApi: { type: 'string', enum: ['chat', 'responses', 'anthropic', 'gemini'] },
+        orchestratorOnly: { type: 'boolean' },
+        supportsImages: { type: 'boolean' },
+        subscriptionSpeed: {
+          type: 'object',
+          properties: {
+            speed: { type: 'string', enum: ['priority', 'ultrafast'] },
+            enabled: { type: 'boolean' },
+          },
+          required: ['speed', 'enabled'],
+        },
+        test: { type: 'string', enum: ['chat', 'tools'], description: 'Optionally probe chat or tool calling.' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'switch_master_account',
+    description: 'Switch Master window active Google or ChatGPT account; returns needsConfirmation if context is high unless force=true (desktop only).',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string', enum: ['google', 'chatgpt'] },
+        account: { type: 'string', description: 'Google email, or ChatGPT account ID / email.' },
+        force: { type: 'boolean', description: 'Switch even if active context is large.' },
+      },
+      required: ['provider', 'account'],
     },
   },
 ];

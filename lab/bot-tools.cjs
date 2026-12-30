@@ -22,8 +22,16 @@ function createBotTools({
   conversationClient = convClient,
   workspaceGuard = createWorkspaceGuard(),
   focusClone = null,
+  labAdmin = null,
+  validateSubscription = input => input,
+  onClonesMutated = null,
   enabled,
 } = {}) {
+  function requireLabAdmin(method) {
+    const fn = labAdmin?.[method];
+    if (typeof fn !== 'function') throw new Error('当前环境不支持此 AGY Lab 管理操作。');
+    return fn;
+  }
   function getDeclarations(scope = 'desktop') {
     return scope === 'remote'
       ? TOOL_DECLARATIONS.filter(item => REMOTE_ALLOWED_TOOLS.has(item.name))
@@ -194,6 +202,46 @@ function createBotTools({
     get_task_progress: getTaskProgress,
     handoff_task: handoffTask,
     sync_history: async ({ cloneId } = {}) => cloneManager.syncHistory(cloneId ? { cloneId } : {}),
+    create_clone: async ({ name, googleEmail, chatgptAccountId } = {}) => {
+      const trimmed = typeof name === 'string' ? name.trim() : '';
+      if (!trimmed) throw new Error('分身名称不能为空。');
+      const input = validateSubscription({
+        name: trimmed,
+        ...(googleEmail ? { preferredGoogleEmail: String(googleEmail).trim() } : {}),
+        preferredChatgptAccountId: chatgptAccountId || null,
+      });
+      const created = await cloneManager.createClone(input);
+      onClonesMutated?.();
+      return created;
+    },
+    update_clone: async ({ cloneId, name, googleEmail, chatgptAccountId } = {}) => {
+      if (!cloneId) throw new Error('缺少分身 ID。');
+      const patch = {};
+      if (typeof name === 'string' && name.trim()) patch.name = name.trim();
+      if (typeof googleEmail === 'string') patch.preferredGoogleEmail = googleEmail.trim() || undefined;
+      if (chatgptAccountId !== undefined) patch.preferredChatgptAccountId = chatgptAccountId || null;
+      if (!Object.keys(patch).length) throw new Error('未指定要修改的分身字段。');
+      const updated = await cloneManager.updateClone(cloneId, validateSubscription(patch));
+      onClonesMutated?.();
+      return updated;
+    },
+    delete_clone: async ({ cloneId } = {}) => {
+      if (!cloneId) throw new Error('缺少分身 ID。');
+      await cloneManager.deleteClone(cloneId);
+      onClonesMutated?.();
+      return { ok: true, cloneId };
+    },
+    sync_clone_config: async ({ cloneId } = {}) => {
+      const result = cloneId
+        ? await cloneManager.syncConfigToClone?.(cloneId)
+        : await cloneManager.syncConfigToAllClones?.();
+      return { ok: true, scope: cloneId || 'all', result };
+    },
+    get_lab_settings: async () => requireLabAdmin('getSettings')(),
+    update_lab_settings: async args => requireLabAdmin('updateSettings')(args),
+    list_models: async () => requireLabAdmin('listModels')(),
+    configure_model: async args => requireLabAdmin('configureModel')(args),
+    switch_master_account: async args => requireLabAdmin('switchMasterAccount')(args),
   };
 
   async function execute(name, args = {}, { scope = 'desktop' } = {}) {

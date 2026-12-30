@@ -339,3 +339,127 @@ test('bot engine injects dispatch contextHint and persists compact toolTrace on 
   assert.equal(assistantMsg.toolTrace[0].cloneId, 'clone-2');
   assert.ok(assistantMsg.toolTrace[0].conversationId);
 });
+
+test('bot tools manage clones and AGY Lab settings/models/accounts with remote scope restrictions', async t => {
+  const env = makeFakeCloud(t);
+  const mutated = [];
+  const createdClones = [];
+  const updatedClones = [];
+  const deletedClones = [];
+  const synced = [];
+  let switchCalls = [];
+  let switchGuard = { google: { count: 1, maxPromptTokens: 240000 }, chatgpt: null };
+
+  const labAdmin = {
+    getSettings: async () => ({
+      historyMode: { mode: 'separate', active: 'separate' },
+      mcpSyncMode: { mode: 'separate' },
+      proxy: { mode: 'system', url: '', activeSummary: '当前线路：直连' },
+      modelIdle: { minutes: 15 },
+      orchestratorReview: { interval: 30 },
+      subagentModels: { policy: { enabled: false, allowInherit: false, models: [] } },
+      codexQuotaBridge: true,
+      googleAccounts: { current: 'main@example.test', accounts: [{ email: 'main@example.test', current: true }] },
+      chatgptAccounts: [{ id: 'cg-1', email: 'sub@example.test', active: true, status: 'connected', sharing: true }],
+    }),
+    updateSettings: async patch => ({ ok: true, updated: Object.keys(patch), requiresRestart: Boolean(patch.historyMode), settings: await labAdmin.getSettings() }),
+    listModels: async () => ({
+      models: [{ id: 'm-1', name: 'DeepSeek', model: 'deepseek-v4', authType: 'api', wireApi: 'chat', contextTokens: 512000, efforts: ['low', 'high'], orchestratorOnly: false }],
+    }),
+    configureModel: async args => ({ ok: true, model: { id: args.id, contextTokens: args.contextTokens ?? 512000 }, requiresRestart: true, ...(args.test ? { testResult: 'ok' } : {}) }),
+    switchMasterAccount: async ({ provider, account, force = false }) => {
+      const guard = switchGuard[provider];
+      if (guard && force !== true) {
+        return { ok: false, needsConfirmation: true, provider, guard, message: '当前会话上下文偏高' };
+      }
+      switchCalls.push({ provider, account, force });
+      return { ok: true, provider, current: account };
+    },
+  };
+
+  const cloneManager = {
+    ...env.cloneManager,
+    createClone: async input => { createdClones.push(input); return { id: 'clone-3', ...input }; },
+    updateClone: async (id, patch) => { updatedClones.push({ id, patch }); return { id, ...patch }; },
+    deleteClone: async id => { deletedClones.push(id); return { ok: true }; },
+    syncConfigToClone: async id => { synced.push({ scope: 'one', id }); return { synced: [id] }; },
+    syncConfigToAllClones: async () => { synced.push({ scope: 'all' }); return [{ cloneId: 'clone-1', ok: true }]; },
+  };
+
+  const tools = createBotTools({
+    masterDir: env.dir,
+    cloneManager,
+    googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient,
+    workspaceGuard: createWorkspaceGuard(),
+    labAdmin,
+    validateSubscription: input => {
+      if (input?.preferredChatgptAccountId === 'bad-id') throw new Error('该 ChatGPT 账号不可用');
+      return input;
+    },
+    onClonesMutated: () => mutated.push(true),
+  });
+
+  // Clone CRUD & sync.
+  const created = await tools.execute('create_clone', { name: '项目B', googleEmail: 'b@example.test', chatgptAccountId: 'cg-1' });
+  assert.equal(created.id, 'clone-3');
+  assert.equal(createdClones.length, 1);
+  await assert.rejects(() => tools.execute('create_clone', { name: 'Bad', chatgptAccountId: 'bad-id' }), /不可用/);
+  const updated = await tools.execute('update_clone', { cloneId: 'clone-1', name: '新名字', chatgptAccountId: '' });
+  assert.equal(updated.name, '新名字');
+  assert.deepEqual(updatedClones[0], { id: 'clone-1', patch: { name: '新名字', preferredChatgptAccountId: null } });
+  const del = await tools.execute('delete_clone', { cloneId: 'clone-3' });
+  assert.equal(del.ok, true);
+  assert.deepEqual(deletedClones, ['clone-3']);
+  const syncOne = await tools.execute('sync_clone_config', { cloneId: 'clone-1' });
+  assert.equal(syncOne.ok, true);
+  const syncAll = await tools.execute('sync_clone_config', {});
+  assert.equal(syncAll.scope, 'all');
+  assert.equal(mutated.length, 3);
+
+  // Lab settings, models, and guarded account switch.
+  const settings = await tools.execute('get_lab_settings', {});
+  assert.equal(settings.modelIdle.minutes, 15);
+  const upSettings = await tools.execute('update_lab_settings', { modelIdleMinutes: 10, historyMode: 'shared' });
+  assert.equal(upSettings.ok, true);
+  assert.equal(upSettings.requiresRestart, true);
+  const models = await tools.execute('list_models', {});
+  assert.equal(models.models[0].id, 'm-1');
+  const configured = await tools.execute('configure_model', { id: 'm-1', contextTokens: 600000, test: 'chat' });
+  assert.equal(configured.ok, true);
+  assert.equal(configured.testResult, 'ok');
+
+  const guarded = await tools.execute('switch_master_account', { provider: 'google', account: 'next@example.test' });
+  assert.equal(guarded.ok, false);
+  assert.equal(guarded.needsConfirmation, true);
+  assert.equal(switchCalls.length, 0);
+  const forced = await tools.execute('switch_master_account', { provider: 'google', account: 'next@example.test', force: true });
+  assert.equal(forced.ok, true);
+  assert.equal(switchCalls.length, 1);
+
+  // Remote scope allows read/sync tools but blocks desktop-only Lab admin mutations.
+  await tools.execute('get_lab_settings', {}, { scope: 'remote' });
+  await tools.execute('list_models', {}, { scope: 'remote' });
+  await tools.execute('sync_clone_config', {}, { scope: 'remote' });
+  for (const [name, args] of [
+    ['create_clone', { name: 'x' }],
+    ['update_clone', { cloneId: 'clone-1', name: 'x' }],
+    ['delete_clone', { cloneId: 'clone-1' }],
+    ['update_lab_settings', { modelIdleMinutes: 10 }],
+    ['configure_model', { id: 'm-1', contextTokens: 100000 }],
+    ['switch_master_account', { provider: 'google', account: 'a@example.test' }],
+  ]) {
+    await assert.rejects(() => tools.execute(name, args, { scope: 'remote' }), /不允许/, `${name} must be blocked on remote`);
+  }
+
+  // Slash commands /settings and /models.
+  const engine = createBotEngine({ masterDir: env.dir, botTools: tools });
+  const settingsReply = await engine.sendMessage({ text: '/settings' });
+  assert.match(settingsReply.reply, /空闲超时：15 分钟/);
+  assert.match(settingsReply.reply, /Codex 额度桥接：开启/);
+  const modelsReply = await engine.sendMessage({ text: '/models' });
+  assert.match(modelsReply.reply, /DeepSeek \(m-1\)/);
+  const helpReply = await engine.sendMessage({ text: '/help' });
+  assert.match(helpReply.reply, /\/settings/);
+  assert.match(helpReply.reply, /\/models/);
+});

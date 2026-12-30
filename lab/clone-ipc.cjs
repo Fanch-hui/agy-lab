@@ -15,6 +15,7 @@ function createCloneStack({
   onMasterLogin = null,
   botChannelsFactory = null,
   initialFeatureEnabled = false,
+  labAdmin = null,
 } = {}) {
   if (cloneCtx?.isClone) {
     register('clone-self', () => cloneRuntime.getBadge());
@@ -37,6 +38,16 @@ function createCloneStack({
   const featureSupported = cloneEnv.supportsCloneCredHome(__dirname);
   let featureEnabled = Boolean(initialFeatureEnabled && featureSupported);
 
+  function validateSubscription(input) {
+    const id = input?.preferredChatgptAccountId;
+    if (id == null || id === '') return input;
+    const account = require('./siwc-desktop.cjs').list().find(row => row.id === id);
+    if (!account?.sharing || account.status !== 'connected') {
+      throw new Error('该 ChatGPT 账号不可用，请在主体重新授权或选择其他账号。');
+    }
+    return input;
+  }
+
   const botTools = createBotTools({
     masterDir,
     cloneManager,
@@ -46,6 +57,9 @@ function createCloneStack({
     workspaceGuard: createWorkspaceGuard(),
     enabled: () => featureEnabled,
     focusClone: cloneId => cloneManager.focusClone(cloneId),
+    labAdmin,
+    validateSubscription,
+    onClonesMutated: () => broadcastUiEvent('agy-lab:clones-changed'),
   });
   const botEngine = createBotEngine({
     masterDir,
@@ -119,15 +133,6 @@ function createCloneStack({
   });
   register('clone-self', () => ({ isClone: false }));
   register('clone-state', () => cloneManager.getState());
-  function validateSubscription(input) {
-    const id = input?.preferredChatgptAccountId;
-    if (id == null || id === '') return input;
-    const account = require('./siwc-desktop.cjs').list().find(row => row.id === id);
-    if (!account?.sharing || account.status !== 'connected') {
-      throw new Error('该 ChatGPT 账号不可用，请在主体重新授权或选择其他账号。');
-    }
-    return input;
-  }
   register('clone-create', input => cloneManager.createClone(validateSubscription(input)));
   register('clone-update', (id, patch) => cloneManager.updateClone(id, validateSubscription(patch)));
   register('clone-delete', id => cloneManager.deleteClone(id));

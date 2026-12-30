@@ -494,22 +494,41 @@ register('check-for-updates', () => {
   if (cloneCtx.isClone) throw new Error('请在主体窗口检查更新。');
   return require('./updater-desktop.cjs').handleMenuClick();
 });
-const cloneStack = cloneEnv.CLONES_ENABLED
-  ? require('./clone-ipc.cjs').createCloneStack({
-      cloneCtx,
-      register,
-      broadcastUiEvent,
-      cloneManager,
-      cloneRuntime,
-      googleQuota,
-      chatgptQuota,
-      connections,
-      electronApp: app,
-      onMasterLogin: () => focusMasterForLogin(),
-      initialFeatureEnabled: cloneFeatureEnabled,
-    })
-  : null;
-register('test', async (id, mode) => {
+function sanitizePublicModel(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    model: row.model,
+    authType: row.authType,
+    wireApi: row.wireApi || 'chat',
+    wireApiChoosable: Boolean(row.wireApiChoosable),
+    contextTokens: row.contextTokens,
+    orchestratorContextTokens: row.orchestratorContextTokens ?? null,
+    efforts: row.efforts,
+    customEfforts: Boolean(row.customEfforts),
+    orchestratorOnly: Boolean(row.orchestratorOnly),
+    supportsImages: Boolean(row.supportsImages),
+    speedOptions: row.speedOptions || [],
+    host: row.host || '',
+  };
+}
+
+function sanitizeProxyUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = new URL(text);
+    if (parsed.username || parsed.password) {
+      parsed.username = '';
+      parsed.password = '';
+    }
+    return parsed.toString().replace(/\/$/, '');
+  } catch {
+    return '';
+  }
+}
+
+async function runConnectionTest(id, mode) {
   if (pendingTest) throw new Error('正在测试连接。');
   const controller = new AbortController();
   pendingTest = controller;
@@ -530,6 +549,205 @@ register('test', async (id, mode) => {
   } finally {
     pendingTest = undefined;
   }
+}
+
+const labAdmin = {
+  async getSettings() {
+    const userData = app.getPath('userData');
+    const proxyState = await proxy.getProxyState({ startupRecovery: proxyRecovery }).catch(() => ({ mode: 'system', url: '' }));
+    let googleAccounts = { current: null, accounts: [] };
+    try {
+      const listed = await google.list();
+      googleAccounts = {
+        current: listed?.current || listed?.accounts?.find(a => a.current)?.email || null,
+        accounts: (listed?.accounts || []).map(a => ({ email: a.email, current: Boolean(a.current) })),
+      };
+    } catch { /* unavailable */ }
+    let chatgptAccounts = [];
+    try {
+      chatgptAccounts = accounts.list().map(a => ({
+        id: a.id,
+        email: a.account?.email || a.account?.name || '',
+        active: Boolean(a.active),
+        status: a.status || 'unknown',
+        sharing: Boolean(a.sharing),
+      }));
+    } catch { /* unavailable */ }
+    let codexQuotaBridge = null;
+    try {
+      const snap = await chatgptQuota.getSnapshot({ force: false });
+      if (typeof snap?.codexEnabled === 'boolean') codexQuotaBridge = snap.codexEnabled;
+    } catch { /* unavailable */ }
+    return {
+      historyMode: { mode: history.readMode(userData), active: history.activeMode() },
+      mcpSyncMode: mcpSync.getSyncState(userData),
+      proxy: {
+        mode: proxyState.mode || 'system',
+        url: sanitizeProxyUrl(proxyState.url),
+        activeSummary: proxyState.activeSummary || '',
+      },
+      modelIdle: modelIdle.getModelIdleState(),
+      orchestratorReview: orchestratorReview.reviewState(userData),
+      subagentModels: subagentModelsSnapshot(userData),
+      codexQuotaBridge,
+      googleAccounts,
+      chatgptAccounts,
+    };
+  },
+  async updateSettings(patch = {}) {
+    const userData = app.getPath('userData');
+    const updated = [];
+    let requiresRestart = false;
+    if (patch.historyMode !== undefined) {
+      history.writeMode(userData, patch.historyMode);
+      updated.push('historyMode');
+      requiresRestart = true;
+    }
+    if (patch.mcpSyncMode !== undefined) {
+      mcpSync.writeMode(userData, patch.mcpSyncMode);
+      if (cloneManager && !cloneCtx.isClone) cloneManager.syncConfigToAllClones?.();
+      updated.push('mcpSyncMode');
+      requiresRestart = true;
+    }
+    if (patch.proxy !== undefined) {
+      await saveProxy(patch.proxy);
+      updated.push('proxy');
+    }
+    if (patch.modelIdleMinutes !== undefined) {
+      const state = modelIdle.saveModelIdle(patch.modelIdleMinutes);
+      broadcastUiEvent('agy-lab:model-idle-changed', state);
+      updated.push('modelIdleMinutes');
+    }
+    if (patch.orchestratorReviewInterval !== undefined) {
+      const result = await orchestratorReview.saveReviewInterval(patch.orchestratorReviewInterval, {
+        userDataDir: userData,
+        proxyRecovery,
+        restartWith: proxyRecovery ? undefined : restarter.restartWith,
+      });
+      if (result.changed) {
+        const { changed, restarted, ...state } = result;
+        broadcastUiEvent('agy-lab:orchestrator-review-changed', state);
+        cloneManager?.syncConfigToAllClones?.();
+      }
+      updated.push('orchestratorReviewInterval');
+    }
+    if (patch.subagentModels !== undefined) {
+      const policy = writeSubagentPolicy(userData, patch.subagentModels);
+      broadcastUiEvent('agy-lab:subagent-models-changed', policy);
+      updated.push('subagentModels');
+    }
+    if (patch.codexQuotaBridge !== undefined) {
+      await chatgptQuota.setCodexBridgeEnabled(Boolean(patch.codexQuotaBridge));
+      updated.push('codexQuotaBridge');
+    }
+    if (!updated.length) throw new Error('未指定要修改的设置项。');
+    return { ok: true, updated, requiresRestart, settings: await labAdmin.getSettings() };
+  },
+  listModels() {
+    return { models: connections.describeConnections().map(sanitizePublicModel) };
+  },
+  async configureModel(args = {}) {
+    const id = typeof args.id === 'string' ? args.id.trim() : '';
+    if (!id) throw new Error('缺少模型连接 ID。');
+    const exists = connections.describeConnections().some(row => row.id === id);
+    if (!exists) throw new Error('未找到该模型连接。');
+    let requiresRestart = false;
+    let updated = false;
+    if (args.contextTokens !== undefined) {
+      connections.setContextTokens(id, args.contextTokens);
+      requiresRestart = true;
+      updated = true;
+    }
+    if (args.orchestratorContextTokens !== undefined) {
+      connections.setOrchestratorContextTokens(id, args.orchestratorContextTokens);
+      requiresRestart = true;
+      updated = true;
+    }
+    if (args.efforts !== undefined) {
+      connections.setReasoningEfforts(id, args.efforts);
+      requiresRestart = true;
+      updated = true;
+    }
+    if (args.wireApi !== undefined) {
+      connections.setWireApi(id, args.wireApi);
+      updated = true;
+    }
+    if (args.orchestratorOnly !== undefined) {
+      connections.setOrchestratorOnly(id, args.orchestratorOnly);
+      requiresRestart = true;
+      updated = true;
+    }
+    if (args.supportsImages !== undefined) {
+      connections.setImageSupport(id, args.supportsImages);
+      updated = true;
+    }
+    if (args.subscriptionSpeed && typeof args.subscriptionSpeed === 'object') {
+      connections.setSubscriptionSpeed(id, args.subscriptionSpeed.speed, args.subscriptionSpeed.enabled);
+      requiresRestart = true;
+      updated = true;
+    }
+    let testResult = null;
+    if (args.test === 'chat' || args.test === 'tools') {
+      testResult = await runConnectionTest(id, args.test);
+      updated = true;
+    }
+    if (!updated) throw new Error('未指定要修改或测试的模型参数。');
+    const row = connections.describeConnections().find(item => item.id === id);
+    return { ok: true, model: row ? sanitizePublicModel(row) : null, requiresRestart, ...(testResult !== null ? { testResult } : {}) };
+  },
+  async switchMasterAccount({ provider, account, force = false } = {}) {
+    const targetProvider = String(provider || '').trim().toLowerCase();
+    const targetAccount = String(account || '').trim();
+    if (targetProvider !== 'google' && targetProvider !== 'chatgpt') {
+      throw new Error('provider 仅支持 google 或 chatgpt。');
+    }
+    if (!targetAccount) throw new Error('缺少目标账号。');
+    const guard = compactAdvisory.getSnapshot?.()?.switchGuard?.[targetProvider] || null;
+    if (guard && force !== true) {
+      return {
+        ok: false,
+        needsConfirmation: true,
+        provider: targetProvider,
+        guard,
+        message: '当前会话上下文偏高，直接切号后新账号需冷启动重算。建议先 /compact 再切换，或确认强制切换（force: true）。',
+      };
+    }
+    if (targetProvider === 'google') {
+      const result = await google.switchTo(targetAccount);
+      compactAdvisory.onAccountSwitched('google');
+      googleQuota.notifyChanged();
+      return { ok: true, provider: 'google', current: targetAccount, result };
+    }
+    const list = accounts.list();
+    const lower = targetAccount.toLowerCase();
+    const match = list.find(a => a.id === targetAccount)
+      || list.find(a => String(a.account?.email || a.account?.name || '').toLowerCase() === lower);
+    if (!match) throw new Error('未找到该 ChatGPT 账号。');
+    const result = accounts.setActive(match.id);
+    chatgptQuota.notifyChanged();
+    compactAdvisory.onAccountSwitched('chatgpt');
+    return { ok: true, provider: 'chatgpt', id: match.id, email: match.account?.email || '', result };
+  },
+};
+
+const cloneStack = cloneEnv.CLONES_ENABLED
+  ? require('./clone-ipc.cjs').createCloneStack({
+      cloneCtx,
+      register,
+      broadcastUiEvent,
+      cloneManager,
+      cloneRuntime,
+      googleQuota,
+      chatgptQuota,
+      connections,
+      electronApp: app,
+      onMasterLogin: () => focusMasterForLogin(),
+      initialFeatureEnabled: cloneFeatureEnabled,
+      labAdmin,
+    })
+  : null;
+register('test', async (id, mode) => {
+  return await runConnectionTest(id, mode);
 });
 
 function openConnectionsWindow() {
