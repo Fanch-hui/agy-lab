@@ -55,7 +55,7 @@ function installErrorExport() {
     return saveReport(picker, scope === '*' ? records : records.filter(row => conversationGroupId(row) === scope));
   });
 
-  return async (_item, focusedWindow) => {
+  const show = async (_item, focusedWindow) => {
     if (picker) return picker.focus();
     const { getFocusedHubWindow, getHubWindows, getHubWebContents } = require('../utils');
     const windows = getHubWindows();
@@ -92,6 +92,8 @@ function installErrorExport() {
       dialog.showErrorBox('无法打开错误导出窗口', error.message);
     }
   };
+  show.listErrors = () => list();
+  return show;
 }
 
 module.exports = { installErrorExport };

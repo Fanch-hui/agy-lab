@@ -585,3 +585,261 @@ test('AGY Bot toggles clonesEnabled and manages Powertools settings with remote 
   assert.match(reply.reply, /多窗口分身：开启/);
   assert.match(reply.reply, /Powertools：开启/);
 });
+
+test('preserves functionCall.id, thoughtSignature, and functionResponse.id across tool rounds', async t => {
+  const env = makeFakeCloud(t);
+  const labAdmin = {
+    getSettings: async () => ({ modelIdle: { minutes: 15 } }),
+    listModels: async () => ({ models: [{ id: 'm-1', name: 'Model' }] }),
+  };
+  const tools = createBotTools({
+    masterDir: env.dir,
+    cloneManager: env.cloneManager,
+    googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient,
+    workspaceGuard: createWorkspaceGuard(),
+    labAdmin,
+    enabled: () => false,
+  });
+  let calls = 0;
+  const captured = [];
+  const engine = createBotEngine({
+    masterDir: env.dir,
+    botTools: tools,
+    listConnections: () => [{ id: 'c1', displayName: 'Model 1' }],
+    resolveConnection: async id => ({ id, model: 'm1', baseUrl: 'https://example.test' }),
+    generateFn: async ({ request, onChunk }) => {
+      calls++;
+      captured.push(structuredClone(request.contents));
+      if (calls === 1) {
+        onChunk({
+          candidates: [{
+            content: {
+              parts: [
+                { functionCall: { id: 'call_a', name: 'get_lab_settings', args: {} }, thoughtSignature: 'sig-1' },
+                { functionCall: { id: 'call_b', name: 'list_models', args: {} }, thoughtSignature: 'sig-2' },
+              ],
+            },
+          }],
+        });
+      } else {
+        onChunk({ candidates: [{ content: { parts: [{ text: '完成' }] } }] });
+      }
+    },
+  });
+  const res = await engine.sendMessage({ text: '检查设置和模型' });
+  assert.equal(res.reply, '完成');
+  assert.equal(captured.length, 2);
+  const modelTurn = captured[1].find(item => item.role === 'model');
+  assert.equal(modelTurn.parts[0].functionCall.id, 'call_a');
+  assert.equal(modelTurn.parts[0].thoughtSignature, 'sig-1');
+  assert.equal(modelTurn.parts[1].functionCall.id, 'call_b');
+  assert.equal(modelTurn.parts[1].thoughtSignature, 'sig-2');
+  const userResultTurn = captured[1].at(-1);
+  assert.equal(userResultTurn.parts[0].functionResponse.id, 'call_a');
+  assert.equal(userResultTurn.parts[1].functionResponse.id, 'call_b');
+});
+
+test('streams live deltas via events and supports abort() with partial reply saved', async t => {
+  const env = makeFakeCloud(t);
+  const tools = createBotTools({
+    masterDir: env.dir, cloneManager: env.cloneManager, googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient, workspaceGuard: createWorkspaceGuard(), enabled: () => false,
+  });
+  let mode = 'stream';
+  const engine = createBotEngine({
+    masterDir: env.dir,
+    botTools: tools,
+    listConnections: () => [{ id: 'c1', displayName: 'Model 1' }],
+    resolveConnection: async id => ({ id, model: 'm1', baseUrl: 'https://example.test' }),
+    generateFn: async ({ signal, onChunk }) => {
+      if (mode === 'stream') {
+        onChunk({ candidates: [{ content: { parts: [{ text: 'Hel' }] } }] });
+        onChunk({ candidates: [{ content: { parts: [{ text: 'lo' }] } }] });
+        return;
+      }
+      onChunk({ candidates: [{ content: { parts: [{ text: 'partial ' }] } }] });
+      await new Promise((_resolve, reject) => {
+        const onAbort = () => { const err = new Error('aborted'); err.name = 'AbortError'; reject(err); };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      });
+    },
+  });
+  const live = [];
+  engine.onEvent(ev => live.push(ev));
+  const deltas = [];
+  const r1 = await engine.sendMessage({ text: 'hi', requestId: 'req-1', onDelta: d => deltas.push(d) });
+  assert.equal(r1.reply, 'Hello');
+  assert.deepEqual(deltas, ['Hel', 'lo']);
+  assert.deepEqual(live.filter(e => e.type === 'stream_delta').map(e => e.delta), ['Hel', 'lo']);
+  assert.equal(engine.getRecentEvents().some(e => e.type === 'stream_delta'), false, 'stream_delta must not pollute persisted events');
+
+  mode = 'abort';
+  const pending = engine.sendMessage({ text: 'long', requestId: 'req-2' });
+  await new Promise(r => setTimeout(r, 15));
+  const abortRes = engine.abort();
+  assert.equal(abortRes.aborted, true);
+  const r2 = await pending;
+  assert.equal(r2.aborted, true);
+  assert.match(r2.reply, /partial/);
+  assert.match(r2.reply, /已停止生成/);
+  const lastMsg = engine.getState().messages.at(-1);
+  assert.match(lastMsg.text, /partial/);
+});
+
+test('auto-selects first available model unless user explicitly chooses commands-only', async t => {
+  const env = makeFakeCloud(t);
+  const tools = createBotTools({
+    masterDir: env.dir, cloneManager: env.cloneManager, googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient, workspaceGuard: createWorkspaceGuard(), enabled: () => false,
+  });
+  const used = [];
+  const make = () => createBotEngine({
+    masterDir: env.dir,
+    botTools: tools,
+    listConnections: () => [{ id: 'c-first', displayName: 'First' }, { id: 'c-second', displayName: 'Second' }],
+    resolveConnection: async id => { used.push(id); return { id, model: 'm', baseUrl: 'https://example.test' }; },
+    generateFn: async ({ onChunk }) => { onChunk({ candidates: [{ content: { parts: [{ text: 'auto-ok' }] } }] }); },
+  });
+  const engine = make();
+  assert.equal(engine.getState().config.connectionId, 'c-first');
+  const r1 = await engine.sendMessage({ text: 'hello' });
+  assert.equal(r1.reply, 'auto-ok');
+  assert.deepEqual(used, ['c-first']);
+
+  engine.setConfig({ connectionId: '' });
+  assert.equal(engine.getState().config.connectionId, null);
+  const r2 = await engine.sendMessage({ text: 'hello again' });
+  assert.match(r2.reply, /尚未配置主控 Bot 模型连接/);
+  assert.equal(used.length, 1);
+
+  // Restart preserves explicit commands-only preference.
+  assert.equal(make().getState().config.connectionId, null);
+  // Removed connection id falls back to first available connection.
+  engine.setConfig({ connectionId: 'missing-id' });
+  assert.equal(engine.getState().config.connectionId, 'c-first');
+});
+
+test('manages multi-session desktop conversations, migrates legacy history, and preserves remote thread isolation', async t => {
+  const env = makeFakeCloud(t);
+  fs.writeFileSync(path.join(env.dir, 'bot-history.json'), JSON.stringify({
+    messages: [
+      { role: 'user', text: 'legacy q', channel: 'desktop', thread: 'desktop', timestamp: '2026-01-01T00:00:00.000Z' },
+      { role: 'assistant', text: 'legacy a', channel: 'desktop', thread: 'desktop', timestamp: '2026-01-01T00:00:01.000Z' },
+    ],
+  }));
+  const tools = createBotTools({
+    masterDir: env.dir, cloneManager: env.cloneManager, googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient, workspaceGuard: createWorkspaceGuard(), enabled: () => false,
+  });
+  const engine = createBotEngine({ masterDir: env.dir, botTools: tools });
+  assert.equal(engine.getState().sessions.length, 1);
+  assert.equal(engine.getState().messages.length, 2);
+
+  const created = engine.createSession();
+  assert.equal(created.sessions.length, 2);
+  assert.equal(created.messages.length, 0);
+  const newId = created.activeSessionId;
+  assert.notEqual(newId, 'default');
+
+  await engine.sendMessage({ text: '新任务标题测试' });
+  const afterSend = engine.getState();
+  assert.equal(afterSend.sessions.find(s => s.id === newId).title, '新任务标题测试');
+  assert.equal(afterSend.messages.length, 2);
+
+  const switched = engine.switchSession('default');
+  assert.equal(switched.activeSessionId, 'default');
+  assert.equal(switched.messages[0].text, 'legacy q');
+
+  // Remote channels remain isolated and never leak into desktop session messages.
+  await engine.sendMessage({ channel: 'telegram', senderId: 'u1', chatId: 'c1', text: 'remote secret' });
+  assert.equal(engine.getState().messages.some(m => m.text === 'remote secret'), false);
+
+  const deleted = engine.deleteSession(newId);
+  assert.equal(deleted.sessions.length, 1);
+  assert.equal(deleted.activeSessionId, 'default');
+});
+
+test('compactToolTrace redacts secrets and preserves concise argsSummary and error summary', () => {
+  const { compactToolTrace } = require('../lab/bot-history.cjs');
+  const compacted = compactToolTrace([
+    {
+      name: 'update_powertools_settings',
+      ok: false,
+      args: { settings: { apiKey: 'sk-secret1234567890', token: 'tok-123', compact: false } },
+      summary: 'Failed with sk-abcdef1234567890 and Bearer abcdef',
+    },
+    {
+      name: 'list_tasks',
+      ok: true,
+      args: { cloneId: 'clone-1' },
+      summary: 'ok',
+    },
+  ]);
+  assert.equal(compacted[0].ok, false);
+  assert.match(compacted[0].argsSummary, /apiKey=\[redacted\]/);
+  assert.match(compacted[0].argsSummary, /token=\[redacted\]/);
+  assert.match(compacted[0].argsSummary, /compact=false/);
+  assert.equal(compacted[0].argsSummary.includes('sk-secret'), false);
+  assert.equal(compacted[0].argsSummary.includes('tok-123'), false);
+  assert.equal(compacted[0].summary.includes('sk-abcdef'), false);
+  assert.equal(compacted[0].summary.includes('Bearer abcdef'), false);
+  assert.match(compacted[0].summary, /\[redacted\]/);
+  assert.equal(compacted[1].argsSummary, 'cloneId=clone-1');
+  assert.equal(compacted[1].summary, undefined);
+});
+
+test('get_recent_errors and run_lab_action enforce allowlist, remote scope, and /errors /set slash commands', async t => {
+  const env = makeFakeCloud(t);
+  const updatedSettings = [];
+  const updatedPowertools = [];
+  const actions = [];
+  const labAdmin = {
+    getSettings: async () => ({ modelIdle: { minutes: 15 } }),
+    updateSettings: async patch => {
+      updatedSettings.push(patch);
+      return { ok: true, updated: Object.keys(patch), settings: { clonesFeature: { enabled: patch.clonesEnabled ?? false }, modelIdle: { minutes: patch.modelIdleMinutes ?? 15 }, orchestratorReview: { interval: patch.orchestratorReviewInterval ?? 30 } } };
+    },
+    updatePowertoolsSettings: async patch => { updatedPowertools.push(patch); return { ok: true, settings: patch }; },
+    getRecentErrors: async ({ limit = 10 } = {}) => ({ total: 1, errors: [{ observedAt: '2026-05-01T12:00:00.000Z', model: 'deepseek-v4', status: 429, code: 'rate_limit', message: '限流' }].slice(0, limit) }),
+    runLabAction: async ({ action } = {}) => { actions.push(action); return { ok: true, action, message: '已执行' }; },
+  };
+  const tools = createBotTools({
+    masterDir: env.dir, cloneManager: env.cloneManager, googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient, workspaceGuard: createWorkspaceGuard(), labAdmin, enabled: () => false,
+  });
+  const desktopDecls = tools.getDeclarations('desktop').map(d => d.name);
+  const remoteDecls = tools.getDeclarations('remote').map(d => d.name);
+  assert.ok(desktopDecls.includes('get_recent_errors'));
+  assert.ok(desktopDecls.includes('run_lab_action'));
+  assert.ok(remoteDecls.includes('get_recent_errors'));
+  assert.equal(remoteDecls.includes('run_lab_action'), false);
+
+  const errRes = await tools.execute('get_recent_errors', { limit: 3 }, { scope: 'remote' });
+  assert.equal(errRes.errors[0].status, 429);
+  const actRes = await tools.execute('run_lab_action', { action: 'refresh_proxy' }, { scope: 'desktop' });
+  assert.equal(actRes.ok, true);
+  assert.deepEqual(actions, ['refresh_proxy']);
+  await assert.rejects(() => tools.execute('run_lab_action', { action: 'refresh_proxy' }, { scope: 'remote' }), /不允许/);
+
+  const engine = createBotEngine({ masterDir: env.dir, botTools: tools });
+  const errorsReply = await engine.sendMessage({ text: '/errors 2' });
+  assert.match(errorsReply.reply, /deepseek-v4 HTTP 429/);
+  const setReply = await engine.sendMessage({ text: '/set idle 10' });
+  assert.match(setReply.reply, /空闲超时已设为 10 分钟/);
+  assert.deepEqual(updatedSettings.at(-1), { modelIdleMinutes: 10 });
+  const ptReply = await engine.sendMessage({ text: '/set pt compact off' });
+  assert.match(ptReply.reply, /compact 已更新为 false/);
+  assert.deepEqual(updatedPowertools.at(-1), { compact: false });
+  const clonesReply = await engine.sendMessage({ text: '/set clones on' });
+  assert.match(clonesReply.reply, /多窗口分身已开启/);
+  assert.deepEqual(updatedSettings.at(-1), { clonesEnabled: true });
+  const histReply = await engine.sendMessage({ text: '/set history shared' });
+  assert.match(histReply.reply, /sharing|shared/);
+  assert.deepEqual(updatedSettings.at(-1), { historyMode: 'shared' });
+  await assert.rejects(
+    () => engine.sendMessage({ channel: 'telegram', senderId: 'u1', chatId: 'c1', text: '/set idle 10' }),
+    /不允许/,
+  );
+});

@@ -30,8 +30,7 @@
     const h = R.createElement;
     const ReactDOM = globalThis.ReactDOM;
     const B = globalThis.__agyNativeBindings || {};
-    const { Uy, HC, IC, JC, dq, markdown: NativeMd, k0: NativeK0 } = B;
-    const useNativePopover = typeof HC === 'function' && typeof IC === 'function' && typeof JC === 'function';
+    const { Uy, dq, markdown: NativeMd } = B;
 
     const Icon = (name, size = 15, extra = {}) => h(dq, { name, size, 'aria-hidden': true, ...extra });
 
@@ -68,114 +67,14 @@
           })));
     }
 
-    function NativeMenuSelect({
-      value = '',
-      options = [],
-      placeholder = '',
-      ariaLabel = '',
-      title = '',
-      placement = 'bottom-start',
-      disabled = false,
-      testId = '',
-      onChange = null,
-    }) {
-      const [open, setOpen] = R.useState(false);
-      const active = options.find(opt => String(opt.value ?? '') === String(value ?? ''));
-      const trigger = h('button', {
-        type: 'button',
-        className: 'agy-lab-menu-trigger',
-        disabled,
-        'aria-haspopup': 'listbox',
-        'aria-expanded': open,
-        'aria-label': ariaLabel || title || undefined,
-        title: title || undefined,
-        'data-testid': testId || undefined,
-        onClick: useNativePopover ? undefined : () => setOpen(v => !v),
-      },
-        h('span', { className: active ? 'agy-lab-menu-label' : 'agy-lab-menu-label agy-lab-menu-placeholder' },
-          active ? active.label : placeholder),
-        active?.meta ? h('span', { className: 'agy-lab-menu-meta' }, String(active.meta)) : null,
-        Icon('keyboard_arrow_down', 14, { className: 'agy-lab-menu-chev' }));
-
-      const body = h('div', {
-        className: 'agy-lab-menu-list',
-        role: 'listbox',
-        'aria-label': ariaLabel || title || undefined,
-      },
-        ...options.map(opt => {
-          const selected = String(opt.value ?? '') === String(value ?? '');
-          return h('button', {
-            key: String(opt.value ?? ''),
-            type: 'button',
-            className: 'agy-lab-menu-item',
-            role: 'option',
-            'aria-selected': selected,
-            disabled: Boolean(opt.disabled),
-            title: opt.title || opt.label || undefined,
-            onClick: () => {
-              if (opt.disabled) return;
-              setOpen(false);
-              onChange?.(opt.value);
-            },
-          },
-            h('span', { className: 'agy-lab-menu-item-main' },
-              h('span', { className: 'agy-lab-menu-item-label' }, opt.label),
-              opt.sub ? h('span', { className: 'agy-lab-menu-item-sub' }, opt.sub) : null),
-            opt.meta ? h('span', { className: 'agy-lab-menu-item-meta' }, String(opt.meta)) : null,
-            selected ? h('span', { className: 'agy-lab-menu-check', 'aria-hidden': true }, Icon('check', 14)) : null);
-        }));
-
-      if (useNativePopover) {
-        return h(HC, {
-          open,
-          onOpenChange: next => setOpen(Boolean(next)),
-          placement,
-          disableMobileSheet: false,
-        },
-          h(IC, { asChild: true }, trigger),
-          h(JC, { className: 'pt-popover-card agy-lab-menu-popover', role: 'dialog' }, body));
-      }
-      return h('div', { className: 'agy-lab-menu-wrap' },
-        trigger,
-        open ? h('div', { className: 'agy-lab-menu-popover agy-lab-menu-popover-fallback', 'data-placement': placement }, body) : null);
-    }
-
-    function ToolTraceBlock({ trace, api: labApi, txt }) {
-      const count = trace.length;
-      const rows = trace.map((t, idx) => h('div', {
-        key: `${t.name}-${idx}`,
-        className: 'agy-lab-tool-row',
-        'data-ok': String(Boolean(t.ok)),
-      },
-        Icon(t.ok ? 'check_circle' : 'error', 14, { className: 'agy-lab-tool-row-ico' }),
-        h('span', { className: 'agy-lab-tool-row-name' }, t.name),
-        t.cloneId ? h('span', { className: 'agy-lab-tool-row-clone' }, t.cloneId) : null,
-        t.cloneId && typeof labApi.cloneFocus === 'function'
-          ? h(Uy, {
-              variant: 'ghost',
-              size: 'sm',
-              type: 'button',
-              onClick: () => { void labApi.cloneFocus(t.cloneId).catch(() => {}); },
-            }, txt('打开', 'Open'))
-          : null));
-      if (typeof NativeK0 === 'function') {
-        return h('div', { className: 'agy-lab-tool-details-wrap' },
-          h(NativeK0, {
-            defaultExpanded: false,
-            trigger: expanded => h('span', { className: 'pt-subws-k0-think', 'data-expanded': expanded ? 'true' : 'false' },
-              Icon('build', 13),
-              h('span', null, txt(`已执行 ${count} 个操作`, `${count} actions`))),
-          }, h('div', { className: 'agy-lab-tool-list' }, ...rows)));
-      }
-      return h('details', { className: 'agy-lab-tool-details' },
-        h('summary', { className: 'pt-subws-k0-think' }, Icon('build', 13),
-          h('span', null, txt(`已执行 ${count} 个操作`, `${count} actions`))),
-        h('div', { className: 'agy-lab-tool-list' }, ...rows));
-    }
+    const views = ui.createNativeWorkspaceViews?.({ R, h, B, Icon }) || {};
+    const {
+      NativeMenuSelect, ToolTraceBlock, ClonesDrawer, SettingsView, TasksBridgeView, SessionPicker, AlertStrip,
+    } = views;
 
     function ChatView({
-      api: labApi, txt, messages, sending, liveStep, errorMsg, modelValue, connections,
-      clonesEnabled: clonesOn, onModelChange, onSend, onClear,
+      api: labApi, txt, messages, pendingUserText, streamingText, sending, liveStep, errorMsg,
+      modelValue, connections, clonesEnabled: clonesOn, onModelChange, onSend, onStop, onClear,
     }) {
       const scrollRef = R.useRef(null);
       const inputRef = R.useRef(null);
@@ -184,7 +83,7 @@
       R.useEffect(() => {
         const el = scrollRef.current;
         if (el && typeof el.scrollHeight === 'number') el.scrollTop = el.scrollHeight;
-      }, [messages.length, sending, liveStep]);
+      }, [messages.length, pendingUserText, streamingText, sending, liveStep]);
 
       function resizeInput(el) {
         if (!el?.style) return;
@@ -212,7 +111,7 @@
         })),
       ];
 
-      const isEmpty = !messages.length;
+      const isEmpty = !messages.length && !pendingUserText && !streamingText;
       return h(R.Fragment, null,
         h('div', { ref: scrollRef, className: 'agy-lab-bot-scroll-stage' },
           h('div', {
@@ -253,6 +152,12 @@
                     hasTrace ? h(ToolTraceBlock, { trace: msg.toolTrace, api: labApi, txt }) : null,
                     h(NativeMarkdown, { text: msg.text || '' }));
                 }),
+            pendingUserText ? h('div', { className: 'pt-ext-user-bubble-row', 'data-testid': 'agy-lab-bot-pending-user' },
+              h('div', { className: 'pt-ext-user-bubble-frame' },
+                h('div', { className: 'pt-ext-user-bubble-inner' }, pendingUserText))) : null,
+            streamingText ? h('div', { className: 'agy-lab-bot-assistant', 'data-testid': 'agy-lab-bot-streaming' },
+              h(NativeMarkdown, { text: streamingText }),
+              h('span', { className: 'agy-lab-stream-caret', 'aria-hidden': true })) : null,
             liveStep ? h('div', { className: 'agy-lab-bot-progress', 'data-testid': 'agy-lab-bot-progress' },
               h('span', { className: 'agy-lab-bot-step', 'data-tone': liveStep.kind === 'tool_result' && !liveStep.ok ? 'error' : 'active' },
                 liveStep.kind === 'tool_call'
@@ -299,22 +204,33 @@
                     variant: 'ghost',
                     size: 'icon',
                     type: 'button',
-                    disabled: !messages.length || sending,
+                    disabled: (!messages.length && !pendingUserText) || sending,
                     tooltip: txt('清空对话', 'Clear conversation'),
                     'aria-label': txt('清空对话', 'Clear conversation'),
                     'data-testid': 'agy-lab-bot-clear',
                     onClick: onClear,
                   }, Icon('delete_outline', 15)),
-                  h(Uy, {
-                    variant: 'primary',
-                    size: 'icon',
-                    type: 'button',
-                    className: 'pt-subws-send-btn',
-                    disabled: sending || !draft.trim(),
-                    'aria-label': txt('发送', 'Send'),
-                    'data-testid': 'agy-lab-bot-send',
-                    onClick: () => submit(),
-                  }, Icon('arrow_upward', 16))))))));
+                  sending
+                    ? h(Uy, {
+                        variant: 'secondary',
+                        size: 'icon',
+                        type: 'button',
+                        className: 'pt-subws-send-btn agy-lab-stop-btn',
+                        tooltip: txt('停止生成', 'Stop generating'),
+                        'aria-label': txt('停止生成', 'Stop generating'),
+                        'data-testid': 'agy-lab-bot-stop',
+                        onClick: onStop,
+                      }, Icon('stop', 15))
+                    : h(Uy, {
+                        variant: 'primary',
+                        size: 'icon',
+                        type: 'button',
+                        className: 'pt-subws-send-btn',
+                        disabled: !draft.trim(),
+                        'aria-label': txt('发送', 'Send'),
+                        'data-testid': 'agy-lab-bot-send',
+                        onClick: () => submit(),
+                      }, Icon('arrow_upward', 16))))))));
     }
 
     function normalizeView(v) {
@@ -323,8 +239,6 @@
       return 'chat';
     }
 
-    const views = ui.createNativeWorkspaceViews?.({ R, h, B, Icon, NativeMenuSelect }) || {};
-    const { ClonesDrawer, SettingsView, TasksBridgeView } = views;
     let setViewExternal = null;
     let setClonesEnabledExternal = null;
 
@@ -339,8 +253,11 @@
       const [subscriptions, setSubscriptions] = R.useState([]);
       const [botState, setBotState] = R.useState({ config: { connectionId: '' }, connections: [], messages: [], events: [] });
       const [sending, setSending] = R.useState(false);
+      const [pendingUserText, setPendingUserText] = R.useState('');
+      const [streamingText, setStreamingText] = R.useState('');
       const [liveStep, setLiveStep] = R.useState(null);
       const [errorMsg, setErrorMsg] = R.useState('');
+      const activeRequestIdRef = R.useRef('');
 
       R.useEffect(() => {
         setViewExternal = setView;
@@ -407,7 +324,13 @@
             if (!ev) return;
             if (ev.type === 'tool_call') setLiveStep({ kind: 'tool_call', name: ev.name });
             else if (ev.type === 'tool_result') setLiveStep({ kind: 'tool_result', name: ev.name, ok: ev.ok });
-            else if (ev.type.startsWith('task_') || ev.type === 'quota_alert') {
+            else if (ev.type === 'stream_delta') {
+              if (!activeRequestIdRef.current || ev.requestId === activeRequestIdRef.current) {
+                setStreamingText(prev => prev + String(ev.delta || ''));
+              }
+            } else if (ev.type === 'stream_reset') {
+              if (!activeRequestIdRef.current || ev.requestId === activeRequestIdRef.current) setStreamingText('');
+            } else if (String(ev.type || '').startsWith('task_') || ev.type === 'quota_alert') {
               setBotState(prev => ({ ...prev, events: [...(prev.events || []), ev] }));
             }
           }),
@@ -417,34 +340,58 @@
 
       async function handleSend(text) {
         if (sending) return;
+        const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const sessionId = botState.activeSessionId || '';
+        activeRequestIdRef.current = requestId;
         setSending(true);
         setErrorMsg('');
         setLiveStep(null);
+        setPendingUserText(text);
+        setStreamingText('');
         try {
-          const result = await api.botSend(text);
-          setBotState(prev => ({
-            ...prev,
-            messages: [
-              ...(prev.messages || []),
-              { role: 'user', text, timestamp: new Date().toISOString() },
-              {
-                role: 'assistant',
-                text: result?.reply || '',
-                timestamp: new Date().toISOString(),
-                ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? {
-                  toolTrace: result.toolTrace.map(t => ({
-                    name: t.name, ok: t.ok, cloneId: t.cloneId, conversationId: t.conversationId,
-                  })),
-                } : {}),
-              },
-            ],
-          }));
+          const result = await api.botSend(text, undefined, {
+            ...(sessionId ? { sessionId } : {}),
+            requestId,
+          });
+          const now = new Date().toISOString();
+          setBotState(prev => {
+            const activeId = prev.activeSessionId || sessionId;
+            const nextSessions = Array.isArray(prev.sessions)
+              ? prev.sessions.map(s => {
+                  if (s.id !== activeId) return s;
+                  const needsTitle = !s.title || s.title === '新对话' || s.title === '默认对话';
+                  const nextTitle = needsTitle ? (text.replace(/\s+/g, ' ').trim().slice(0, 26) || s.title) : s.title;
+                  return { ...s, title: nextTitle, updatedAt: now };
+                })
+              : prev.sessions;
+            return {
+              ...prev,
+              sessions: nextSessions,
+              messages: [
+                ...(prev.messages || []),
+                { role: 'user', text, timestamp: now },
+                {
+                  role: 'assistant',
+                  text: result?.reply || '',
+                  timestamp: now,
+                  ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}),
+                },
+              ],
+            };
+          });
         } catch (error) {
           setErrorMsg(cleanError(error));
         } finally {
+          activeRequestIdRef.current = '';
+          setPendingUserText('');
+          setStreamingText('');
           setSending(false);
           setLiveStep(null);
         }
+      }
+
+      async function handleStop() {
+        try { await api.botAbort?.(); } catch { /* ignore */ }
       }
 
       async function handleClear() {
@@ -453,6 +400,21 @@
           if (next) setBotState(next);
           else setBotState(prev => ({ ...prev, messages: [] }));
         } catch (error) { setErrorMsg(cleanError(error)); }
+      }
+
+      async function handleNewSession() {
+        if (sending) return;
+        try {
+          const next = await api.botNewSession?.();
+          if (next) setBotState(next);
+        } catch (error) { setErrorMsg(cleanError(error)); }
+      }
+
+      function handleDismissEvents() {
+        setBotState(prev => ({
+          ...prev,
+          events: (prev.events || []).filter(ev => !(ev && (ev.type === 'quota_alert' || String(ev.type || '').startsWith('task_')))),
+        }));
       }
 
       async function handleModelChange(value) {
@@ -490,7 +452,25 @@
         h('header', { className: 'agy-lab-ws-header' },
           h('div', { className: 'agy-lab-brand' },
             Icon('smart_toy', 18, { className: 'agy-lab-brand-ico' }),
-            h('span', null, 'AGY Bot')),
+            h('span', null, 'AGY Bot'),
+            view === 'chat' && SessionPicker
+              ? h('span', { className: 'agy-lab-session-controls' },
+                  h(SessionPicker, {
+                    sessions: botState.sessions || [],
+                    activeSessionId: botState.activeSessionId || '',
+                    api,
+                    txt,
+                    onRefresh: next => { if (next) setBotState(next); },
+                  }),
+                  h(Uy, {
+                    variant: 'ghost', size: 'icon', type: 'button',
+                    tooltip: txt('新建对话', 'New chat'),
+                    'aria-label': txt('新建对话', 'New chat'),
+                    'data-testid': 'agy-lab-bot-new-session',
+                    disabled: sending,
+                    onClick: () => void handleNewSession(),
+                  }, Icon('add', 15)))
+              : null),
           h('div', { className: 'agy-lab-header-actions' },
             ...headerBtns.map(btn => h('span', { key: btn.key, className: 'agy-lab-hdr-btn-wrap' },
               h(Uy, {
@@ -502,10 +482,15 @@
               btn.dot ? h('span', { className: 'agy-lab-hdr-dot', 'aria-hidden': true }) : null)))),
         h('div', { className: 'agy-lab-ws-body' },
           h('div', { className: 'agy-lab-ws-main' },
+            view === 'chat' && AlertStrip
+              ? h(AlertStrip, { api, txt, events: botState.events || [], onDismiss: handleDismissEvents })
+              : null,
             view === 'chat' ? h(ChatView, {
               api,
               txt,
               messages: botState.messages || [],
+              pendingUserText,
+              streamingText,
               sending,
               liveStep,
               errorMsg,
@@ -514,6 +499,7 @@
               clonesEnabled: clonesOn,
               onModelChange: value => void handleModelChange(value),
               onSend: text => void handleSend(text),
+              onStop: () => void handleStop(),
               onClear: () => void handleClear(),
             }) : null,
             view === 'tasks' && TasksBridgeView ? h(TasksBridgeView, {

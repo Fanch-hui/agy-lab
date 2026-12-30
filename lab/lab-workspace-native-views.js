@@ -7,7 +7,196 @@
   const { cleanError } = ui;
 
   function createNativeWorkspaceViews({ R, h, B, Icon, NativeMenuSelect }) {
-    const { Uy, XP, TP, UP, k0: NativeK0 } = B;
+    const { Uy, HC, IC, JC, XP, TP, UP, k0: NativeK0 } = B;
+    const hasNativePopover = typeof HC === 'function' && typeof IC === 'function' && typeof JC === 'function';
+
+    function NativeMenuSelect({
+      value = '', options = [], placeholder = '', ariaLabel = '', title = '',
+      placement = 'bottom-start', disabled = false, testId = '', onChange = null,
+    }) {
+      const [open, setOpen] = R.useState(false);
+      const active = options.find(opt => String(opt.value ?? '') === String(value ?? ''));
+      const trigger = h('button', {
+        type: 'button', className: 'agy-lab-menu-trigger', disabled,
+        'aria-haspopup': 'listbox', 'aria-expanded': open,
+        'aria-label': ariaLabel || title || undefined, title: title || undefined,
+        'data-testid': testId || undefined,
+        onClick: hasNativePopover ? undefined : () => setOpen(v => !v),
+      },
+        h('span', { className: active ? 'agy-lab-menu-label' : 'agy-lab-menu-label agy-lab-menu-placeholder' },
+          active ? active.label : placeholder),
+        active?.meta ? h('span', { className: 'agy-lab-menu-meta' }, String(active.meta)) : null,
+        Icon('keyboard_arrow_down', 14, { className: 'agy-lab-menu-chev' }));
+      const body = h('div', { className: 'agy-lab-menu-list', role: 'listbox', 'aria-label': ariaLabel || title || undefined },
+        ...options.map(opt => {
+          const selected = String(opt.value ?? '') === String(value ?? '');
+          return h('button', {
+            key: String(opt.value ?? ''), type: 'button', className: 'agy-lab-menu-item',
+            role: 'option', 'aria-selected': selected, disabled: Boolean(opt.disabled),
+            title: opt.title || opt.label || undefined,
+            onClick: () => { if (opt.disabled) return; setOpen(false); onChange?.(opt.value); },
+          },
+            h('span', { className: 'agy-lab-menu-item-main' },
+              h('span', { className: 'agy-lab-menu-item-label' }, opt.label),
+              opt.sub ? h('span', { className: 'agy-lab-menu-item-sub' }, opt.sub) : null),
+            opt.meta ? h('span', { className: 'agy-lab-menu-item-meta' }, String(opt.meta)) : null,
+            selected ? h('span', { className: 'agy-lab-menu-check', 'aria-hidden': true }, Icon('check', 14)) : null);
+        }));
+      if (hasNativePopover) {
+        return h(HC, { open, onOpenChange: next => setOpen(Boolean(next)), placement, disableMobileSheet: false },
+          h(IC, { asChild: true }, trigger),
+          h(JC, { className: 'pt-popover-card agy-lab-menu-popover', role: 'dialog' }, body));
+      }
+      return h('div', { className: 'agy-lab-menu-wrap' }, trigger,
+        open ? h('div', { className: 'agy-lab-menu-popover agy-lab-menu-popover-fallback', 'data-placement': placement }, body) : null);
+    }
+
+    function ToolTraceBlock({ trace, api: labApi, txt }) {
+      const count = trace.length;
+      const rows = trace.map((t, idx) => {
+        const detail = t.summary && (!t.ok || t.summary !== 'ok') ? String(t.summary) : '';
+        return h('div', { key: `${t.name}-${idx}`, className: 'agy-lab-tool-row', 'data-ok': String(Boolean(t.ok)) },
+          h('div', { className: 'agy-lab-tool-row-main' },
+            Icon(t.ok ? 'check_circle' : 'error', 14, { className: 'agy-lab-tool-row-ico' }),
+            h('span', { className: 'agy-lab-tool-row-name' }, t.name),
+            t.argsSummary ? h('span', { className: 'agy-lab-tool-row-args', title: t.argsSummary }, t.argsSummary) : null,
+            t.cloneId ? h('span', { className: 'agy-lab-tool-row-clone' }, t.cloneId) : null,
+            t.cloneId && typeof labApi?.cloneFocus === 'function'
+              ? h(Uy, { variant: 'ghost', size: 'sm', type: 'button', onClick: () => { void Promise.resolve(labApi.cloneFocus(t.cloneId)).catch(() => {}); } }, txt('打开', 'Open'))
+              : null),
+          detail ? h('div', { className: 'agy-lab-tool-row-summary', title: detail }, detail) : null);
+      });
+      if (typeof NativeK0 === 'function') {
+        return h('div', { className: 'agy-lab-tool-details-wrap' },
+          h(NativeK0, {
+            defaultExpanded: false,
+            trigger: expanded => h('span', { className: 'pt-subws-k0-think', 'data-expanded': expanded ? 'true' : 'false' },
+              Icon('build', 13), h('span', null, txt(`已执行 ${count} 个操作`, `${count} actions`))),
+          }, h('div', { className: 'agy-lab-tool-list' }, ...rows)));
+      }
+      return h('details', { className: 'agy-lab-tool-details' },
+        h('summary', { className: 'pt-subws-k0-think' }, Icon('build', 13),
+          h('span', null, txt(`已执行 ${count} 个操作`, `${count} actions`))),
+        h('div', { className: 'agy-lab-tool-list' }, ...rows));
+    }
+
+    function SessionPicker({ sessions = [], activeSessionId = '', api, txt, onRefresh }) {
+      const [open, setOpen] = R.useState(false);
+      const list = sessions.length ? sessions : [{ id: 'default', title: txt('新对话', 'New chat') }];
+      const active = list.find(s => s.id === activeSessionId) || list[0];
+      const triggerProps = {
+        type: 'button',
+        className: 'agy-lab-session-trigger',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': open,
+        'aria-label': txt('切换对话', 'Switch conversation'),
+        title: active.title,
+        'data-testid': 'agy-lab-bot-session-trigger',
+      };
+      const triggerContent = [
+        h('span', { key: 'label', className: 'agy-lab-session-trigger-label' }, active.title || txt('新对话', 'New chat')),
+        Icon('keyboard_arrow_down', 14, { key: 'chev', className: 'agy-lab-session-trigger-chev' }),
+      ];
+      const trigger = hasNativePopover
+        ? h('button', triggerProps, ...triggerContent)
+        : h('button', { ...triggerProps, onClick: () => setOpen(v => !v) }, ...triggerContent);
+      const body = h('div', { className: 'agy-lab-session-list', role: 'listbox', 'aria-label': txt('对话列表', 'Conversations') },
+        ...list.map(s => {
+          const selected = s.id === activeSessionId;
+          return h('div', {
+            key: s.id,
+            className: 'agy-lab-session-item',
+            'data-selected': String(selected),
+            'data-testid': `agy-lab-bot-session-${s.id}`,
+          },
+            h('button', {
+              type: 'button',
+              className: 'agy-lab-session-item-main',
+              role: 'option',
+              'aria-selected': selected,
+              onClick: () => {
+                setOpen(false);
+                if (!selected) {
+                  void Promise.resolve(api.botSwitchSession?.(s.id)).then(next => onRefresh?.(next)).catch(() => {});
+                }
+              },
+            },
+              h('span', { className: 'agy-lab-session-item-title', title: s.title }, s.title || txt('新对话', 'New chat')),
+              selected ? Icon('check', 14, { className: 'agy-lab-session-item-check' }) : null),
+            (list.length > 1 || selected)
+              ? h('button', {
+                  type: 'button',
+                  className: 'agy-lab-session-item-del',
+                  'aria-label': txt('删除对话', 'Delete conversation'),
+                  title: txt('删除对话', 'Delete conversation'),
+                  'data-testid': `agy-lab-bot-session-del-${s.id}`,
+                  onClick: e => {
+                    e?.stopPropagation?.();
+                    void Promise.resolve(api.botDeleteSession?.(s.id)).then(next => onRefresh?.(next)).catch(() => {});
+                  },
+                }, Icon('close', 13))
+              : null);
+        }));
+      if (hasNativePopover) {
+        return h(HC, { open, onOpenChange: next => setOpen(Boolean(next)), placement: 'bottom-start', disableMobileSheet: false },
+          h(IC, { asChild: true }, trigger),
+          h(JC, { className: 'pt-popover-card agy-lab-session-popover', role: 'dialog' }, body));
+      }
+      return h('div', { className: 'agy-lab-session-wrap' },
+        trigger,
+        open ? h('div', { className: 'agy-lab-session-popover agy-lab-session-popover-fallback' }, body) : null);
+    }
+
+    function formatAlertMessage(ev, txt) {
+      if (ev.type === 'quota_alert') {
+        const pct = ev.remainingPercent == null ? '' : `${ev.remainingPercent}%`;
+        const owner = ev.cloneLabel || ev.cloneId || ev.email || '';
+        return txt(`额度预警：${owner} 剩余 ${pct}`, `Quota alert: ${owner} ${pct}`);
+      }
+      const who = ev.cloneName || ev.cloneId || '';
+      const title = ev.title ? ` · ${ev.title}` : '';
+      if (ev.type === 'task_failed') return txt(`任务失败：${who}${title}`, `Task failed: ${who}${title}`);
+      if (ev.type === 'task_cancelled') return txt(`任务已取消：${who}${title}`, `Task cancelled: ${who}${title}`);
+      if (ev.type === 'task_completed') return txt(`任务完成：${who}${title}`, `Task done: ${who}${title}`);
+      return txt(`任务结束：${who}${title}`, `Task ended: ${who}${title}`);
+    }
+
+    function AlertStrip({ api, txt, events = [], onDismiss }) {
+      const proactive = events.filter(ev => ev && (ev.type === 'quota_alert' || String(ev.type || '').startsWith('task_')));
+      if (!proactive.length) return null;
+      const latest = proactive[proactive.length - 1];
+      const extra = proactive.length - 1;
+      const message = formatAlertMessage(latest, txt);
+      const tone = latest.type === 'quota_alert' ? 'warning' : (latest.type === 'task_failed' ? 'error' : 'info');
+      return h('div', {
+        className: 'agy-lab-bot-alerts',
+        'data-tone': tone,
+        'data-testid': 'agy-lab-bot-alerts',
+        role: 'status',
+      },
+        Icon(tone === 'info' ? 'notifications' : 'warning', 14, { className: 'agy-lab-bot-alerts-ico' }),
+        h('span', { className: 'agy-lab-bot-alerts-msg', title: message }, message),
+        extra > 0 ? h('span', { className: 'agy-lab-bot-alerts-count' }, `+${extra}`) : null,
+        latest.cloneId && typeof api.cloneFocus === 'function'
+          ? h(Uy, {
+              variant: 'ghost',
+              size: 'sm',
+              type: 'button',
+              onClick: () => { void Promise.resolve(api.cloneFocus(latest.cloneId)).catch(() => {}); },
+            }, txt('打开', 'Open'))
+          : null,
+        h(Uy, {
+          variant: 'ghost',
+          size: 'icon',
+          type: 'button',
+          tooltip: txt('忽略通知', 'Dismiss'),
+          'aria-label': txt('忽略通知', 'Dismiss'),
+          'data-testid': 'agy-lab-bot-alerts-dismiss',
+          onClick: () => {
+            void Promise.resolve(api.botDismissEvents?.()).then(() => onDismiss?.()).catch(() => {});
+          },
+        }, Icon('close', 14)));
+    }
 
     function ClonesDrawer({ api, txt, clones, accounts, quotaMap, subscriptions, supported, onRefresh }) {
       const [createOpen, setCreateOpen] = R.useState(false);
@@ -390,7 +579,7 @@
         h('div', { ref: hostRef, className: 'agy-lab-tasks-host' }));
     }
 
-    return { ClonesDrawer, SettingsView, TasksBridgeView };
+    return { ClonesDrawer, SettingsView, TasksBridgeView, SessionPicker, AlertStrip, NativeMenuSelect, ToolTraceBlock };
   }
 
   Object.assign(ui, { createNativeWorkspaceViews });

@@ -10,6 +10,9 @@
   const { el, btn, cleanError, makeText, svgIcon, menuSelect } = ui;
 
   const SEND_ICON = ['M12 19V5', 'M5 12l7-7 7 7'];
+  const STOP_ICON = ['M6 6h12v12H6z'];
+  const PLUS_ICON = ['M12 5v14', 'M5 12h14'];
+  const CLOSE_ICON = ['M18 6L6 18', 'M6 6l12 12'];
   const TRASH_ICON = ['M3 6h18', 'M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6'];
   const BOT_ICON = ['M12 3v3', 'M7 8h10a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-5a3 3 0 0 1 3-3z', 'M9 13h.01', 'M15 13h.01'];
   const BACK_ICON = ['M19 12H5', 'M12 19l-7-7 7-7'];
@@ -39,8 +42,11 @@
     const txt = makeText(lang);
     let destroyed = false;
     let sending = false;
+    let pendingUserText = '';
+    let streamingText = '';
+    let activeRequestId = '';
     let view = normalizeView(activeView);
-    let state = { config: { connectionId: '' }, connections: [], messages: [], events: [] };
+    let state = { config: { connectionId: '' }, connections: [], messages: [], events: [], sessions: [], activeSessionId: '' };
     let channels = { channels: { telegram: {}, feishu: {} }, audit: [] };
     let tasksMount = null;
 
@@ -63,7 +69,7 @@
     modelMenu.element.dataset.testid = 'agy-lab-bot-model-menu';
 
     const clearBtn = btn(icon(TRASH_ICON, 14), () => {
-      void api.botClear().then(next => { state = next; renderChat(); })
+      void api.botClear().then(next => { if (next) state = next; else state.messages = []; renderChat(); })
         .catch(error => { statusEl.textContent = cleanError(error); });
     }, 'ghost icon', {
       title: txt('清空对话', 'Clear conversation'),
@@ -71,6 +77,45 @@
       dataset: { testid: 'agy-lab-bot-clear' },
     });
 
+    const sessionMenu = menuSelect({
+      value: '',
+      options: [{ value: 'default', label: txt('新对话', 'New chat') }],
+      ariaLabel: txt('切换对话', 'Switch conversation'),
+      placement: 'bottom',
+      onChange: value => {
+        if (!value || sending) return;
+        void Promise.resolve(api.botSwitchSession?.(value))
+          .then(next => { if (next) { state = next; renderViews(); } })
+          .catch(error => { statusEl.textContent = cleanError(error); });
+      },
+    });
+    sessionMenu.element.dataset.testid = 'agy-lab-bot-session-menu';
+    const newSessionBtn = btn(icon(PLUS_ICON, 14), () => {
+      if (sending) return;
+      void Promise.resolve(api.botNewSession?.())
+        .then(next => { if (next) { state = next; renderViews(); } })
+        .catch(error => { statusEl.textContent = cleanError(error); });
+    }, 'ghost icon', {
+      title: txt('新建对话', 'New chat'),
+      'aria-label': txt('新建对话', 'New chat'),
+      dataset: { testid: 'agy-lab-bot-new-session' },
+    });
+    const deleteSessionBtn = btn(icon(TRASH_ICON, 14), () => {
+      if (sending) return;
+      const target = state.activeSessionId || 'default';
+      void Promise.resolve(api.botDeleteSession?.(target))
+        .then(next => { if (next) { state = next; renderViews(); } })
+        .catch(error => { statusEl.textContent = cleanError(error); });
+    }, 'ghost icon', {
+      title: txt('删除对话', 'Delete conversation'),
+      'aria-label': txt('删除对话', 'Delete conversation'),
+      hidden: true,
+      dataset: { testid: 'agy-lab-bot-session-delete' },
+    });
+    const sessionBar = el('div', { className: 'agy-lab-bot-session-bar' },
+      sessionMenu.element, newSessionBtn, deleteSessionBtn);
+
+    const alertEl = el('div', { className: 'agy-lab-bot-alerts', hidden: true, role: 'status', dataset: { testid: 'agy-lab-bot-alerts' } });
     const feedEl = el('div', { className: 'agy-lab-bot-feed', dataset: { testid: 'agy-lab-bot-feed' } });
     const feedScroll = el('div', { className: 'agy-lab-bot-scroll-stage' }, feedEl);
     const progressEl = el('div', { className: 'agy-lab-bot-progress', hidden: true, dataset: { testid: 'agy-lab-bot-progress' } });
@@ -96,11 +141,26 @@
       }
     }
 
-    const sendBtn = btn(icon(SEND_ICON, 15), () => void handleSend(), 'primary agy-lab-send-btn pt-subws-send-btn', {
+    const sendBtn = btn(icon(SEND_ICON, 15), () => {
+      if (sending) void handleStop();
+      else void handleSend();
+    }, 'primary agy-lab-send-btn pt-subws-send-btn', {
       title: txt('发送', 'Send'),
       'aria-label': txt('发送', 'Send'),
       dataset: { testid: 'agy-lab-bot-send' },
     });
+    function syncSendButton() {
+      sendBtn.replaceChildren(icon(sending ? STOP_ICON : SEND_ICON, 15));
+      sendBtn.className = sending
+        ? 'secondary agy-lab-send-btn agy-lab-stop-btn pt-subws-send-btn'
+        : 'primary agy-lab-send-btn pt-subws-send-btn';
+      sendBtn.dataset.testid = sending ? 'agy-lab-bot-stop' : 'agy-lab-bot-send';
+      sendBtn.dataset.stop = String(sending);
+      const label = sending ? txt('停止生成', 'Stop generating') : txt('发送', 'Send');
+      sendBtn.title = label;
+      sendBtn.setAttribute('aria-label', label);
+      sendBtn.disabled = false;
+    }
 
     const composerCard = el('div', { className: 'pt-subws-composer' },
       inputEl,
@@ -131,7 +191,7 @@
 
     const composerDock = el('div', { className: 'agy-lab-bot-dock' },
       el('div', { className: 'agy-lab-bot-dock-inner' }, progressEl, composerCard));
-    const chatView = el('div', { className: 'agy-lab-bot-view agy-lab-bot-console' }, feedScroll, composerDock);
+    const chatView = el('div', { className: 'agy-lab-bot-view agy-lab-bot-console' }, sessionBar, alertEl, feedScroll, composerDock);
 
     // Settings view (Automation + collapsible Telegram/Feishu channels)
     const autoBox = el('input', {
@@ -212,24 +272,82 @@
       const rows = trace.map(t => {
         const actions = [];
         if (t.cloneId && typeof api.cloneFocus === 'function') {
-          actions.push(btn(txt('打开', 'Open'), () => { void api.cloneFocus(t.cloneId).catch(() => {}); }, 'ghost'));
+          actions.push(btn(txt('打开', 'Open'), () => { void Promise.resolve(api.cloneFocus(t.cloneId)).catch(() => {}); }, 'ghost'));
         }
+        const detail = t.summary && (!t.ok || t.summary !== 'ok') ? String(t.summary) : '';
         return el('div', { className: 'agy-lab-tool-row', dataset: { ok: String(Boolean(t.ok)) } },
-          el('span', { className: 'agy-lab-tool-row-ico' }, t.ok ? '✓' : '✗'),
-          el('span', { className: 'agy-lab-tool-row-name' }, t.name),
-          t.cloneId ? el('span', { className: 'agy-lab-tool-row-clone' }, t.cloneId) : null,
-          actions.length ? el('div', { className: 'agy-lab-toolbar' }, actions) : null);
+          el('div', { className: 'agy-lab-tool-row-main' },
+            el('span', { className: 'agy-lab-tool-row-ico' }, t.ok ? '✓' : '✗'),
+            el('span', { className: 'agy-lab-tool-row-name' }, t.name),
+            t.argsSummary ? el('span', { className: 'agy-lab-tool-row-args', title: t.argsSummary }, t.argsSummary) : null,
+            t.cloneId ? el('span', { className: 'agy-lab-tool-row-clone' }, t.cloneId) : null,
+            actions.length ? el('div', { className: 'agy-lab-toolbar' }, actions) : null),
+          detail ? el('div', { className: 'agy-lab-tool-row-summary', title: detail }, detail) : null);
       });
       return el('details', { className: 'agy-lab-tool-details' },
         el('summary', { className: 'pt-subws-k0-think' }, txt(`已执行 ${trace.length} 个操作`, `${trace.length} actions`)),
         el('div', { className: 'agy-lab-tool-list' }, ...rows));
     }
 
+    function renderSessionMenu() {
+      const sessions = Array.isArray(state.sessions) && state.sessions.length
+        ? state.sessions
+        : [{ id: state.activeSessionId || 'default', title: txt('新对话', 'New chat') }];
+      const activeId = state.activeSessionId || sessions[0].id;
+      sessionMenu.setValue(activeId);
+      sessionMenu.setOptions(sessions.map(s => ({
+        value: s.id,
+        label: s.title || txt('新对话', 'New chat'),
+      })));
+      deleteSessionBtn.hidden = sessions.length <= 1;
+    }
+
+    function renderAlerts() {
+      const proactive = (state.events || []).filter(ev => ev && (ev.type === 'quota_alert' || String(ev.type || '').startsWith('task_')));
+      if (!proactive.length) {
+        alertEl.hidden = true;
+        alertEl.replaceChildren();
+        return;
+      }
+      const latest = proactive[proactive.length - 1];
+      const extra = proactive.length - 1;
+      const tone = latest.type === 'quota_alert' ? 'warning' : (latest.type === 'task_failed' ? 'error' : 'info');
+      const owner = latest.cloneLabel || latest.cloneId || latest.email || '';
+      const msg = latest.type === 'quota_alert'
+        ? txt(`额度预警：${owner} 剩余 ${latest.remainingPercent ?? ''}%`, `Quota alert: ${owner} ${latest.remainingPercent ?? ''}%`)
+        : txt(`任务${latest.type === 'task_failed' ? '失败' : (latest.type === 'task_cancelled' ? '已取消' : '结束')}：${latest.cloneName || latest.cloneId || ''}${latest.title ? ` · ${latest.title}` : ''}`,
+              `Task ${latest.type === 'task_failed' ? 'failed' : (latest.type === 'task_cancelled' ? 'cancelled' : 'ended')}: ${latest.cloneName || latest.cloneId || ''}${latest.title ? ` · ${latest.title}` : ''}`);
+      const openBtn = latest.cloneId && typeof api.cloneFocus === 'function'
+        ? btn(txt('打开', 'Open'), () => { void Promise.resolve(api.cloneFocus(latest.cloneId)).catch(() => {}); }, 'ghost')
+        : null;
+      const dismissBtn = btn(icon(CLOSE_ICON, 13), () => {
+        state.events = (state.events || []).filter(ev => !(ev && (ev.type === 'quota_alert' || String(ev.type || '').startsWith('task_'))));
+        renderAlerts();
+        void Promise.resolve(api.botDismissEvents?.()).catch(() => {});
+      }, 'ghost icon', {
+        title: txt('忽略通知', 'Dismiss'),
+        'aria-label': txt('忽略通知', 'Dismiss'),
+        dataset: { testid: 'agy-lab-bot-alerts-dismiss' },
+      });
+      alertEl.hidden = false;
+      alertEl.dataset.tone = tone;
+      const nodes = [
+        el('span', { className: 'agy-lab-bot-alerts-ico', 'aria-hidden': 'true' }, tone === 'info' ? '•' : '!'),
+        el('span', { className: 'agy-lab-bot-alerts-msg', title: msg }, msg),
+        extra > 0 ? el('span', { className: 'agy-lab-bot-alerts-count' }, `+${extra}`) : null,
+        openBtn,
+        dismissBtn,
+      ].filter(Boolean);
+      alertEl.replaceChildren(...nodes);
+    }
+
     function renderChat() {
+      renderSessionMenu();
+      renderAlerts();
       const messages = state.messages || [];
-      const hasMessages = messages.length > 0;
-      clearBtn.disabled = !hasMessages;
-      sendBtn.disabled = sending;
+      const hasMessages = messages.length > 0 || Boolean(pendingUserText) || Boolean(streamingText);
+      clearBtn.disabled = !hasMessages || sending;
+      syncSendButton();
       if (!hasMessages) {
         feedEl.dataset.empty = 'true';
         feedEl.replaceChildren(emptyHeroEl);
@@ -249,6 +367,16 @@
           : null;
         return el('div', { className: 'agy-lab-bot-assistant' }, traceNodes, el('div', { className: 'agy-lab-md-fallback' }, msg.text));
       });
+      if (pendingUserText) {
+        nodes.push(el('div', { className: 'pt-ext-user-bubble-row', dataset: { testid: 'agy-lab-bot-pending-user' } },
+          el('div', { className: 'pt-ext-user-bubble-frame' },
+            el('div', { className: 'pt-ext-user-bubble-inner' }, pendingUserText))));
+      }
+      if (streamingText) {
+        nodes.push(el('div', { className: 'agy-lab-bot-assistant', dataset: { testid: 'agy-lab-bot-streaming' } },
+          el('div', { className: 'agy-lab-md-fallback' }, streamingText),
+          el('span', { className: 'agy-lab-stream-caret', 'aria-hidden': 'true' })));
+      }
       feedEl.replaceChildren(...nodes);
       feedScroll.scrollTop = feedScroll.scrollHeight;
       feedEl.scrollTop = feedEl.scrollHeight;
@@ -369,38 +497,59 @@
       renderViews();
     }
 
+    async function handleStop() {
+      try { await api.botAbort?.(); } catch { /* ignore */ }
+    }
+
     async function handleSend() {
       if (sending || destroyed) return;
       const text = inputEl.value.trim();
       if (!text) return;
+      const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const sessionId = state.activeSessionId || '';
+      activeRequestId = requestId;
       sending = true;
-      sendBtn.disabled = true;
+      pendingUserText = text;
+      streamingText = '';
       statusEl.textContent = txt('处理中…', 'Working…');
       inputEl.value = '';
       resizeInput();
       setProgress(null);
+      renderChat();
       try {
-        const result = await api.botSend(text);
-        state.messages = [...(state.messages || []),
-          { role: 'user', text, timestamp: new Date().toISOString() },
-          {
-            role: 'assistant',
-            text: result?.reply || '',
-            timestamp: new Date().toISOString(),
-            ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? {
-              toolTrace: result.toolTrace.map(t => ({
-                name: t.name, ok: t.ok, cloneId: t.cloneId, conversationId: t.conversationId,
-              })),
-            } : {}),
-          }];
+        const result = await api.botSend(text, undefined, {
+          ...(sessionId ? { sessionId } : {}),
+          requestId,
+        });
+        const now = new Date().toISOString();
+        const sessions = Array.isArray(state.sessions)
+          ? state.sessions.map(s => {
+              if (s.id !== (state.activeSessionId || sessionId)) return s;
+              const needsTitle = !s.title || s.title === '新对话' || s.title === '默认对话';
+              return { ...s, title: needsTitle ? (text.replace(/\s+/g, ' ').trim().slice(0, 26) || s.title) : s.title, updatedAt: now };
+            })
+          : state.sessions;
+        state = {
+          ...state,
+          sessions,
+          messages: [...(state.messages || []),
+            { role: 'user', text, timestamp: now },
+            { role: 'assistant', text: result?.reply || '', timestamp: now,
+              ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}) }],
+        };
+        pendingUserText = '';
+        streamingText = '';
         statusEl.textContent = '';
         renderChat();
       } catch (error) {
         statusEl.textContent = cleanError(error);
       } finally {
+        activeRequestId = '';
+        pendingUserText = '';
+        streamingText = '';
         sending = false;
-        sendBtn.disabled = false;
         setProgress(null);
+        if (!destroyed) renderChat();
       }
     }
 
@@ -422,8 +571,23 @@
       if (!event || destroyed) return;
       if (sending && event.type === 'tool_call') { setProgress({ kind: 'tool_call', name: event.name }); return; }
       if (sending && event.type === 'tool_result') { setProgress({ kind: 'tool_result', name: event.name, ok: event.ok }); return; }
-      if (event.type.startsWith('task_') || event.type === 'quota_alert') {
+      if (event.type === 'stream_delta') {
+        if (!activeRequestId || event.requestId === activeRequestId) {
+          streamingText += String(event.delta || '');
+          renderChat();
+        }
+        return;
+      }
+      if (event.type === 'stream_reset') {
+        if (!activeRequestId || event.requestId === activeRequestId) {
+          streamingText = '';
+          renderChat();
+        }
+        return;
+      }
+      if (String(event.type || '').startsWith('task_') || event.type === 'quota_alert') {
         state.events = [...(state.events || []), event];
+        renderAlerts();
       }
     }) || null;
     const offChannels = api.onBotChannelsChange?.(() => { if (view === 'settings') void refreshChannels(); }) || null;
@@ -436,6 +600,7 @@
         try { offEvent?.(); } catch { /* ignore */ }
         try { offChannels?.(); } catch { /* ignore */ }
         try { modelMenu.destroy?.(); } catch { /* ignore */ }
+        try { sessionMenu.destroy?.(); } catch { /* ignore */ }
         try { thresholdMenu.destroy?.(); } catch { /* ignore */ }
         try { roundsMenu.destroy?.(); } catch { /* ignore */ }
         root.remove();

@@ -161,10 +161,16 @@ function createCloneStack({
   registerCloneOnly('clone-handoff-task', args => botTools.execute('handoff_task', args || {}, { scope: 'desktop' }));
   register('bot-state', () => botEngine.getState());
   register('bot-config', patch => botEngine.setConfig(patch || {}));
-  register('bot-send', ({ text, contextHint } = {}) => botEngine.sendMessage({
+  register('bot-send', ({ text, contextHint, sessionId, requestId } = {}) => botEngine.sendMessage({
     text, channel: 'desktop', senderId: 'local', contextHint: contextHint || null,
+    sessionId: sessionId || null, requestId: requestId || null,
   }));
+  register('bot-abort', () => botEngine.abort());
   register('bot-clear', () => botEngine.clearHistory());
+  register('bot-new-session', title => botEngine.createSession(title || ''));
+  register('bot-switch-session', sessionId => botEngine.switchSession(sessionId));
+  register('bot-delete-session', sessionId => botEngine.deleteSession(sessionId));
+  register('bot-dismiss-events', ids => botEngine.dismissEvents(ids || null));
   register('bot-channels-state', () => ({ channels: botChannels.getState(), audit: botChannels.readAuditLog(20) }));
   register('bot-channel-save', (type, patch) => botChannels.saveChannel(type, patch || {}));
   register('bot-channel-toggle', (type, enabled) => botChannels.toggleChannel(type, enabled));

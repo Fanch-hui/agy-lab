@@ -19,7 +19,7 @@ const SYSTEM_INSTRUCTION = [
   '并行请求按职责拆为多个 dispatch_task，项目并发修改用独立 worktree。用返回的 jobId 指定 dependsOn，验收通过才启动后续任务。不同工作树不会自动合并，集成测试须先整合成果。',
   '排队不等于执行。使用 job_report 汇总各任务结果、目录、测试证据、风险和待决事项，不能自行确认验收。check 仅填用户明确要求的验收命令。',
   '4. 账号额度紧张或任务卡住时，可建议 handoff_task 接力给其他分身。',
-  '5. 管理 AGY Lab 与 Powertools 能力：可用 get_lab_settings / update_lab_settings 读写全局设置（历史同步、MCP 同步、代理、空闲超时、编排复核间隔、子代理模型限制、Codex 额度桥接、clonesEnabled 多窗口分身总开关），用 get_powertools_settings / update_powertools_settings 查询并实时开关 Powertools 界面与增强功能（如 sidebarRunningGroup、composerWorkingBeam、userBubbleTint、compact、autoExpandThinking、autoCollapseMcpTools、responseBranch、messageEdit、officePreview、overviewQuota；不确定键名时先调用 get_powertools_settings 查看当前值），用 list_models / configure_model 查看、修改或测试模型连接，用 create_clone / update_clone / delete_clone / sync_clone_config 管理分身与配置同步，用 switch_master_account 切换主体 Google/ChatGPT 账号。修改历史同步或 MCP 同步模式、模型上下文/推理档位/仅编排显示后，提醒用户需重启生效；空闲超时、代理、接口格式、clonesEnabled 与 Powertools 设置在实时生效。若 switch_master_account 返回 needsConfirmation: true，先向用户说明当前会话上下文偏高，询问是先 /compact 还是确认直接切号（force: true）。',
+  '5. 管理 AGY Lab 与 Powertools 能力：可用 get_lab_settings / update_lab_settings 读写全局设置（历史同步、MCP 同步、代理、空闲超时、编排复核间隔、子代理模型限制、Codex 额度桥接、clonesEnabled 多窗口分身总开关），用 get_powertools_settings / update_powertools_settings 查询并实时开关 Powertools 界面与增强功能（如 sidebarRunningGroup、composerWorkingBeam、userBubbleTint、compact、autoExpandThinking、autoCollapseMcpTools、responseBranch、messageEdit、officePreview、overviewQuota；不确定键名时先调用 get_powertools_settings 查看当前值），用 list_models / configure_model 查看、修改或测试模型连接，用 create_clone / update_clone / delete_clone / sync_clone_config 管理分身与配置同步，用 switch_master_account 切换主体 Google/ChatGPT 账号，用 get_recent_errors 查看最近脱敏错误记录，用 run_lab_action 执行安全运维动作（check_updates、refresh_proxy、open_config_dir、export_errors，仅桌面可用）。修改历史同步或 MCP 同步模式、模型上下文/推理档位/仅编排显示后，提醒用户需重启生效；空闲超时、代理、接口格式、clonesEnabled 与 Powertools 设置在实时生效。若 switch_master_account 返回 needsConfirmation: true，先向用户说明当前会话上下文偏高，询问是先 /compact 还是确认直接切号（force: true）。',
 ].join('\n');
 
 function formatClonesReply(res) {
@@ -127,6 +127,83 @@ function formatModelsReply(res) {
   }).join('\n');
 }
 
+function formatErrorsReply(res) {
+  const errors = res?.errors || [];
+  if (!errors.length) return '最近暂无脱敏错误记录。';
+  return errors.map(e => {
+    const time = String(e.observedAt || e.occurredAt || '').replace('T', ' ').slice(0, 16);
+    const model = [e.model, e.status ? `HTTP ${e.status}` : '', e.code].filter(Boolean).join(' ');
+    const msg = String(e.message || '').slice(0, 140);
+    return `- [${time || '未知时间'}] ${model ? `${model}：` : ''}${msg}`;
+  }).join('\n');
+}
+
+const SET_USAGE = '用法：/set <项> <值>（支持：clones on|off、idle 3-15、review 30-60、history separate|shared、mcp separate|shared、codex on|off、proxy system|direct|<url>、pt <键> <值>）';
+
+function parseOnOff(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (['on', 'true', '1'].includes(v)) return true;
+  if (['off', 'false', '0'].includes(v)) return false;
+  return null;
+}
+
+async function handleSetCommand(rest, botTools, scope) {
+  const [rawKey, ...valParts] = rest;
+  const key = String(rawKey || '').toLowerCase();
+  const value = valParts.join(' ').trim();
+  if (!key || !value) return SET_USAGE;
+  if (key === 'clones') {
+    const flag = parseOnOff(value);
+    if (flag === null) return '用法：/set clones on|off';
+    const res = await botTools.execute('update_lab_settings', { clonesEnabled: flag }, { scope });
+    const enabled = res?.settings?.clonesFeature?.enabled ?? flag;
+    return `多窗口分身已${enabled ? '开启' : '关闭'}。`;
+  }
+  if (key === 'idle') {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return '用法：/set idle <3-15 分钟>';
+    const res = await botTools.execute('update_lab_settings', { modelIdleMinutes: n }, { scope });
+    return `空闲超时已设为 ${res?.settings?.modelIdle?.minutes ?? n} 分钟。`;
+  }
+  if (key === 'review') {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return '用法：/set review <30-60 秒>';
+    const res = await botTools.execute('update_lab_settings', { orchestratorReviewInterval: n }, { scope });
+    return `编排复核间隔已设为 ${res?.settings?.orchestratorReview?.interval ?? n} 秒。`;
+  }
+  if (key === 'history') {
+    if (!['separate', 'shared'].includes(value)) return '用法：/set history separate|shared';
+    await botTools.execute('update_lab_settings', { historyMode: value }, { scope });
+    return `历史同步模式已设为 ${value}（重启后生效）。`;
+  }
+  if (key === 'mcp') {
+    if (!['separate', 'shared'].includes(value)) return '用法：/set mcp separate|shared';
+    await botTools.execute('update_lab_settings', { mcpSyncMode: value }, { scope });
+    return `MCP 同步模式已设为 ${value}（重启后生效）。`;
+  }
+  if (key === 'codex') {
+    const flag = parseOnOff(value);
+    if (flag === null) return '用法：/set codex on|off';
+    await botTools.execute('update_lab_settings', { codexQuotaBridge: flag }, { scope });
+    return `Codex 额度桥接已${flag ? '开启' : '关闭'}。`;
+  }
+  if (key === 'proxy') {
+    const proxy = ['system', 'direct'].includes(value) ? { mode: value } : { mode: 'custom', url: value };
+    await botTools.execute('update_lab_settings', { proxy }, { scope });
+    return `网络代理已设为 ${value}。`;
+  }
+  if (key === 'pt') {
+    const [ptKey, ...ptValParts] = valParts;
+    const ptRaw = ptValParts.join(' ').trim();
+    if (!ptKey || !ptRaw) return '用法：/set pt <Powertools键名> <值>';
+    const boolVal = parseOnOff(ptRaw);
+    const ptVal = boolVal !== null ? boolVal : (/^-?\d+(\.\d+)?$/.test(ptRaw) ? Number(ptRaw) : ptRaw);
+    await botTools.execute('update_powertools_settings', { settings: { [ptKey]: ptVal } }, { scope });
+    return `Powertools 设置 ${ptKey} 已更新为 ${String(ptVal)}。`;
+  }
+  return SET_USAGE;
+}
+
 async function runSlashCommand(text, botTools, scope = 'desktop') {
   const [rawCmd, ...rest] = text.trim().split(/\s+/);
   const cmd = rawCmd.toLowerCase();
@@ -141,7 +218,15 @@ async function runSlashCommand(text, botTools, scope = 'desktop') {
     return [res.title, res.status, res.reason].filter(Boolean).join(' · ');
   }
   if (cmd === '/help') {
-    return '可用命令：/settings（Lab 设置）、/models（模型列表）、/projects、/quota、/tasks、/help。开启多窗口分身时还可用：/report、/pause /resume /retry /cancel <任务ID>、/append <任务ID> <指令>、/clones（或 /status）、/sync、/dispatch <分身|auto> <任务>、/handoff <源分身> <会话ID> <目标分身> [说明]。也可以直接用自然语言让 AGY Bot 管理 AGY Lab 设置/模型/账号，或派活、查看进度与接力任务。';
+    return '可用命令：/settings（Lab 设置）、/set <项> <值>（直接改设置，如 /set clones on、/set idle 10、/set pt compact off）、/models（模型列表）、/errors（最近脱敏错误）、/projects、/quota、/tasks、/help。开启多窗口分身时还可用：/report、/pause /resume /retry /cancel <任务ID>、/append <任务ID> <指令>、/clones（或 /status）、/sync、/dispatch <分身|auto> <任务>、/handoff <源分身> <会话ID> <目标分身> [说明]。也可以直接用自然语言让 AGY Bot 管理 AGY Lab 设置/模型/账号，或派活、查看进度与接力任务。';
+  }
+  if (cmd === '/errors') {
+    const limit = argText ? Number(argText) : undefined;
+    const res = await botTools.execute('get_recent_errors', Number.isFinite(limit) ? { limit } : {}, { scope });
+    return formatErrorsReply(res);
+  }
+  if (cmd === '/set') {
+    return handleSetCommand(rest, botTools, scope);
   }
   if (cmd === '/settings') {
     return formatSettingsReply(await botTools.execute('get_lab_settings', {}, { scope }));

@@ -2101,3 +2101,160 @@ test('Native workspace mounts AGY native React bindings cleanly when available',
   handle.destroy();
   assert.equal(mountEl._unmounted, true);
 });
+
+test('Bot panel supports optimistic messages, streaming, stop, sessions, proactive alerts, and rich tool details', async t => {
+  const { sandbox, run, document } = rendererFixture();
+  run('lab-panel-bot.js');
+  let onBotEvent = null;
+  let aborted = 0;
+  let dismissed = 0;
+  let newSessions = 0;
+  const switched = [];
+  let resolveSend = null;
+  let sentOpts = null;
+  const api = {
+    botState: async () => ({
+      config: { connectionId: 'c1' },
+      connections: [{ id: 'c1', name: 'deepseek' }],
+      activeSessionId: 's2',
+      sessions: [
+        { id: 'default', title: '旧对话' },
+        { id: 's2', title: '当前对话' },
+      ],
+      messages: [],
+      events: [{ id: 'ev1', type: 'task_ended', cloneId: 'c1', cloneName: '项目A', title: 'Build' }],
+    }),
+    botSend: (text, _hint, opts) => {
+      sentOpts = opts;
+      return new Promise(resolve => { resolveSend = resolve; });
+    },
+    botAbort: async () => { aborted++; return { aborted: true }; },
+    botDismissEvents: async () => { dismissed++; return { events: [] }; },
+    botNewSession: async () => { newSessions++; return null; },
+    botSwitchSession: async id => { switched.push(id); return null; },
+    botClear: async () => ({ config: {}, connections: [], messages: [], events: [], sessions: [], activeSessionId: '' }),
+    onBotEvent: fn => { onBotEvent = fn; return () => { onBotEvent = null; }; },
+  };
+  const panel = sandbox.__agyLabUi.mountBotPanel(document.body, { api, lang: 'zh-CN' });
+  t.after(() => panel.destroy());
+  await new Promise(setImmediate);
+
+  // Proactive alert strip visible and dismissible.
+  const alertEl = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-alerts');
+  assert.ok(alertEl);
+  assert.equal(alertEl.hidden, false);
+  assert.match(alertEl.textContent, /项目A/);
+  assert.match(alertEl.textContent, /Build/);
+  const dismissBtn = findNode(alertEl, n => n.dataset?.testid === 'agy-lab-bot-alerts-dismiss');
+  dismissBtn.listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.equal(dismissed, 1);
+  assert.equal(alertEl.hidden, true);
+
+  // Session controls render and trigger API calls.
+  const sessionMenu = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-session-menu');
+  assert.ok(sessionMenu);
+  const newBtn = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-new-session');
+  newBtn.listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.equal(newSessions, 1);
+  const sessionTrigger = findNode(sessionMenu, n => n.className === 'agy-lab-menu-trigger');
+  sessionTrigger.listeners.get('click')({ stopPropagation() {} });
+  const defaultItem = findNode(sessionMenu, n => n.dataset?.value === 'default');
+  defaultItem.listeners.get('click')({ stopPropagation() {} });
+  await new Promise(setImmediate);
+  assert.deepEqual(switched, ['default']);
+
+  // Optimistic message, live streaming, stop button, and rich tool trace.
+  const feed = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-feed');
+  const input = findNode(document.body, n => n.tagName === 'textarea');
+  input.value = '帮我查状态';
+  input.listeners.get('keydown')({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault() {} });
+  assert.ok(findNode(feed, n => n.dataset?.testid === 'agy-lab-bot-pending-user'));
+  assert.match(feed.textContent, /帮我查状态/);
+  const stopBtn = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-stop');
+  assert.ok(stopBtn);
+  stopBtn.listeners.get('click')();
+  await new Promise(setImmediate);
+  assert.equal(aborted, 1);
+
+  assert.ok(sentOpts?.requestId);
+  onBotEvent({ type: 'stream_delta', requestId: sentOpts.requestId, delta: '正在处理' });
+  const streamNode = findNode(feed, n => n.dataset?.testid === 'agy-lab-bot-streaming');
+  assert.ok(streamNode);
+  assert.match(streamNode.textContent, /正在处理/);
+  onBotEvent({ type: 'stream_reset', requestId: sentOpts.requestId });
+  assert.equal(findNode(feed, n => n.dataset?.testid === 'agy-lab-bot-streaming'), undefined);
+
+  resolveSend({
+    reply: '完成',
+    toolTrace: [{ name: 'update_lab_settings', ok: false, argsSummary: 'modelIdleMinutes=99', summary: '超出范围' }],
+  });
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.ok(findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-send'));
+  assert.equal(findNode(feed, n => n.dataset?.testid === 'agy-lab-bot-pending-user'), undefined);
+  const argsEl = findNode(feed, n => n.className === 'agy-lab-tool-row-args');
+  const sumEl = findNode(feed, n => n.className === 'agy-lab-tool-row-summary');
+  assert.equal(argsEl.textContent, 'modelIdleMinutes=99');
+  assert.equal(sumEl.textContent, '超出范围');
+});
+
+test('Native workspace views render session picker, alert strip, and rich tool trace', () => {
+  const { sandbox, run } = rendererFixture();
+  sandbox.innerWidth = 1280;
+  sandbox.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { fn(); },
+    useRef: init => ({ current: init }),
+    useCallback: fn => fn,
+    Fragment: Symbol.for('react.fragment'),
+    Component: class { constructor(props) { this.props = props; this.state = {}; } },
+  };
+  const dummy = function NativeStub() {};
+  sandbox.__agyNativeBindings = {
+    Uy: dummy, HC: dummy, IC: dummy, JC: dummy, XP: dummy, TP: dummy, UP: dummy, dq: dummy,
+    markdown: dummy, k0: dummy,
+  };
+  run('lab-panel-core.js');
+  run('lab-workspace-native-views.js');
+  run('lab-workspace-native.js');
+  const views = sandbox.__agyLabUi.createNativeWorkspaceViews({
+    R: sandbox.React, h: sandbox.React.createElement, B: sandbox.__agyNativeBindings,
+    Icon: (name, size) => ({ type: dummy, props: { 'data-icon': name, size }, children: [] }),
+  });
+  const txt = sandbox.__agyLabUi.makeText('zh-CN');
+
+  assert.equal(views.AlertStrip({ api: {}, txt, events: [] }), null);
+  const alertTree = views.AlertStrip({
+    api: { cloneFocus: async () => ({}) }, txt,
+    events: [{ id: 'e1', type: 'quota_alert', email: 'a@b.c', remainingPercent: 5, cloneId: 'clone-1', cloneLabel: '分身 1' }],
+  });
+  const flatten = (node, out = []) => {
+    if (!node || typeof node !== 'object') return out;
+    out.push(node);
+    if (Array.isArray(node.children)) node.children.forEach(c => flatten(c, out));
+    return out;
+  };
+  const alertNodes = flatten(alertTree);
+  assert.ok(alertNodes.some(n => n.props?.['data-testid'] === 'agy-lab-bot-alerts' && n.props?.['data-tone'] === 'warning'));
+  assert.ok(alertNodes.some(n => n.props?.['data-testid'] === 'agy-lab-bot-alerts-dismiss'));
+  assert.ok(alertNodes.some(n => n.children.includes('额度预警：分身 1 剩余 5%')));
+
+  const pickerTree = views.SessionPicker({
+    sessions: [{ id: 'default', title: '默认对话' }, { id: 's2', title: '第二对话' }],
+    activeSessionId: 's2', api: {}, txt, onRefresh: () => {},
+  });
+  const pickerNodes = flatten(pickerTree);
+  assert.ok(pickerNodes.some(n => n.props?.['data-testid'] === 'agy-lab-bot-session-trigger'));
+  assert.ok(pickerNodes.some(n => n.props?.['data-testid'] === 'agy-lab-bot-session-s2' && n.props?.['data-selected'] === 'true'));
+
+  const traceTree = views.ToolTraceBlock({
+    trace: [{ name: 'update_lab_settings', ok: false, argsSummary: 'idle=99', summary: '超出范围' }],
+    api: {}, txt,
+  });
+  const traceNodes = flatten(traceTree);
+  assert.ok(traceNodes.some(n => n.props?.className === 'agy-lab-tool-row-args' && n.children.includes('idle=99')));
+  assert.ok(traceNodes.some(n => n.props?.className === 'agy-lab-tool-row-summary' && n.children.includes('超出范围')));
+});

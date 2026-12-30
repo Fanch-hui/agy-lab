@@ -665,6 +665,50 @@ const labAdmin = {
     if (!powertoolsRuntime) throw new Error('当前版本未启用 Powertools。');
     return await powertoolsRuntime.updateSettings(patch);
   },
+  getRecentErrors(args = {}) {
+    const requested = Number(args?.limit);
+    const limit = Number.isInteger(requested) && requested >= 1 && requested <= 30 ? requested : 10;
+    let all = [];
+    try {
+      all = typeof showErrorExport?.listErrors === 'function' ? showErrorExport.listErrors() : [];
+    } catch (error) {
+      return { total: 0, errors: [], note: error?.message || '无法读取本机错误记录。' };
+    }
+    const sorted = all.slice().sort((a, b) =>
+      String(b.observedAt || b.occurredAt || '').localeCompare(String(a.observedAt || a.occurredAt || '')));
+    const errors = sorted.slice(0, limit).map(row => ({
+      observedAt: row.observedAt || row.occurredAt || '',
+      occurredAt: row.occurredAt || '',
+      model: row.model || '',
+      status: typeof row.status === 'number' ? row.status : (row.status ?? null),
+      code: row.code || '',
+      source: row.source || '',
+      conversationId: row.conversationId ? String(row.conversationId).slice(0, 8) : '',
+      message: String(row.userErrorMessage || row.shortError || row.fullError || '').slice(0, 240),
+    }));
+    return { total: all.length, errors };
+  },
+  async runLabAction(args = {}) {
+    const action = typeof args?.action === 'string' ? args.action.trim() : '';
+    if (action === 'check_updates') {
+      await require('./updater-desktop.cjs').handleMenuClick();
+      return { ok: true, action, message: '已触发检查更新。' };
+    }
+    if (action === 'refresh_proxy') {
+      const state = await saveProxy({ mode: 'system' }, { onlyRestartIfChanged: true });
+      return { ok: true, action, proxy: { mode: state?.mode || 'system', activeSummary: state?.activeSummary || '' } };
+    }
+    if (action === 'open_config_dir') {
+      const directory = mcpImport.ensureMcpConfigDir(app.getPath('userData'));
+      if (await shell.openPath(directory)) throw new Error('无法打开 Lab 配置目录。');
+      return { ok: true, action, message: '已打开 Lab 配置目录。' };
+    }
+    if (action === 'export_errors') {
+      await showErrorExport();
+      return { ok: true, action, message: '已打开错误导出窗口。' };
+    }
+    throw new Error('不支持的操作类型。');
+  },
   async configureModel(args = {}) {
     const id = typeof args.id === 'string' ? args.id.trim() : '';
     if (!id) throw new Error('缺少模型连接 ID。');

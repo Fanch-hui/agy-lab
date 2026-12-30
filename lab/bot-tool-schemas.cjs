@@ -6,7 +6,7 @@
 const REMOTE_ALLOWED_TOOLS = new Set([
   'job_report', 'manage_task', 'list_clones', 'list_projects', 'get_quota_overview', 'dispatch_task', 'list_tasks',
   'get_task_progress', 'handoff_task', 'sync_history', 'launch_clone', 'stop_clone',
-  'get_lab_settings', 'list_models', 'sync_clone_config', 'get_powertools_settings',
+  'get_lab_settings', 'list_models', 'sync_clone_config', 'get_powertools_settings', 'get_recent_errors',
 ]);
 
 const CLONE_ONLY_TOOLS = new Set([
@@ -281,6 +281,25 @@ const TOOL_DECLARATIONS = [
         },
       },
       required: ['settings'],
+    },
+  },
+  {
+    name: 'get_recent_errors',
+    description: 'Read recent sanitized desktop error records (model, HTTP status, error code, truncated message; no credentials or raw bodies).',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: 'Maximum number of recent errors to return (1-30, default 10).' } },
+    },
+  },
+  {
+    name: 'run_lab_action',
+    description: 'Run a safe desktop-only maintenance action: check_updates, refresh_proxy, open_config_dir, or export_errors.',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['check_updates', 'refresh_proxy', 'open_config_dir', 'export_errors'] },
+      },
+      required: ['action'],
     },
   },
 ];

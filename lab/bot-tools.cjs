@@ -255,6 +255,8 @@ function createBotTools({
     switch_master_account: async args => requireLabAdmin('switchMasterAccount')(args),
     get_powertools_settings: async () => requireLabAdmin('getPowertoolsSettings')(),
     update_powertools_settings: async ({ settings } = {}) => requireLabAdmin('updatePowertoolsSettings')(settings),
+    get_recent_errors: async (args = {}) => requireLabAdmin('getRecentErrors')(args),
+    run_lab_action: async (args = {}) => requireLabAdmin('runLabAction')(args),
   };
 
   async function execute(name, args = {}, { scope = 'desktop' } = {}) {
