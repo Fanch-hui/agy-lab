@@ -29,6 +29,7 @@
     api = ui.createLabApi(),
     lang = 'zh-CN',
     activeView = 'chat',
+    clonesEnabled = false,
     onViewChange = null,
     getClones = () => [],
   } = {}) {
@@ -77,8 +78,8 @@
     const inputEl = el('textarea', {
       rows: 1,
       className: 'pt-subws-input agy-lab-bot-input',
-      placeholder: txt('跟主控 Bot 说要做什么…', 'Ask Master Bot to do something…'),
-      'aria-label': txt('跟主控 Bot 对话', 'Message Master Bot'),
+      placeholder: txt('跟 AGY Bot 说要做什么…', 'Ask AGY Bot anything…'),
+      'aria-label': txt('跟 AGY Bot 对话', 'Message AGY Bot'),
       onInput: () => resizeInput(),
       onKeydown: event => {
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
@@ -107,15 +108,22 @@
         el('div', { className: 'pt-subws-composer-meta' }, modelMenu.element),
         el('div', { className: 'pt-subws-composer-actions' }, clearBtn, sendBtn)));
 
-    const emptyHeroEl = el('div', { className: 'agy-lab-bot-hero' },
-      el('div', { className: 'agy-lab-bot-hero-icon' }, icon(BOT_ICON, 20)),
-      el('h2', { className: 'agy-lab-bot-hero-title' }, txt('主控 Bot', 'Master Bot')),
-      el('div', { className: 'agy-lab-bot-hero-chips' },
-        ...[
+    const heroPrompts = clonesEnabled
+      ? [
           [txt('查看分身与额度', 'Clones & quota'), '/quota'],
           [txt('汇总当前进度', 'Status report'), '/report'],
           [txt('同步历史会话', 'Sync history'), '/sync'],
-        ].map(([label, cmd]) => el('button', {
+        ]
+      : [
+          [txt('查看当前设置', 'Lab settings'), '/settings'],
+          [txt('查看模型列表', 'Models'), '/models'],
+          [txt('查看账号额度', 'Quota'), '/quota'],
+        ];
+    const emptyHeroEl = el('div', { className: 'agy-lab-bot-hero' },
+      el('div', { className: 'agy-lab-bot-hero-icon' }, icon(BOT_ICON, 20)),
+      el('h2', { className: 'agy-lab-bot-hero-title' }, 'AGY Bot'),
+      el('div', { className: 'agy-lab-bot-hero-chips' },
+        ...heroPrompts.map(([label, cmd]) => el('button', {
           type: 'button',
           className: 'agy-lab-prompt-chip',
           onClick: () => { inputEl.value = cmd; resizeInput(); void handleSend(); },

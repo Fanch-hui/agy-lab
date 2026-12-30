@@ -88,16 +88,21 @@ function createCloneStack({
     fetchFn: proxyFetch,
   });
 
-  if (featureEnabled) {
-    botEngine.startMonitor(15_000);
-    void botChannels.startEnabledChannels().catch(() => {});
-  }
+  botEngine.startMonitor(15_000);
+  void botChannels.startEnabledChannels().catch(() => {});
 
   const offBotEvent = botEngine.onEvent(event => broadcastUiEvent('agy-lab:bot-event', event));
   const offChannels = botChannels.onChange?.((state) => broadcastUiEvent('agy-lab:bot-channels-changed', state)) || null;
 
   function featureState() {
     return { enabled: featureEnabled, supported: featureSupported };
+  }
+
+  function registerCloneOnly(name, handler) {
+    register(name, (...args) => {
+      if (!featureEnabled) throw new Error('请先启用多窗口分身。');
+      return handler(...args);
+    });
   }
 
   register('clone-feature', () => featureState());
@@ -111,55 +116,47 @@ function createCloneStack({
       await cloneManager.start();
       writeCloneFeatureEnabled(masterDir, true);
       featureEnabled = true;
-      botEngine.startMonitor(15_000);
-      void botChannels.startEnabledChannels().catch(() => {});
     } else {
       writeCloneFeatureEnabled(masterDir, false);
       featureEnabled = false;
-      botEngine.stopMonitor();
       await botTools.scheduler.drain();
-      await botChannels.stopAll?.().catch(() => {});
       await cloneManager.stopAllClones().catch(() => {});
     }
-    featureEnabled = next;
     const state = featureState();
     broadcastUiEvent('agy-lab:clone-feature-changed', state);
     return state;
   });
-  const registerCommand = register;
-  register = (name, handler) => registerCommand(name, (...args) => {
-    if (!featureEnabled && name !== 'clone-self') throw new Error('请先启用分身与 Bot。');
-    return handler(...args);
-  });
   register('clone-self', () => ({ isClone: false }));
-  register('clone-state', () => cloneManager.getState());
-  register('clone-create', input => cloneManager.createClone(validateSubscription(input)));
-  register('clone-update', (id, patch) => cloneManager.updateClone(id, validateSubscription(patch)));
-  register('clone-delete', id => cloneManager.deleteClone(id));
-  register('clone-launch', (id, googleEmail) => cloneManager.launchClone(id, googleEmail ? { googleEmail } : {}));
-  register('clone-stop', id => cloneManager.stopClone(id));
-  register('clone-switch-account', (id, email) => cloneManager.switchCloneAccount(id, email));
-  register('clone-focus', id => cloneManager.focusClone(id));
-  register('clone-open-master-login', async () => {
+  register('clone-state', () => (featureEnabled
+    ? cloneManager.getState()
+    : Promise.resolve({ supported: featureSupported, enabled: false, clones: [], accounts: [] })));
+  registerCloneOnly('clone-create', input => cloneManager.createClone(validateSubscription(input)));
+  registerCloneOnly('clone-update', (id, patch) => cloneManager.updateClone(id, validateSubscription(patch)));
+  registerCloneOnly('clone-delete', id => cloneManager.deleteClone(id));
+  registerCloneOnly('clone-launch', (id, googleEmail) => cloneManager.launchClone(id, googleEmail ? { googleEmail } : {}));
+  registerCloneOnly('clone-stop', id => cloneManager.stopClone(id));
+  registerCloneOnly('clone-switch-account', (id, email) => cloneManager.switchCloneAccount(id, email));
+  registerCloneOnly('clone-focus', id => cloneManager.focusClone(id));
+  registerCloneOnly('clone-open-master-login', async () => {
     onMasterLogin?.();
     return true;
   });
-  register('clone-sync-history', async cloneId => {
+  registerCloneOnly('clone-sync-history', async cloneId => {
     const result = await cloneManager.syncHistory(cloneId ? { cloneId } : {});
     broadcastUiEvent('agy-lab:clone-history-changed');
     return result;
   });
-  register('clone-sync-config', cloneId => (cloneId
+  registerCloneOnly('clone-sync-config', cloneId => (cloneId
     ? cloneManager.syncConfigToClone(cloneId)
     : cloneManager.syncConfigToAllClones()));
-  register('clone-history-status', () => cloneManager.getHistoryStatus());
+  registerCloneOnly('clone-history-status', () => cloneManager.getHistoryStatus());
   register('clone-projects', () => botTools.execute('list_projects', {}, { scope: 'desktop' }));
   register('clone-quota-overview', () => botTools.execute('get_quota_overview', {}, { scope: 'desktop' }));
   register('clone-task-progress', args => botTools.execute('get_task_progress', args || {}, { scope: 'desktop' }));
   register('clone-tasks', opts => botTools.execute('list_tasks', opts || {}, { scope: 'desktop' }));
-  register('clone-dispatch-task', args => botTools.execute('dispatch_task', args || {}, { scope: 'desktop' }));
-  register('clone-job-action', args => botTools.scheduler.act(args));
-  register('clone-handoff-task', args => botTools.execute('handoff_task', args || {}, { scope: 'desktop' }));
+  registerCloneOnly('clone-dispatch-task', args => botTools.execute('dispatch_task', args || {}, { scope: 'desktop' }));
+  registerCloneOnly('clone-job-action', args => botTools.scheduler.act(args));
+  registerCloneOnly('clone-handoff-task', args => botTools.execute('handoff_task', args || {}, { scope: 'desktop' }));
   register('bot-state', () => botEngine.getState());
   register('bot-config', patch => botEngine.setConfig(patch || {}));
   register('bot-send', ({ text, contextHint } = {}) => botEngine.sendMessage({

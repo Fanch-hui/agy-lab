@@ -254,32 +254,38 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   });
   run('lab-workspace-host.js');
   await new Promise(setImmediate);
-  // Disabled by default -> no sidebar trigger.
-  assert.equal(findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-nav-trigger'), undefined);
-
-  // Enable live -> sidebar trigger mounts.
-  featureCb({ enabled: true, supported: true });
-  await new Promise(setImmediate);
+  // AGY Bot mounts on Master even when multi-clone is disabled by default.
   const trigger = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-nav-trigger');
-  assert.ok(trigger, 'workspace sidebar trigger must appear when feature toggled on');
+  assert.ok(trigger, 'AGY Bot sidebar trigger must mount on Master even when clones are off');
+  assert.equal(trigger.textContent, 'AGY Bot');
 
-  // Clicking trigger opens 2-column workspace overlay.
+  // Clicking trigger opens AGY Bot with clones UI hidden while multi-clone is off.
   trigger.listeners.get('click')();
   await new Promise(setImmediate);
   const page = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
-  assert.ok(page, 'workspace command center page must open');
+  assert.ok(page, 'AGY Bot page must open');
   assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tasks-toggle'));
-  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle'));
   assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle'));
   assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-workspace-close'));
+  assert.equal(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle'), undefined, 'clones rail toggle hidden when clones off');
+  assert.equal(findNode(page, n => n.className === 'agy-lab-workspace-rail'), undefined, 'clones rail hidden when clones off');
+
+  // Enable multi-clone live -> clones rail toggle & right rail appear inside AGY Bot.
+  featureCb({ enabled: true, supported: true });
+  await new Promise(setImmediate);
+  const enabledPage = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
+  assert.ok(findNode(enabledPage, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle'));
+  assert.ok(findNode(enabledPage, n => n.dataset?.testid === 'agy-lab-ws-tasks-toggle'));
+  assert.ok(findNode(enabledPage, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle'));
+  assert.ok(findNode(enabledPage, n => n.dataset?.testid === 'agy-lab-workspace-close'));
 
   // Main conversation canvas renders before the collapsible right-side clones rail.
-  const grid = findNode(page, n => n.className === 'agy-lab-workspace-grid');
+  const grid = findNode(enabledPage, n => n.className === 'agy-lab-workspace-grid');
   assert.ok(grid, 'workspace grid must mount');
   const mainIdx = grid.children.findIndex(n => n.className === 'agy-lab-workspace-main');
   const railIdx = grid.children.findIndex(n => n.className === 'agy-lab-workspace-rail');
   assert.ok(mainIdx >= 0 && railIdx >= 0 && mainIdx < railIdx, 'main canvas must precede right rail');
-  const railToggle = findNode(page, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle');
+  const railToggle = findNode(enabledPage, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle');
   assert.ok(railToggle, 'rail toggle button must mount in header');
   const initialOpen = grid.dataset.railOpen;
   railToggle.listeners.get('click')();
@@ -290,20 +296,43 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   assert.equal(railToggle.attrs['aria-pressed'], initialOpen);
 
   // Header settings toggle switches standalone fallback to settings view.
-  const settingsToggle = findNode(page, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle');
+  const settingsToggle = findNode(enabledPage, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle');
   settingsToggle.listeners.get('click')();
   const updatedPage = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
   assert.equal(findNode(updatedPage, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle').attrs['aria-pressed'], 'true');
 
-  // Open panel for 'bot' opens the workspace instead of standalone.
+  // Open panel for 'bot' opens AGY Bot instead of standalone.
   sandbox.__agyLabWorkspace.closePage();
   openPanelCb({ tab: 'bot' });
   assert.equal(sandbox.__agyLabWorkspace.isOpen(), true);
 
-  // Disable live -> overlay closes and trigger is removed.
+  // Disable multi-clone live -> AGY Bot stays open and sidebar trigger remains, only clones rail is removed.
   featureCb({ enabled: false, supported: true });
-  assert.equal(sandbox.__agyLabWorkspace.isOpen(), false);
-  assert.equal(sidebar.children.some(c => c.dataset?.agyLabRoot === 'workspace-nav'), false);
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), true, 'AGY Bot must stay open when clones are disabled');
+  assert.equal(sidebar.children.some(c => c.dataset?.agyLabRoot === 'workspace-nav'), true, 'AGY Bot sidebar trigger must remain when clones are disabled');
+  const closedPage = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
+  assert.equal(findNode(closedPage, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle'), undefined);
+  sandbox.__agyLabWorkspace.closePage();
+});
+
+test('AGY Bot sidebar trigger never mounts in Clone windows', async () => {
+  const { sandbox, run, document } = rendererFixture();
+  const sidebar = { parentElement: document.documentElement, children: [], dataset: {}, append(...nodes) { nodes.forEach(n => { n.parentElement = sidebar; this.children.push(n); }); }, insertBefore(node) { node.parentElement = sidebar; sidebar.children.push(node); } };
+  const navAnchor = { parentElement: sidebar, nextSibling: null, children: [], dataset: {}, getBoundingClientRect: () => ({ width: 0, height: 0, top: 0, left: 0, right: 0 }) };
+  sidebar.children = [navAnchor];
+  document.body.appendChild(sidebar);
+  document.querySelector = selector => (selector === 'a[href="/customizations"]' ? navAnchor : null);
+  Object.assign(sandbox.__agyLabUi, {
+    createLabApi: () => ({
+      cloneSelf: async () => ({ isClone: true }),
+      cloneFeature: async () => ({ enabled: true, supported: true }),
+      onCloneFeatureChange: () => () => {},
+      onOpenPanel: () => () => {},
+    }),
+  });
+  run('lab-workspace-host.js');
+  await new Promise(setImmediate);
+  assert.equal(findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-nav-trigger'), undefined);
 });
 
 test('workspace host places Clones & Bot as a full-width vertical row below AGY Lab, not inside the horizontal Plugins row', async () => {
@@ -2021,22 +2050,54 @@ test('Native workspace mounts AGY native React bindings cleanly when available',
   t.after(() => handle.destroy());
 
   // Walk React element tree to verify native AGY bindings are reused.
-  const seenTypes = new Set();
-  const walk = node => {
+  const walkNodes = node => {
     if (!node || typeof node !== 'object') return;
-    if (node.type) seenTypes.add(node.type);
-    if (Array.isArray(node.children)) node.children.forEach(walk);
+    if (Array.isArray(node.children)) node.children.forEach(walkNodes);
   };
-  // WorkspaceApp is wrapped in ErrorBoundary; render the inner WorkspaceApp directly.
+  const collectTree = (el, seenTypes, seenTestIds, seenClasses, seenComponents) => {
+    const visit = node => {
+      if (!node || typeof node !== 'object') return;
+      if (node.type) {
+        seenTypes.add(node.type);
+        if (typeof node.type === 'function' && node.type.name) seenComponents.add(node.type.name);
+      }
+      if (node.props?.['data-testid']) seenTestIds.add(node.props['data-testid']);
+      if (typeof node.props?.className === 'string') seenClasses.push(node.props.className);
+      if (Array.isArray(node.children)) node.children.forEach(visit);
+    };
+    visit(el);
+  };
+  // 1) Default clonesEnabled=false: no clones rail toggle or ClonesDrawer; AGY Bot chips target settings/models/quota.
   const outer = rendered[0];
   assert.equal(outer.type.name, 'ErrorBoundary');
   const appEl = outer.children.find(c => c && typeof c.type === 'function' && c.type.name === 'WorkspaceApp');
   assert.ok(appEl, 'ErrorBoundary must wrap WorkspaceApp');
-  walk(appEl.type(appEl.props));
-  assert.ok(seenTypes.has(dummy), 'must reuse AGY native bindings');
-  assert.ok(seenTypes.has(sandbox.__agyNativeBindings.Uy), 'must render native Uy buttons');
-  assert.ok(seenTypes.has(sandbox.__agyNativeBindings.HC), 'must render native HC popover for model/account menus');
-  assert.ok(seenTypes.has(sandbox.__agyNativeBindings.dq), 'must render native dq icons');
+  const seenTypesOff = new Set();
+  const seenTestIdsOff = new Set();
+  const seenClassesOff = [];
+  const seenComponentsOff = new Set();
+  collectTree(appEl.type(appEl.props), seenTypesOff, seenTestIdsOff, seenClassesOff, seenComponentsOff);
+  assert.ok(seenTypesOff.has(sandbox.__agyNativeBindings.Uy), 'must render native Uy buttons');
+  assert.ok(seenTypesOff.has(sandbox.__agyNativeBindings.dq), 'must render native dq icons');
+  assert.ok(seenTestIdsOff.has('agy-lab-ws-tasks-toggle'));
+  assert.ok(seenTestIdsOff.has('agy-lab-ws-settings-toggle'));
+  assert.equal(seenTestIdsOff.has('agy-lab-ws-rail-toggle'), false, 'clones toggle must be hidden when clones disabled');
+  assert.equal(seenComponentsOff.has('ClonesDrawer'), false, 'clones drawer must be hidden when clones disabled');
+  // 2) With clonesEnabled=true: rail toggle, ClonesDrawer, and native HC popover render.
+  const handleOn = sandbox.__agyLabUi.mountNativeWorkspace({ _tree: null }, { api, lang: 'zh-CN', initialView: 'chat', clonesEnabled: true, onClose() {} });
+  t.after(() => handleOn.destroy());
+  const outerOn = rendered[rendered.length - 1];
+  const appElOn = outerOn.children.find(c => c && typeof c.type === 'function' && c.type.name === 'WorkspaceApp');
+  const seenTypesOn = new Set();
+  const seenTestIdsOn = new Set();
+  const seenClassesOn = [];
+  const seenComponentsOn = new Set();
+  collectTree(appElOn.type(appElOn.props), seenTypesOn, seenTestIdsOn, seenClassesOn, seenComponentsOn);
+  assert.ok(seenTypesOn.has(dummy), 'must reuse AGY native bindings');
+  assert.ok(seenTypesOn.has(sandbox.__agyNativeBindings.HC), 'must render native HC popover for model/account menus');
+  assert.ok(seenTestIdsOn.has('agy-lab-ws-rail-toggle'), 'clones toggle must appear when clones enabled');
+  assert.ok(seenComponentsOn.has('ClonesDrawer'), 'clones drawer must appear when clones enabled');
+  handleOn.destroy();
   handle.destroy();
   assert.equal(mountEl._unmounted, true);
 });

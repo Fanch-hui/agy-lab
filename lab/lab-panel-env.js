@@ -99,7 +99,7 @@
       ? el('section', { className: 'agy-lab-card', hidden: true, dataset: { testid: 'agy-lab-clone-feature-card' } },
           el('div', { className: 'agy-lab-row agy-lab-field' },
             el('label', { htmlFor: 'agy-lab-clone-feature-select' },
-              txt('多窗口分身与主控 Bot（默认关闭）', 'Multi-Clone & Master Bot (off by default)')),
+              txt('多窗口分身（默认关闭）', 'Multi-Clone Windows (off by default)')),
             cloneFeatureSelect),
           cloneFeatureNote)
       : null;

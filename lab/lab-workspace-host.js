@@ -1,9 +1,7 @@
 'use strict';
 
-// Dedicated Master sidebar entry & full-pane workspace ("Clones & Bot").
-// Mounts in both Standalone and Powertools builds when clone-feature is enabled on Master.
-// Uses AGY native React components when available in Powertools builds, with a simplified
-// native-styled fallback for Standalone builds and tests.
+// Dedicated Master sidebar entry & full-pane workspace ("AGY Bot").
+// Always available on Master windows; multi-clone drawer & controls appear only when clones are enabled.
 (() => {
   if (typeof window === 'undefined' || window !== window.top) return;
   if (globalThis.__agyLabWorkspaceInstalled) return;
@@ -13,15 +11,10 @@
   globalThis.__agyLabWorkspaceInstalled = true;
 
   const { el, svgIcon, btn, makeText } = ui;
-  // Bot head: antenna, rounded face, side ears, two eyes (24px grid, stroke icon).
-  const BOT_ICON = [
-    'M12 5a1 1 0 1 0 0-2 1 1 0 0 0 0 2z',
-    'M12 5v3',
-    'M7 8h10a3 3 0 0 1 3 3v5a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3v-5a3 3 0 0 1 3-3z',
-    'M2 12.5v2',
-    'M22 12.5v2',
-    'M9.5 12.5v1.5',
-    'M14.5 12.5v1.5',
+  const WORKSPACE_ICON = [
+    'M4 6a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z',
+    'M12 14a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-4a2 2 0 0 1-2-2v-4z',
+    'M12 8h3a2 2 0 0 1 2 2v2',
   ];
   const CLOSE_ICON = ['M18 6L6 18', 'M6 6l12 12'];
   const RAIL_ICON = ['M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5z', 'M15 3v18'];
@@ -31,7 +24,8 @@
     'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z',
   ];
 
-  let featureEnabled = false;
+  let botReady = false;
+  let clonesEnabled = false;
   let open = false;
   let activeView = 'chat';
   let clones = [];
@@ -111,17 +105,19 @@
   }
 
   function syncRailState() {
-    if (!railPinned) {
+    if (!clonesEnabled) {
+      railOpen = false;
+    } else if (!railPinned) {
       const width = pageEl?.getBoundingClientRect?.().width || window.innerWidth || 1280;
       railOpen = width >= 1040;
     }
-    if (gridEl) gridEl.dataset.railOpen = String(railOpen);
-    if (railSlotEl) railSlotEl.hidden = !railOpen || activeView === 'settings';
+    if (gridEl) gridEl.dataset.railOpen = String(clonesEnabled && railOpen);
+    if (railSlotEl) railSlotEl.hidden = !clonesEnabled || !railOpen || activeView === 'settings';
     if (railToggleBtn) {
-      railToggleBtn.setAttribute('aria-pressed', String(railOpen));
-      railToggleBtn.dataset.active = String(railOpen);
+      railToggleBtn.setAttribute('aria-pressed', String(clonesEnabled && railOpen));
+      railToggleBtn.dataset.active = String(clonesEnabled && railOpen);
     }
-    if (railToggleDot) railToggleDot.hidden = runningCount <= 0;
+    if (railToggleDot) railToggleDot.hidden = !clonesEnabled || runningCount <= 0;
   }
 
   function applyPageBounds() {
@@ -138,7 +134,7 @@
     if (!navButton) return;
     navButton.setAttribute('aria-current', open ? 'page' : 'false');
     navButton.className = `flex w-full items-center justify-start h-8 min-w-0 gap-1.5 px-2 py-1 rounded-lg text-secondary-foreground hover:bg-sidebar-muted transition-colors duration-150 ${open ? 'bg-sidebar-muted text-foreground font-medium' : ''}`;
-    if (navDot) navDot.hidden = runningCount <= 0;
+    if (navDot) navDot.hidden = !clonesEnabled || runningCount <= 0;
   }
 
   function removeNavTrigger() {
@@ -182,10 +178,9 @@
   }
 
   function ensureNavTrigger() {
-    if (!featureEnabled) return;
+    if (!botReady) return;
     if (!navWrap) {
       const lang = currentLang();
-      const txt = makeText(lang);
       navDot = el('span', { className: 'agy-lab-nav-dot', hidden: true, 'aria-hidden': 'true' });
       navButton = el('button', {
         type: 'button',
@@ -195,7 +190,7 @@
           if (open) closePage();
           else openPage(activeView);
         },
-      }, svgIcon(BOT_ICON, 16), el('span', { className: 'truncate agy-lab-grow' }, txt('分身与 Bot', 'Clones & Bot')), navDot);
+      }, svgIcon(WORKSPACE_ICON, 16), el('span', { className: 'truncate agy-lab-grow' }, 'AGY Bot'), navDot);
       navWrap = el('span', { className: 'block w-full', dataset: { agyLabRoot: 'workspace-nav' } }, navButton);
       syncNavHighlight();
     }
@@ -203,19 +198,24 @@
     if (!target) return;
     const { parent, before } = target;
     const isBeforeRunningGroup = before?.dataset?.agyPowertoolsRoot === 'sidebar-running-group';
-    if (before === navWrap) {
-      if (navWrap.parentElement === parent && navWrap.nextSibling?.dataset?.agyPowertoolsRoot === 'sidebar-running-group') {
+    const inParent = navWrap.parentElement === parent && (
+      typeof navWrap.isConnected === 'boolean'
+        ? navWrap.isConnected
+        : !Array.isArray(parent.children) || parent.children.includes(navWrap)
+    );
+    if (before === navWrap && inParent) {
+      if (navWrap.nextSibling?.dataset?.agyPowertoolsRoot === 'sidebar-running-group') {
         placedBeforeRunningGroup = true;
       }
       return;
     }
-    if (navWrap.parentElement === parent && navWrap.nextSibling === before) {
+    if (inParent && navWrap.nextSibling === before) {
       if (isBeforeRunningGroup) placedBeforeRunningGroup = true;
       return;
     }
     if (
       isBeforeRunningGroup
-      && navWrap.parentElement === parent
+      && inParent
       && placedBeforeRunningGroup
       && before.nextSibling === navWrap
     ) {
@@ -226,13 +226,13 @@
   }
 
   function updateRunningDot() {
-    runningCount = clones.filter(c => c.running).length;
-    if (navDot) navDot.hidden = runningCount <= 0;
-    if (railToggleDot) railToggleDot.hidden = runningCount <= 0;
+    runningCount = clonesEnabled ? clones.filter(c => c.running).length : 0;
+    if (navDot) navDot.hidden = !clonesEnabled || runningCount <= 0;
+    if (railToggleDot) railToggleDot.hidden = !clonesEnabled || runningCount <= 0;
   }
 
   function refreshCloneState() {
-    if (!api.cloneState || !featureEnabled) return Promise.resolve();
+    if (!api.cloneState || !clonesEnabled) return Promise.resolve();
     return Promise.resolve(api.cloneState()).then(st => {
       clones = st?.clones || [];
       updateRunningDot();
@@ -259,16 +259,18 @@
       dataset: { testid: 'agy-lab-ws-tasks-toggle' },
     });
     railToggleDot = el('span', { className: 'agy-lab-rail-toggle-dot', hidden: runningCount <= 0, 'aria-hidden': 'true' });
-    railToggleBtn = btn(el('span', { className: 'agy-lab-rail-toggle-ico' }, svgIcon(RAIL_ICON, 14), railToggleDot), () => {
-      railPinned = true;
-      railOpen = !railOpen;
-      syncRailState();
-    }, 'ghost icon agy-lab-rail-toggle', {
-      title: txt('分身与额度', 'Clones & quota'),
-      'aria-label': txt('分身与额度', 'Clones & quota'),
-      'aria-pressed': String(railOpen),
-      dataset: { testid: 'agy-lab-ws-rail-toggle', active: String(railOpen) },
-    });
+    railToggleBtn = clonesEnabled
+      ? btn(el('span', { className: 'agy-lab-rail-toggle-ico' }, svgIcon(RAIL_ICON, 14), railToggleDot), () => {
+          railPinned = true;
+          railOpen = !railOpen;
+          syncRailState();
+        }, 'ghost icon agy-lab-rail-toggle', {
+          title: txt('分身与额度', 'Clones & quota'),
+          'aria-label': txt('分身与额度', 'Clones & quota'),
+          'aria-pressed': String(railOpen),
+          dataset: { testid: 'agy-lab-ws-rail-toggle', active: String(railOpen) },
+        })
+      : null;
     settingsToggleBtn = btn(svgIcon(SETTINGS_ICON, 15), () => {
       activeView = activeView === 'settings' ? 'chat' : 'settings';
       renderBody();
@@ -285,9 +287,10 @@
     });
     return el('header', { className: 'agy-lab-ws-header' },
       el('div', { className: 'agy-lab-brand' },
-        el('span', { className: 'agy-lab-brand-icon' }, svgIcon(BOT_ICON, 16)),
-        txt('分身与 Bot', 'Clones & Bot')),
-      el('div', { className: 'agy-lab-header-actions' }, tasksToggleBtn, railToggleBtn, settingsToggleBtn, closeBtn));
+        el('span', { className: 'agy-lab-brand-icon' }, svgIcon(WORKSPACE_ICON, 16)),
+        'AGY Bot'),
+      el('div', { className: 'agy-lab-header-actions' },
+        ...[tasksToggleBtn, railToggleBtn, settingsToggleBtn, closeBtn].filter(Boolean)));
   }
 
   function renderBody() {
@@ -308,10 +311,11 @@
         api,
         lang,
         initialView: activeView,
+        clonesEnabled,
         onClose: closePage,
         onRunningCount: count => {
-          runningCount = Number(count) || 0;
-          if (navDot) navDot.hidden = runningCount <= 0;
+          runningCount = clonesEnabled ? (Number(count) || 0) : 0;
+          if (navDot) navDot.hidden = !clonesEnabled || runningCount <= 0;
         },
       }) || null;
       return;
@@ -319,38 +323,42 @@
 
     pageEl.dataset.native = 'false';
     const mainSlot = el('section', { className: 'agy-lab-workspace-main' });
-    railSlotEl = el('aside', { className: 'agy-lab-workspace-rail' });
-    const grid = el('div', { className: 'agy-lab-workspace-grid', dataset: { railOpen: String(railOpen) } }, mainSlot, railSlotEl);
+    railSlotEl = clonesEnabled ? el('aside', { className: 'agy-lab-workspace-rail' }) : null;
+    const grid = el('div', {
+      className: 'agy-lab-workspace-grid',
+      dataset: { railOpen: String(clonesEnabled && railOpen) },
+    }, mainSlot, railSlotEl);
     gridEl = grid;
 
     pageEl.replaceChildren(renderHeader(txt), grid);
     syncRailState();
-    activeLeft = ui.mountClonesPanel?.(railSlotEl, { api, lang }) || null;
+    activeLeft = clonesEnabled && railSlotEl ? (ui.mountClonesPanel?.(railSlotEl, { api, lang }) || null) : null;
     activeRight = ui.mountBotPanel?.(mainSlot, {
       api,
       lang,
       activeView,
+      clonesEnabled,
       onViewChange: next => {
         activeView = normalizeView(next);
         tasksToggleBtn?.setAttribute('aria-pressed', String(activeView === 'tasks'));
         settingsToggleBtn?.setAttribute('aria-pressed', String(activeView === 'settings'));
-        if (railSlotEl) railSlotEl.hidden = !railOpen || activeView === 'settings';
+        if (railSlotEl) railSlotEl.hidden = !clonesEnabled || !railOpen || activeView === 'settings';
       },
       getClones: () => clones,
     }) || null;
     if (activeView !== 'chat') activeRight?.setView?.(activeView);
-    void activeLeft?.refresh?.();
+    if (clonesEnabled) void activeLeft?.refresh?.();
   }
 
   function openPage(view = 'chat') {
-    if (!featureEnabled) return;
+    if (!botReady) return;
     try { globalThis.__agyLabStandalone?.closePage?.(); } catch { /* ignore */ }
     activeView = normalizeView(view);
     if (!pageEl) {
       pageEl = el('div', {
         className: 'agy-lab-page agy-lab-workspace-page',
         role: 'region',
-        'aria-label': 'Clones & Bot',
+        'aria-label': 'AGY Bot',
         dataset: { testid: 'agy-lab-workspace-page' },
       });
       document.body.appendChild(pageEl);
@@ -376,7 +384,7 @@
     }
     syncNavHighlight();
     renderBody();
-    void refreshCloneState();
+    if (clonesEnabled) void refreshCloneState();
   }
 
   function closePage() {
@@ -402,15 +410,22 @@
   }
 
   function applyFeatureState(next) {
-    const wasEnabled = featureEnabled;
-    featureEnabled = Boolean(next?.enabled);
-    if (!featureEnabled) {
-      closePage();
-      removeNavTrigger();
-      return;
+    clonesEnabled = Boolean(next?.enabled);
+    if (!clonesEnabled) {
+      clones = [];
+      runningCount = 0;
+      updateRunningDot();
     }
+    if (!botReady) return;
     ensureNavTrigger();
-    if (!wasEnabled) void refreshCloneState();
+    if (open) {
+      if (typeof activeNative?.setClonesEnabled === 'function') {
+        activeNative.setClonesEnabled(clonesEnabled);
+      } else {
+        renderBody();
+      }
+    }
+    if (clonesEnabled) void refreshCloneState();
   }
 
   document.addEventListener('click', event => {
@@ -432,20 +447,22 @@
   window.addEventListener('resize', () => { if (open) applyPageBounds(); });
   window.addEventListener('popstate', () => { if (open) closePage(); });
 
-  const observer = new MutationObserver(() => { if (featureEnabled) ensureNavTrigger(); });
+  const observer = new MutationObserver(() => { if (botReady) ensureNavTrigger(); });
   observer.observe(document.documentElement, { childList: true, subtree: true });
 
   api.onClonesChange?.(() => { void refreshCloneState(); });
   api.onCloneHistoryChange?.(() => { void refreshCloneState(); });
   api.onCloneFeatureChange?.(next => applyFeatureState(next));
   api.onOpenPanel?.(payload => {
-    if (!featureEnabled) return;
+    if (!botReady) return;
     const tab = payload?.tab || 'chat';
     if (['workspace', 'clones', 'bot', 'tasks', 'channels', 'settings'].includes(tab)) openPage(tab);
   });
 
   void Promise.resolve(api.cloneSelf?.()).then(self => {
     if (self?.isClone) return;
+    botReady = true;
+    ensureNavTrigger();
     return Promise.resolve(api.cloneFeature?.()).then(st => applyFeatureState(st));
   }).catch(() => {});
 

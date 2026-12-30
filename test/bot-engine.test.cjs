@@ -463,3 +463,59 @@ test('bot tools manage clones and AGY Lab settings/models/accounts with remote s
   assert.match(helpReply.reply, /\/settings/);
   assert.match(helpReply.reply, /\/models/);
 });
+
+test('AGY Bot stays usable when multi-clone is disabled while clone-only tools are hidden and blocked', async t => {
+  const env = makeFakeCloud(t);
+  let polls = 0;
+  const labAdmin = {
+    getSettings: async () => ({ modelIdle: { minutes: 15 } }),
+    updateSettings: async patch => ({ ok: true, updated: Object.keys(patch), settings: {} }),
+    listModels: async () => ({ models: [{ id: 'm-1', name: 'DeepSeek' }] }),
+    configureModel: async args => ({ ok: true, model: { id: args.id } }),
+    switchMasterAccount: async ({ provider, account }) => ({ ok: true, provider, current: account }),
+  };
+  const tools = createBotTools({
+    masterDir: env.dir,
+    cloneManager: env.cloneManager,
+    googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient,
+    workspaceGuard: createWorkspaceGuard(),
+    labAdmin,
+    enabled: () => false,
+  });
+
+  const declNames = tools.getDeclarations('desktop').map(d => d.name);
+  assert.ok(declNames.includes('get_lab_settings'));
+  assert.ok(declNames.includes('update_lab_settings'));
+  assert.ok(declNames.includes('list_models'));
+  assert.ok(declNames.includes('configure_model'));
+  assert.ok(declNames.includes('switch_master_account'));
+  assert.ok(declNames.includes('get_quota_overview'));
+  assert.ok(declNames.includes('list_projects'));
+  assert.ok(declNames.includes('list_tasks'));
+  assert.equal(declNames.includes('dispatch_task'), false);
+  assert.equal(declNames.includes('create_clone'), false);
+  assert.equal(declNames.includes('list_clones'), false);
+
+  // Non-clone tools still execute cleanly when clones are OFF.
+  const settings = await tools.execute('get_lab_settings', {});
+  assert.equal(settings.modelIdle.minutes, 15);
+  const models = await tools.execute('list_models', {});
+  assert.equal(models.models[0].id, 'm-1');
+  const tasks = await tools.execute('list_tasks', {});
+  assert.equal(tasks.targets.length, 1);
+  assert.equal(tasks.targets[0].cloneId, 'master');
+  assert.deepEqual(tasks.jobs, []);
+
+  // Clone-only tools are blocked with clear error.
+  await assert.rejects(() => tools.execute('dispatch_task', { prompt: 'run' }), /多窗口分身已关闭/);
+  await assert.rejects(() => tools.execute('create_clone', { name: 'x' }), /多窗口分身已关闭/);
+  await assert.rejects(() => tools.execute('list_clones', {}), /多窗口分身已关闭/);
+
+  // Proactive pollEvents runs cleanly without scheduler errors while clones are OFF.
+  const engine = createBotEngine({ masterDir: env.dir, botTools: tools });
+  env.conversationClient.listConversations = async () => { polls++; return { conversations: [] }; };
+  const events = await engine.pollEvents();
+  assert.deepEqual(events, []);
+  assert.ok(polls >= 1, 'Master task polling still works when clones are OFF');
+});

@@ -22,6 +22,7 @@
     api = ui.createLabApi(),
     lang = 'zh-CN',
     initialView = 'chat',
+    clonesEnabled = false,
     onClose = null,
     onRunningCount = null,
   } = {}) {
@@ -174,7 +175,7 @@
 
     function ChatView({
       api: labApi, txt, messages, sending, liveStep, errorMsg, modelValue, connections,
-      onModelChange, onSend, onClear,
+      clonesEnabled: clonesOn, onModelChange, onSend, onClear,
     }) {
       const scrollRef = R.useRef(null);
       const inputRef = R.useRef(null);
@@ -222,13 +223,20 @@
             isEmpty
               ? h('div', { className: 'agy-lab-bot-hero' },
                   h('div', { className: 'agy-lab-bot-hero-icon' }, Icon('smart_toy', 20)),
-                  h('h2', { className: 'agy-lab-bot-hero-title' }, txt('主控 Bot', 'Master Bot')),
+                  h('h2', { className: 'agy-lab-bot-hero-title' }, 'AGY Bot'),
                   h('div', { className: 'agy-lab-bot-hero-chips' },
-                    ...[
-                      [txt('查看分身与额度', 'Clones & quota'), '/quota'],
-                      [txt('汇总当前进度', 'Status report'), '/report'],
-                      [txt('同步历史会话', 'Sync history'), '/sync'],
-                    ].map(([label, cmd]) => h('button', {
+                    ...(clonesOn
+                      ? [
+                          [txt('查看分身与额度', 'Clones & quota'), '/quota'],
+                          [txt('汇总当前进度', 'Status report'), '/report'],
+                          [txt('同步历史会话', 'Sync history'), '/sync'],
+                        ]
+                      : [
+                          [txt('查看当前设置', 'Lab settings'), '/settings'],
+                          [txt('查看模型列表', 'Models'), '/models'],
+                          [txt('查看账号额度', 'Quota'), '/quota'],
+                        ]
+                    ).map(([label, cmd]) => h('button', {
                       key: cmd,
                       type: 'button',
                       className: 'agy-lab-prompt-chip',
@@ -260,8 +268,8 @@
                 className: 'pt-subws-input',
                 value: draft,
                 disabled: sending,
-                placeholder: txt('跟主控 Bot 说要做什么…', 'Ask Master Bot to do something…'),
-                'aria-label': txt('跟主控 Bot 对话', 'Message Master Bot'),
+                placeholder: txt('跟 AGY Bot 说要做什么…', 'Ask AGY Bot anything…'),
+                'aria-label': txt('跟 AGY Bot 对话', 'Message AGY Bot'),
                 'data-testid': 'agy-lab-bot-input',
                 onChange: e => {
                   setDraft(e.target?.value ?? '');
@@ -318,10 +326,12 @@
     const views = ui.createNativeWorkspaceViews?.({ R, h, B, Icon, NativeMenuSelect }) || {};
     const { ClonesDrawer, SettingsView, TasksBridgeView } = views;
     let setViewExternal = null;
+    let setClonesEnabledExternal = null;
 
     function WorkspaceApp() {
       const txt = makeText(lang);
       const [view, setView] = R.useState(() => normalizeView(initialView));
+      const [clonesOn, setClonesOn] = R.useState(Boolean(clonesEnabled));
       const [railOpen, setRailOpen] = R.useState(() => (window.innerWidth || 1280) >= 1040);
       const railPinnedRef = R.useRef(false);
       const [clonesState, setClonesState] = R.useState({ supported: true, clones: [], accounts: [] });
@@ -334,17 +344,24 @@
 
       R.useEffect(() => {
         setViewExternal = setView;
+        setClonesEnabledExternal = setClonesOn;
         const onResize = () => {
           if (!railPinnedRef.current) setRailOpen((window.innerWidth || 1280) >= 1040);
         };
         window.addEventListener?.('resize', onResize);
         return () => {
           setViewExternal = null;
+          setClonesEnabledExternal = null;
           window.removeEventListener?.('resize', onResize);
         };
       }, []);
 
       const refreshClones = R.useCallback(async () => {
+        if (!clonesOn) {
+          setClonesState({ supported: true, clones: [], accounts: [] });
+          onRunningCount?.(0);
+          return;
+        }
         try {
           const [nextState, nextQuota] = await Promise.all([
             Promise.resolve(api.cloneState?.()).catch(() => null),
@@ -359,7 +376,7 @@
             setQuotaMap(new Map(nextQuota.google.map(g => [String(g.email || '').toLowerCase(), g])));
           }
         } catch { /* ignore */ }
-      }, []);
+      }, [clonesOn]);
 
       const refreshSubscriptions = R.useCallback(async () => {
         if (!api.siwcAccounts) return;
@@ -377,12 +394,14 @@
       }, []);
 
       R.useEffect(() => {
-        void refreshClones();
+        if (clonesOn) void refreshClones();
+        else onRunningCount?.(0);
         void refreshSubscriptions();
         void refreshBot();
         const offs = [
-          api.onClonesChange?.(() => void refreshClones()),
-          api.onCloneHistoryChange?.(() => void refreshClones()),
+          api.onCloneFeatureChange?.(st => setClonesOn(Boolean(st?.enabled))),
+          api.onClonesChange?.(() => { if (clonesOn) void refreshClones(); }),
+          api.onCloneHistoryChange?.(() => { if (clonesOn) void refreshClones(); }),
           api.onSiwcQuotaChange?.(() => void refreshSubscriptions()),
           api.onBotEvent?.(ev => {
             if (!ev) return;
@@ -394,7 +413,7 @@
           }),
         ];
         return () => { for (const off of offs) { try { off?.(); } catch { /* ignore */ } } };
-      }, [refreshClones, refreshSubscriptions, refreshBot]);
+      }, [clonesOn, refreshClones, refreshSubscriptions, refreshBot]);
 
       async function handleSend(text) {
         if (sending) return;
@@ -443,18 +462,18 @@
         } catch (error) { setErrorMsg(cleanError(error)); }
       }
 
-      const runningCount = (clonesState.clones || []).filter(c => c.running).length;
+      const runningCount = clonesOn ? (clonesState.clones || []).filter(c => c.running).length : 0;
       const headerBtns = [
         {
           key: 'tasks', icon: 'checklist', label: txt('任务', 'Tasks'),
           pressed: view === 'tasks', testId: 'agy-lab-ws-tasks-toggle', dot: runningCount > 0,
           onClick: () => setView(v => (v === 'tasks' ? 'chat' : 'tasks')),
         },
-        {
+        ...(clonesOn ? [{
           key: 'rail', icon: 'dock_to_right', label: txt('分身与额度', 'Clones & quota'),
           pressed: railOpen, testId: 'agy-lab-ws-rail-toggle', dot: runningCount > 0,
           onClick: () => { railPinnedRef.current = true; setRailOpen(v => !v); },
-        },
+        }] : []),
         {
           key: 'settings', icon: 'settings', label: txt('设置', 'Settings'),
           pressed: view === 'settings', testId: 'agy-lab-ws-settings-toggle', dot: false,
@@ -471,7 +490,7 @@
         h('header', { className: 'agy-lab-ws-header' },
           h('div', { className: 'agy-lab-brand' },
             Icon('smart_toy', 18, { className: 'agy-lab-brand-ico' }),
-            h('span', null, txt('分身与 Bot', 'Clones & Bot'))),
+            h('span', null, 'AGY Bot')),
           h('div', { className: 'agy-lab-header-actions' },
             ...headerBtns.map(btn => h('span', { key: btn.key, className: 'agy-lab-hdr-btn-wrap' },
               h(Uy, {
@@ -492,6 +511,7 @@
               errorMsg,
               modelValue: botState.config?.connectionId || '',
               connections: botState.connections || [],
+              clonesEnabled: clonesOn,
               onModelChange: value => void handleModelChange(value),
               onSend: text => void handleSend(text),
               onClear: () => void handleClear(),
@@ -510,7 +530,7 @@
               onBack: () => setView('chat'),
               onSaved: next => { if (next) setBotState(prev => ({ ...prev, ...next })); },
             }) : null),
-          view !== 'settings' && railOpen && ClonesDrawer ? h(ClonesDrawer, {
+          view !== 'settings' && clonesOn && railOpen && ClonesDrawer ? h(ClonesDrawer, {
             api,
             txt,
             clones: clonesState.clones || [],
@@ -530,6 +550,7 @@
     return {
       destroy() { try { root.unmount(); } catch { /* ignore */ } },
       setView(next) { setViewExternal?.(normalizeView(next)); },
+      setClonesEnabled(next) { setClonesEnabledExternal?.(Boolean(next)); },
     };
   }
 

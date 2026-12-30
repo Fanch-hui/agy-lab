@@ -9,6 +9,13 @@ const REMOTE_ALLOWED_TOOLS = new Set([
   'get_lab_settings', 'list_models', 'sync_clone_config',
 ]);
 
+const CLONE_ONLY_TOOLS = new Set([
+  'list_clones', 'create_clone', 'update_clone', 'delete_clone',
+  'launch_clone', 'stop_clone', 'switch_clone_account', 'focus_clone',
+  'dispatch_task', 'manage_task', 'job_report', 'handoff_task',
+  'sync_history', 'sync_clone_config',
+]);
+
 const TOOL_DECLARATIONS = [
   {
     name: 'list_clones',
@@ -280,6 +287,7 @@ function chatgptRemainingFraction(account) {
 
 module.exports = {
   REMOTE_ALLOWED_TOOLS,
+  CLONE_ONLY_TOOLS,
   TOOL_DECLARATIONS,
   minRemainingFraction,
   chatgptRemainingFraction,

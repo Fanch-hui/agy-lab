@@ -11,7 +11,7 @@ const DEFAULT_CONFIG = {
 };
 
 const SYSTEM_INSTRUCTION = [
-  '你是 AGY Lab 主体窗口的主控 Bot，负责调度分身、统筹多任务、管理历史同步与配置 AGY Lab 设置。',
+  '你是 AGY Bot（AGY Lab 主体助手），负责管理 AGY Lab 设置、模型与账号，并在开启多窗口分身时协助调度分身与多任务。',
   '原则：',
   '1. 用简洁中文或英文（跟随用户语言）回复，先给结论与下一步。',
   '2. 不要要求或输出任何账号密码、令牌或密钥。',
@@ -135,7 +135,7 @@ async function runSlashCommand(text, botTools, scope = 'desktop') {
     return [res.title, res.status, res.reason].filter(Boolean).join(' · ');
   }
   if (cmd === '/help') {
-    return '可用命令：/report（汇总与任务ID）、/pause /resume /retry /cancel <任务ID>、/append <任务ID> <指令>、/clones（或 /status）、/projects、/quota、/tasks、/sync、/settings（Lab 设置）、/models（模型列表）、/dispatch <分身|auto> <任务>、/handoff <源分身> <会话ID> <目标分身> [说明]、/help。也可以直接用自然语言让 Bot 派活、查看进度、管理 AGY Lab 设置/模型/分身或切换账号。';
+    return '可用命令：/settings（Lab 设置）、/models（模型列表）、/projects、/quota、/tasks、/help。开启多窗口分身时还可用：/report、/pause /resume /retry /cancel <任务ID>、/append <任务ID> <指令>、/clones（或 /status）、/sync、/dispatch <分身|auto> <任务>、/handoff <源分身> <会话ID> <目标分身> [说明]。也可以直接用自然语言让 AGY Bot 管理 AGY Lab 设置/模型/账号，或派活、查看进度与接力任务。';
   }
   if (cmd === '/settings') {
     return formatSettingsReply(await botTools.execute('get_lab_settings', {}, { scope }));

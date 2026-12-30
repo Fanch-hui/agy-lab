@@ -9,6 +9,7 @@ const convClient = require('./clone-conversation-client.cjs');
 const { createWorkspaceGuard } = require('./workspace-guard.cjs');
 const {
   REMOTE_ALLOWED_TOOLS,
+  CLONE_ONLY_TOOLS,
   TOOL_DECLARATIONS,
   minRemainingFraction,
   chatgptRemainingFraction,
@@ -32,10 +33,14 @@ function createBotTools({
     if (typeof fn !== 'function') throw new Error('当前环境不支持此 AGY Lab 管理操作。');
     return fn;
   }
+  const clonesActive = () => !enabled || Boolean(enabled());
+
   function getDeclarations(scope = 'desktop') {
-    return scope === 'remote'
-      ? TOOL_DECLARATIONS.filter(item => REMOTE_ALLOWED_TOOLS.has(item.name))
-      : TOOL_DECLARATIONS;
+    return TOOL_DECLARATIONS.filter(item => {
+      if (!clonesActive() && CLONE_ONLY_TOOLS.has(item.name)) return false;
+      if (scope === 'remote' && !REMOTE_ALLOWED_TOOLS.has(item.name)) return false;
+      return true;
+    });
   }
 
   function resolveEndpoint(cloneId) {
@@ -83,16 +88,22 @@ function createBotTools({
   }
 
   async function listTasks({ cloneId = null, includeArchived = false } = {}) {
-    const state = await cloneManager.getState();
     const targets = [];
-    if (cloneId) {
-      const clone = state.clones.find(c => c.id === cloneId);
-      targets.push({ cloneId, name: clone?.name || cloneId });
-    } else {
-      for (const clone of state.clones) {
-        if (clone.running && clone.connected) targets.push({ cloneId: clone.id, name: clone.name });
+    if (!clonesActive()) {
+      if ((!cloneId || cloneId === 'master') && cloneManager?.getMasterEndpoint?.()) {
+        targets.push({ cloneId: 'master', name: '主体' });
       }
-      if (cloneManager.getMasterEndpoint?.()) targets.push({ cloneId: 'master', name: '主体' });
+    } else {
+      const state = await cloneManager.getState();
+      if (cloneId) {
+        const clone = state.clones.find(c => c.id === cloneId);
+        targets.push({ cloneId, name: clone?.name || cloneId });
+      } else {
+        for (const clone of state.clones) {
+          if (clone.running && clone.connected) targets.push({ cloneId: clone.id, name: clone.name });
+        }
+        if (cloneManager.getMasterEndpoint?.()) targets.push({ cloneId: 'master', name: '主体' });
+      }
     }
     const results = [];
     for (const target of targets) {
@@ -115,7 +126,7 @@ function createBotTools({
         results.push({ cloneId: target.cloneId, name: target.name, error: error.message, conversations: [] });
       }
     }
-    return { targets: results, jobs: scheduler.list() };
+    return { targets: results, jobs: clonesActive() ? scheduler.list() : [] };
   }
 
   const { createNativeTasks, projectFolders } = require('./bot-native.cjs');
@@ -245,7 +256,9 @@ function createBotTools({
   };
 
   async function execute(name, args = {}, { scope = 'desktop' } = {}) {
-    if (enabled && !enabled()) throw new Error('分身与 Bot 已关闭。');
+    if (CLONE_ONLY_TOOLS.has(name) && !clonesActive()) {
+      throw new Error('多窗口分身已关闭，请先在设置中开启分身功能。');
+    }
     if (scope === 'remote' && !REMOTE_ALLOWED_TOOLS.has(name)) {
       throw new Error(`远程通道不允许调用工具：${name}`);
     }
@@ -264,5 +277,6 @@ module.exports = {
   createBotTools,
   TOOL_DECLARATIONS,
   REMOTE_ALLOWED_TOOLS,
+  CLONE_ONLY_TOOLS,
   minRemainingFraction,
 };

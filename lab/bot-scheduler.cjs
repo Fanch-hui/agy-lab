@@ -29,7 +29,7 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
   function serial(fn) {
     const result = chain.then(() => {
       if (readError) throw readError;
-      if (!enabled()) throw new Error('请先开启分身与 Bot。');
+      if (!enabled()) throw new Error('请先开启多窗口分身。');
       return fn();
     });
     chain = result.catch(() => {});
@@ -211,7 +211,7 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
   return {
     submit,
     list: () => jobs.map(({ prompt, original, account, ...j }) => ({ ...j })),
-    poll: () => polling ??= serial(tick).finally(() => { polling = null; }),
+    poll: () => (enabled() ? (polling ??= serial(tick).finally(() => { polling = null; })) : Promise.resolve([])),
     act: args => serial(() => lifecycle.act(args)),
     handoff: args => serial(() => lifecycle.handoff(args)),
     drain: () => chain,
