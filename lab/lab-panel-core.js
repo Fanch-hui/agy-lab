@@ -187,6 +187,120 @@
     return (zh, en) => (isZh ? zh : (en ?? zh));
   }
 
+  const CHEVRON_ICON = ['M6 9l6 6 6-6'];
+  const CHECK_ICON = ['M20 6L9 17l-5-5'];
+
+  function menuSelect({ value = '', options = [], placeholder = '', ariaLabel = '', title = '', placement = 'bottom', className = '', onChange = null } = {}) {
+    let currentValue = value;
+    let currentOptions = Array.isArray(options) ? options : [];
+    let open = false;
+
+    const labelEl = el('span', { className: 'agy-lab-menu-label' });
+    const metaEl = el('span', { className: 'agy-lab-menu-meta' });
+    const trigger = el('button', {
+      type: 'button',
+      className: className ? `agy-lab-menu-trigger ${className}` : 'agy-lab-menu-trigger',
+      'aria-haspopup': 'listbox',
+      'aria-expanded': 'false',
+      'aria-label': ariaLabel || title || undefined,
+      title: title || undefined,
+      onClick: event => {
+        event?.stopPropagation?.();
+        setOpen(!open);
+      },
+    }, labelEl, metaEl, svgIcon(CHEVRON_ICON, 12));
+    const list = el('div', {
+      className: 'agy-lab-menu-list',
+      role: 'listbox',
+      'aria-label': ariaLabel || title || undefined,
+      dataset: { placement },
+      hidden: true,
+    });
+    const element = el('div', { className: 'agy-lab-menu-wrap' }, trigger, list);
+
+    function setOpen(next) {
+      open = Boolean(next);
+      list.hidden = !open;
+      trigger.setAttribute('aria-expanded', String(open));
+      element.dataset.open = String(open);
+    }
+
+    function syncTrigger() {
+      const active = currentOptions.find(opt => String(opt.value ?? '') === String(currentValue ?? ''));
+      labelEl.textContent = active ? active.label : (placeholder || '');
+      labelEl.className = active ? 'agy-lab-menu-label' : 'agy-lab-menu-label agy-lab-menu-placeholder';
+      metaEl.textContent = active?.meta ? String(active.meta) : '';
+      metaEl.hidden = !active?.meta;
+      if (active?.disabled) trigger.setAttribute('disabled', 'disabled');
+      else trigger.removeAttribute?.('disabled');
+    }
+
+    function renderList() {
+      list.replaceChildren(...currentOptions.map(opt => {
+        const selected = String(opt.value ?? '') === String(currentValue ?? '');
+        const item = el('button', {
+          type: 'button',
+          className: 'agy-lab-menu-item',
+          role: 'option',
+          'aria-selected': String(selected),
+          disabled: Boolean(opt.disabled),
+          title: opt.title || opt.label || undefined,
+          dataset: { value: String(opt.value ?? ''), selected: String(selected) },
+          onClick: event => {
+            event?.stopPropagation?.();
+            if (opt.disabled) return;
+            currentValue = String(opt.value ?? '');
+            setOpen(false);
+            syncTrigger();
+            renderList();
+            onChange?.(opt.value);
+          },
+        },
+          el('span', { className: 'agy-lab-menu-item-main' },
+            el('span', { className: 'agy-lab-menu-item-label' }, opt.label),
+            opt.sub ? el('span', { className: 'agy-lab-menu-item-sub' }, opt.sub) : null),
+          opt.meta ? el('span', { className: 'agy-lab-menu-item-meta' }, String(opt.meta)) : null,
+          selected ? el('span', { className: 'agy-lab-menu-check', 'aria-hidden': 'true' }, svgIcon(CHECK_ICON, 13)) : null);
+        return item;
+      }));
+    }
+
+    function onDocClick(event) {
+      if (!open) return;
+      if (element.contains?.(event?.target)) return;
+      setOpen(false);
+    }
+    function onDocKey(event) {
+      if (open && event?.key === 'Escape') setOpen(false);
+    }
+    document.addEventListener?.('click', onDocClick);
+    document.addEventListener?.('keydown', onDocKey);
+
+    syncTrigger();
+    renderList();
+
+    return {
+      element,
+      getValue: () => currentValue,
+      setValue(next) {
+        currentValue = String(next ?? '');
+        syncTrigger();
+        renderList();
+      },
+      setOptions(next) {
+        currentOptions = Array.isArray(next) ? next : [];
+        syncTrigger();
+        renderList();
+      },
+      close() { setOpen(false); },
+      destroy() {
+        setOpen(false);
+        document.removeEventListener?.('click', onDocClick);
+        document.removeEventListener?.('keydown', onDocKey);
+      },
+    };
+  }
+
   // Push notifications and invoke replies can reach the renderer in either order.
   // Selection indexes are valid only for the most recently displayed input.
   function createGoogleImportPreview(api, renderRows) {
@@ -341,5 +455,6 @@
     formatCompact,
     formatResetDate,
     makeText,
+    menuSelect,
   });
 })();

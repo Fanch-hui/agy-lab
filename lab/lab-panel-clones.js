@@ -1,17 +1,19 @@
 'use strict';
 
-// Left-rail clone manager: compact clone cards with live quota, quick account pool, and vault footer.
+// Right-drawer clone manager (Standalone / fallback):
+// Minimal clone cards with inline popover Google account picker (showing % quota),
+// optional ChatGPT picker, and compact launch/open/stop/delete actions. Zero <select>.
 (() => {
   const ui = globalThis.__agyLabUi;
   if (!ui) return;
-  const { el, btn, cleanError, makeText } = ui;
+  const { el, btn, cleanError, makeText, svgIcon, menuSelect } = ui;
   const PLUS_ICON = ['M12 5v14', 'M5 12h14'];
+  const SYNC_ICON = ['M21 12a9 9 0 0 1-15 6.7L3 16', 'M3 12a9 9 0 0 1 15-6.7L21 8', 'M3 21v-5h5', 'M21 3v5h-5'];
+  const TRASH_ICON = ['M3 6h18', 'M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2', 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6'];
 
-  function quotaTone(pct) {
-    if (pct == null) return 'muted';
-    if (pct <= 15) return 'critical';
-    if (pct <= 30) return 'warning';
-    return 'active';
+  function icon(paths, size = 14) {
+    if (typeof svgIcon === 'function') return svgIcon(paths, size);
+    return el('span', { 'aria-hidden': 'true' });
   }
 
   function mountClonesPanel(container, { api = ui.createLabApi(), lang = 'zh-CN' } = {}) {
@@ -23,103 +25,80 @@
     let busy = false;
     let createOpen = false;
     let state = { supported: false, clones: [], accounts: [] };
-    let historyState = null;
     let quotaMap = new Map();
     let subscriptions = [];
+    let subscriptionsLoaded = false;
     let subscriptionRead = 0;
+    let activeMenus = [];
 
-    const root = el('div', { className: 'agy-lab-ui agy-lab-stack agy-lab-rail', dataset: { testid: 'agy-lab-clones-section' } });
+    const root = el('div', { className: 'agy-lab-ui agy-lab-rail', dataset: { testid: 'agy-lab-clones-section' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
     const unsupportedEl = el('div', { className: 'agy-lab-status', role: 'status', hidden: true }, txt(
       '当前版本的语言服务尚未启用分身凭据隔离，请使用新版构建产物。',
       'This language service build lacks clone credential isolation.'));
 
-    const nameInput = el('input', {
-      type: 'text',
-      className: 'agy-lab-input',
-      placeholder: txt('分身名称', 'Clone name'),
-      maxlength: '32',
-    });
-    const accountSelect = el('select', { className: 'agy-lab-select' });
-    const subscriptionSelect = el('select', { className: 'agy-lab-select agy-lab-clone-account', 'aria-label': 'ChatGPT' });
-    const createBtn = btn(txt('创建', 'Create'), () => void handleCreate(), 'primary');
-    const cancelBtn = btn(txt('取消', 'Cancel'), () => { createOpen = false; renderCreateRow(); }, 'ghost');
-    const createRow = el('div', { className: 'agy-lab-stack agy-lab-rail-create', hidden: true },
-      nameInput,
-      el('div', { className: 'agy-lab-clone-fields' },
-        el('span', { className: 'agy-lab-rail-subhead' }, 'Google'), accountSelect,
-        el('span', { className: 'agy-lab-rail-subhead' }, 'ChatGPT'), subscriptionSelect),
-      el('div', { className: 'agy-lab-toolbar' }, createBtn, cancelBtn));
-
-    const addToggleBtn = btn(svgPlus(), () => {
+    const createHost = el('div', { hidden: true });
+    const listHost = el('div', { className: 'agy-lab-rail-list' });
+    const addToggleBtn = btn(icon(PLUS_ICON, 14), () => {
       createOpen = !createOpen;
-      renderCreateRow();
-      if (createOpen) nameInput.focus();
-    }, 'ghost icon', { title: txt('新建分身', 'New clone'), 'aria-label': txt('新建分身', 'New clone') });
-    const header = el('div', { className: 'agy-lab-section-head' },
-      el('h2', { className: 'agy-lab-section-title' }, txt('分身', 'Clones')),
-      el('div', { className: 'agy-lab-toolbar' }, addToggleBtn));
+      renderCreateForm();
+      if (createOpen) createNameInput?.focus?.();
+    }, 'ghost icon', { title: txt('新建分身', 'New clone'), 'aria-label': txt('新建分身', 'New clone'), dataset: { testid: 'agy-lab-clone-add-toggle' } });
+    const syncBtn = btn(icon(SYNC_ICON, 14), () => {
+      void runAction(async () => {
+        const res = await api.cloneSyncHistory?.();
+        if (res) statusEl.textContent = txt(`同步 +${res.updated?.length || 0}`, `Synced +${res.updated?.length || 0}`);
+      });
+    }, 'ghost icon', { title: txt('同步历史与配置', 'Sync history & config'), 'aria-label': txt('同步', 'Sync') });
 
-    const listHost = el('div', { className: 'agy-lab-stack' });
-    const quotaHost = el('div', { className: 'agy-lab-stack agy-lab-rail-quotas', dataset: { testid: 'agy-lab-quota-pool' } });
-    const historyBar = el('div', { className: 'agy-lab-rail-footer', dataset: { testid: 'agy-lab-history-summary' } });
+    const header = el('div', { className: 'agy-lab-rail-head' },
+      el('span', { className: 'agy-lab-rail-title' }, txt('分身', 'Clones')),
+      el('div', { className: 'agy-lab-rail-actions' }, syncBtn, addToggleBtn));
 
-    root.append(header, unsupportedEl, createRow, listHost, quotaHost, historyBar, statusEl);
+    root.append(header, unsupportedEl, statusEl, createHost, listHost);
     container.replaceChildren(root);
 
-    function svgPlus() {
-      if (typeof ui.svgIcon === 'function') return ui.svgIcon(PLUS_ICON, 14);
-      return '+';
+    let createNameInput = null;
+    let createGoogleMenu = null;
+    let createChatgptMenu = null;
+
+    function destroyMenus() {
+      for (const m of activeMenus) { try { m.destroy?.(); } catch { /* ignore */ } }
+      activeMenus = [];
     }
 
-    function renderCreateRow() {
-      createRow.hidden = !createOpen || state.supported === false;
-      addToggleBtn.setAttribute('aria-expanded', String(createOpen));
+    function googleOptions(selected, runningCloneId) {
+      return (state.accounts || []).map(acct => {
+        const q = quotaMap.get(String(acct.email || '').toLowerCase());
+        const pct = q && typeof q.remainingPercent === 'number' ? `${q.remainingPercent}%` : '';
+        const leasedOther = acct.leasedBy && acct.leasedBy.cloneId !== runningCloneId;
+        const owner = leasedOther ? acct.leasedBy.label : (acct.current ? txt('主体', 'Master') : '');
+        return {
+          value: acct.email,
+          label: acct.email,
+          meta: pct,
+          sub: owner,
+          disabled: Boolean(acct.current || leasedOther),
+          title: owner ? `${acct.email} (${owner})` : acct.email,
+        };
+      });
     }
 
     function subscriptionOptions(selected) {
       const active = subscriptions.find(a => a.active);
       const label = a => a.account?.email || a.account?.name || a.id.slice(0, 8);
-      const follow = txt('跟随主体', 'Follow master') + (active ? ' · ' + label(active) : '');
-      const options = [el('option', { value: '', selected: !selected }, follow)];
+      const list = [{
+        value: '',
+        label: txt('跟随主体', 'Follow master') + (active ? ' · ' + label(active) : ''),
+      }];
       for (const a of subscriptions) {
         const ready = a.status === 'connected' && a.sharing;
-        options.push(el('option', { value: a.id, selected: selected === a.id, disabled: !ready },
-          label(a) + (ready ? '' : txt('（需授权）', ' (authorize)'))));
+        list.push({ value: a.id, label: label(a), meta: ready ? '' : txt('未授权', 'Auth needed'), disabled: !ready });
       }
       if (selected && !subscriptions.some(a => a.id === selected)) {
-        options.push(el('option', { value: selected, selected: true, disabled: true },
-          txt('指定账号不可用，请重新选择', 'Unavailable — choose another account')));
+        list.push({ value: selected, label: txt('不可用，请重选', 'Unavailable'), disabled: true });
       }
-      return options;
-    }
-
-    async function refreshSubscriptions() {
-      if (!api.siwcAccounts) return;
-      const request = ++subscriptionRead;
-      try {
-        const next = await api.siwcAccounts();
-        if (destroyed || request !== subscriptionRead || JSON.stringify(next) === JSON.stringify(subscriptions)) return;
-        subscriptions = next;
-        render();
-      } catch (error) {
-        if (!destroyed && request === subscriptionRead) statusEl.textContent = cleanError(error);
-      }
-    }
-
-    function accountOptions(selected, runningCloneId) {
-      const options = [el('option', { value: '' }, txt('选择 Google 账号', 'Google account'))];
-      for (const acct of (state.accounts || [])) {
-        const owner = acct.leasedBy && acct.leasedBy.cloneId !== runningCloneId
-          ? txt(` (${acct.leasedBy.label})`, ` (${acct.leasedBy.label})`)
-          : (acct.current ? txt(' (主体)', ' (Master)') : '');
-        options.push(el('option', {
-          value: acct.email,
-          selected: selected && acct.email.toLowerCase() === selected.toLowerCase(),
-          disabled: Boolean(acct.current || (acct.leasedBy && acct.leasedBy.cloneId !== runningCloneId)),
-        }, `${acct.email}${owner}`));
-      }
-      return options;
+      return list;
     }
 
     async function runAction(action) {
@@ -137,139 +116,142 @@
       }
     }
 
-    function handleCreate() {
-      const name = nameInput.value.trim();
-      if (!name) return;
-      const preferredGoogleEmail = accountSelect.value || undefined;
-      void runAction(async () => {
-        await api.cloneCreate({ name, preferredGoogleEmail, preferredChatgptAccountId: subscriptionSelect.value || null });
-        subscriptionSelect.value = '';
-        nameInput.value = '';
-        createOpen = false;
-        renderCreateRow();
+    function renderCreateForm() {
+      createHost.hidden = !createOpen || state.supported === false;
+      addToggleBtn.setAttribute('aria-expanded', String(createOpen));
+      if (!createOpen) return;
+      createNameInput = el('input', {
+        type: 'text',
+        className: 'agy-lab-input',
+        placeholder: txt('分身名称', 'Clone name'),
+        maxlength: '32',
       });
+      createGoogleMenu = menuSelect({
+        value: '',
+        options: googleOptions('', null),
+        placeholder: txt('选择 Google 账号', 'Google account'),
+        placement: 'bottom',
+      });
+      createChatgptMenu = menuSelect({
+        value: '',
+        options: subscriptionOptions(''),
+        placeholder: txt('ChatGPT 账号', 'ChatGPT account'),
+        placement: 'bottom',
+      });
+      activeMenus.push(createGoogleMenu, createChatgptMenu);
+      const createBtn = btn(txt('创建', 'Create'), () => {
+        const name = createNameInput.value.trim();
+        if (!name) return;
+        void runAction(async () => {
+          await api.cloneCreate({
+            name,
+            preferredGoogleEmail: createGoogleMenu.getValue() || undefined,
+            preferredChatgptAccountId: createChatgptMenu.getValue() || null,
+          });
+          createOpen = false;
+          renderCreateForm();
+        });
+      }, 'primary');
+      const cancelBtn = btn(txt('取消', 'Cancel'), () => { createOpen = false; renderCreateForm(); }, 'ghost');
+      createHost.replaceChildren(el('div', { className: 'agy-lab-rail-create' },
+        createNameInput,
+        createGoogleMenu.element,
+        subscriptions.length > 1 ? createChatgptMenu.element : null,
+        el('div', { className: 'agy-lab-rail-create-actions' }, createBtn, cancelBtn)));
     }
 
     function renderCloneCard(clone) {
       const dot = el('span', { className: 'agy-lab-clone-dot', style: { background: clone.color || '#3b82f6' } });
       const email = clone.running ? clone.leasedEmail : clone.preferredGoogleEmail;
-      const q = email ? quotaMap.get(email.toLowerCase()) : null;
-      const pct = q && typeof q.remainingPercent === 'number' ? q.remainingPercent : null;
-
-      const select = el('select', {
-        className: 'agy-lab-select agy-lab-clone-account',
-        onChange: () => {
-          const nextEmail = select.value;
+      const googleMenu = menuSelect({
+        value: email || '',
+        options: googleOptions(email || '', clone.id),
+        placeholder: txt('选择 Google 账号', 'Google account'),
+        placement: 'bottom',
+        onChange: nextEmail => {
           if (!nextEmail) return;
           void runAction(async () => {
             if (clone.running) await api.cloneSwitchAccount(clone.id, nextEmail);
             else await api.cloneUpdate(clone.id, { preferredGoogleEmail: nextEmail });
           });
         },
-      }, ...accountOptions(email, clone.id));
+      });
+      activeMenus.push(googleMenu);
 
-      const subscription = el('select', {
-        className: 'agy-lab-select agy-lab-clone-account',
-        title: txt('下次订阅请求生效，不影响第三方 API', 'Applies to the next subscription request only'),
-        'aria-label': clone.name + ' · ChatGPT',
-        onChange: () => {
-          const preferredChatgptAccountId = subscription.value || null;
-          if (busy) { subscription.value = clone.preferredChatgptAccountId || ''; return; }
-          void runAction(() => api.cloneUpdate(clone.id, { preferredChatgptAccountId }));
-        },
-      }, ...subscriptionOptions(clone.preferredChatgptAccountId));
+      const showChatgpt = subscriptions.length > 1 || Boolean(clone.preferredChatgptAccountId);
+      let chatgptMenu = null;
+      if (showChatgpt) {
+        chatgptMenu = menuSelect({
+          value: clone.preferredChatgptAccountId || '',
+          options: subscriptionOptions(clone.preferredChatgptAccountId || ''),
+          placeholder: txt('跟随主体', 'Follow master'),
+          placement: 'bottom',
+          onChange: val => void runAction(() => api.cloneUpdate(clone.id, { preferredChatgptAccountId: val || null })),
+        });
+        activeMenus.push(chatgptMenu);
+      }
+
       const actions = [];
       if (clone.running) {
         if (typeof api.cloneFocus === 'function') {
-          actions.push(btn(txt('聚焦', 'Focus'), () => void runAction(() => api.cloneFocus(clone.id)), 'ghost'));
-        }
-        if (typeof api.cloneSyncHistory === 'function') {
-          actions.push(btn(txt('同步', 'Sync'), () => void runAction(async () => {
-            const res = await api.cloneSyncHistory(clone.id);
-            statusEl.textContent = txt(`同步 +${res?.updated?.length || 0}`, `Synced +${res?.updated?.length || 0}`);
-          }), 'ghost'));
+          actions.push(btn(txt('打开', 'Open'), () => void runAction(() => api.cloneFocus(clone.id)), 'ghost'));
         }
         actions.push(btn(txt('停止', 'Stop'), () => void runAction(() => api.cloneStop(clone.id)), 'ghost'));
       } else {
         actions.push(btn(txt('启动', 'Launch'), () => void runAction(() =>
-          api.cloneLaunch(clone.id, select.value || clone.preferredGoogleEmail || undefined)), 'primary'));
-        actions.push(btn(txt('删除', 'Delete'), () => void runAction(() => api.cloneDelete(clone.id)), 'ghost danger'));
+          api.cloneLaunch(clone.id, email || undefined)), 'primary'));
+        actions.push(btn(icon(TRASH_ICON, 14), () => void runAction(() => api.cloneDelete(clone.id)), 'ghost icon', {
+          title: txt('删除', 'Delete'), 'aria-label': txt('删除', 'Delete'),
+        }));
       }
-
-      const statusPill = el('span', {
-        className: 'agy-lab-pill',
-        dataset: { tone: clone.running ? 'active' : 'muted' },
-      }, clone.running ? txt('运行', 'On') : txt('停', 'Off'));
-      const pctPill = pct != null
-        ? el('span', { className: 'agy-lab-pill agy-lab-quota-pct', dataset: { tone: quotaTone(pct) } }, `${pct}%`)
-        : null;
 
       return el('div', { className: 'agy-lab-clone-card', dataset: { cloneId: clone.id } },
-        el('div', { className: 'agy-lab-clone-card-head' },
-          el('div', { className: 'agy-lab-clone-identity' }, dot, el('span', { className: 'agy-lab-clone-name' }, clone.name), statusPill, pctPill),
-          el('div', { className: 'agy-lab-toolbar' }, actions)),
-        el('div', { className: 'agy-lab-clone-fields' },
-          el('span', { className: 'agy-lab-rail-subhead' }, 'Google'), select,
-          el('span', { className: 'agy-lab-rail-subhead' }, 'ChatGPT'), subscription));
-    }
-
-    function renderQuotaPool() {
-      const accounts = state.accounts || [];
-      if (!accounts.length) {
-        quotaHost.replaceChildren();
-        return;
-      }
-      quotaHost.replaceChildren(
-        el('div', { className: 'agy-lab-rail-subhead agy-lab-rail-quotas-head' },
-          el('span', null, txt('账号额度', 'Quota')),
-          el('span', { className: 'agy-lab-rail-quotas-count' }, String(accounts.length))),
-        ...accounts.map(acct => {
-          const q = quotaMap.get(acct.email.toLowerCase());
-          const pct = q && typeof q.remainingPercent === 'number' ? q.remainingPercent : null;
-          const owner = acct.leasedBy && acct.leasedBy.cloneId !== 'master'
-            ? acct.leasedBy.label
-            : (acct.current ? txt('主体', 'Master') : '');
-          return el('div', { className: 'agy-lab-quota-mini' },
-            el('span', { className: 'agy-lab-quota-mini-email', title: acct.email }, acct.email),
-            el('span', { className: 'agy-lab-quota-mini-bar' },
-              pct != null ? el('span', { className: 'agy-lab-quota-mini-fill', style: { width: `${Math.max(0, Math.min(100, pct))}%` } }) : null),
-            el('span', { className: 'agy-lab-quota-mini-pct' }, pct != null ? `${pct}%` : '—'),
-            el('span', { className: 'agy-lab-quota-mini-owner', title: owner }, owner));
-        }),
-      );
+        el('div', { className: 'agy-lab-clone-head' },
+          el('div', { className: 'agy-lab-clone-id' },
+            dot,
+            el('span', { className: 'agy-lab-clone-name', title: clone.name }, clone.name),
+            el('span', { className: 'agy-lab-clone-status-dot', dataset: { running: String(Boolean(clone.running)) } })),
+          el('div', { className: 'agy-lab-clone-acts' }, actions)),
+        googleMenu.element,
+        chatgptMenu ? chatgptMenu.element : null);
     }
 
     function render() {
+      destroyMenus();
       unsupportedEl.hidden = state.supported !== false;
-      renderCreateRow();
-      historyBar.textContent = historyState
-        ? txt(
-            `历史库 ${historyState.vaultCount || 0} · 待同步 ${historyState.pendingUpdates || 0}`,
-            `Vault ${historyState.vaultCount || 0} · Pending ${historyState.pendingUpdates || 0}`,
-          )
-        : '';
-      subscriptionSelect.replaceChildren(...subscriptionOptions(subscriptionSelect.value));
-      accountSelect.replaceChildren(...accountOptions(accountSelect.value, null));
-      renderQuotaPool();
+      renderCreateForm();
       if (!state.clones.length) {
-        listHost.replaceChildren(el('div', { className: 'agy-lab-empty' }, txt(
-          '暂无分身，点击 + 新建并绑定账号。',
+        listHost.replaceChildren(el('div', { className: 'agy-lab-rail-empty' }, txt(
+          '暂无分身，点右上角 + 新建。',
           'No clones yet. Click + to create one.')));
         return;
       }
       listHost.replaceChildren(...state.clones.map(renderCloneCard));
     }
 
+    async function refreshSubscriptions() {
+      if (!api.siwcAccounts) return;
+      const request = ++subscriptionRead;
+      try {
+        const next = await api.siwcAccounts();
+        if (destroyed || request !== subscriptionRead) return;
+        const changed = JSON.stringify(next) !== JSON.stringify(subscriptions);
+        subscriptions = next || [];
+        if (changed || !subscriptionsLoaded) {
+          subscriptionsLoaded = true;
+          render();
+        }
+      } catch { /* ignore */ }
+    }
+
     async function refresh() {
       if (destroyed) return;
       try {
-        const [nextState, nextHistory, nextQuota] = await Promise.all([
+        const [nextState, nextQuota] = await Promise.all([
           api.cloneState(),
-          Promise.resolve(api.cloneHistoryStatus?.()).catch(() => null),
           Promise.resolve(api.cloneQuotaOverview?.()).catch(() => null),
         ]);
         state = nextState;
-        if (nextHistory) historyState = nextHistory;
         quotaMap = new Map((nextQuota?.google || []).map(g => [String(g.email || '').toLowerCase(), g]));
         render();
       } catch (error) {
@@ -286,6 +268,7 @@
     return {
       destroy() {
         destroyed = true;
+        destroyMenus();
         offSubscriptions?.();
         try { offChange?.(); } catch { /* ignore */ }
         try { offHistory?.(); } catch { /* ignore */ }

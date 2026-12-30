@@ -54,6 +54,8 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     'lab-panel-subagents.js',
     'lab-panel-bot-tasks.js',
     'lab-panel-bot.js',
+    'lab-workspace-native-views.js',
+    'lab-workspace-native.js',
     'lab-workspace-host.js',
     'lab-panel-popover.js',
     'lab-panel-compact-hint.js',
@@ -87,7 +89,7 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   assert.match(cloneBundle, /agy-lab-clone-badge/);
   assert.doesNotMatch(cloneBundle, /agy-lab-nav-trigger/);
   assert.doesNotMatch(cloneBundle, /agy-lab-workspace-nav-trigger/);
-  assert.doesNotMatch(cloneBundle, /lab-panel-clones\.js|lab-panel-bot\.js|lab-panel-env\.js|lab-workspace-host\.js|lab-standalone-host\.js/);
+  assert.doesNotMatch(cloneBundle, /lab-panel-clones\.js|lab-panel-bot\.js|lab-panel-env\.js|lab-workspace-native|lab-workspace-host\.js|lab-standalone-host\.js/);
 
   // Execute the shared UI bundle inside a minimal browser-like sandbox and confirm every mounter registers.
   const styleNode = { id: '', textContent: '' };
@@ -109,7 +111,7 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   sandbox.globalThis = sandbox;
   sandbox.dispatchEvent = () => {};
   vm.runInNewContext(powertoolsBundle, sandbox, { filename: 'lab-powertools-bundle.js' });
-  for (const fn of ['createLabApi', 'mountGoogleAccounts', 'mountChatgptAccounts', 'mountAccountsPanel', 'mountModelsPanel', 'mountEnvPanel', 'mountSubagentModelsPanel', 'mountClonesPanel', 'mountBotPanel', 'mountBotTasksView']) {
+  for (const fn of ['createLabApi', 'menuSelect', 'canUseNativeWorkspace', 'createNativeWorkspaceViews', 'mountNativeWorkspace', 'mountGoogleAccounts', 'mountChatgptAccounts', 'mountAccountsPanel', 'mountModelsPanel', 'mountEnvPanel', 'mountSubagentModelsPanel', 'mountClonesPanel', 'mountBotPanel', 'mountBotTasksView']) {
     assert.equal(typeof sandbox.__agyLabUi?.[fn], 'function', `__agyLabUi.${fn} must register`);
   }
   // Clone bundle registers only clone badge + core API, with zero management mounters.
@@ -266,9 +268,10 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   await new Promise(setImmediate);
   const page = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
   assert.ok(page, 'workspace command center page must open');
-  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-console'));
-  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-tasks'));
-  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tab-channels'));
+  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-tasks-toggle'));
+  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle'));
+  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle'));
+  assert.ok(findNode(page, n => n.dataset?.testid === 'agy-lab-workspace-close'));
 
   // Main conversation canvas renders before the collapsible right-side clones rail.
   const grid = findNode(page, n => n.className === 'agy-lab-workspace-grid');
@@ -285,6 +288,12 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   railToggle.listeners.get('click')();
   assert.equal(grid.dataset.railOpen, initialOpen);
   assert.equal(railToggle.attrs['aria-pressed'], initialOpen);
+
+  // Header settings toggle switches standalone fallback to settings view.
+  const settingsToggle = findNode(page, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle');
+  settingsToggle.listeners.get('click')();
+  const updatedPage = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
+  assert.equal(findNode(updatedPage, n => n.dataset?.testid === 'agy-lab-ws-settings-toggle').attrs['aria-pressed'], 'true');
 
   // Open panel for 'bot' opens the workspace instead of standalone.
   sandbox.__agyLabWorkspace.closePage();
@@ -1905,14 +1914,13 @@ test('ChatGPT account switch warns before switching when active conversation con
   assert.equal(guardEl.hidden, true);
 });
 
-test('Bot panel matches native conversation layout with floating composer, collapsible options, and Enter send', async t => {
+test('Bot panel uses simplified pure-chat layout with popover model picker and Enter send', async t => {
   const { sandbox, run, document } = rendererFixture();
   run('lab-panel-bot.js');
   const sent = [];
   let cleared = 0;
   const api = {
     botState: async () => ({ config: { connectionId: 'c1' }, connections: [{ id: 'c1', name: 'deepseek' }], messages: [], events: [] }),
-    cloneProjects: async () => ({ projects: [] }),
     botConfig: async patch => ({ config: patch, connections: [{ id: 'c1', name: 'deepseek' }], messages: [], events: [] }),
     botSend: async (text, hint) => { sent.push({ text, hint }); return { reply: 'ok', toolTrace: [{ name: 'list_tasks', ok: true, cloneId: 'c1' }] }; },
     botClear: async () => { cleared++; return { config: {}, connections: [], messages: [], events: [] }; },
@@ -1923,23 +1931,16 @@ test('Bot panel matches native conversation layout with floating composer, colla
 
   const feed = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-feed');
   assert.equal(feed.dataset.empty, 'true');
+  assert.equal(descendants(feed).filter(n => n.className === 'agy-lab-prompt-chip').length, 3);
   const input = findNode(document.body, n => n.tagName === 'textarea');
   assert.ok(input, 'composer must use an auto-growing textarea');
-  const composerCard = findNode(document.body, n => n.className === 'agy-lab-bot-composer-card');
-  assert.ok(findNode(composerCard, n => n.tagName === 'select' && n.className.includes('agy-lab-bot-model')));
-  assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-target'));
-  assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-project'));
+  const composerCard = findNode(document.body, n => n.className === 'pt-subws-composer');
+  assert.ok(composerCard);
+  assert.equal(findNode(composerCard, n => n.tagName === 'select'), undefined, 'composer must not render native <select>');
+  assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-bot-model-menu'), 'custom popover model picker must mount');
+  assert.equal(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-target'), undefined);
+  assert.equal(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-project'), undefined);
   assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-bot-send'));
-
-  const optionsToggle = findNode(document.body, n => n.dataset?.testid === 'agy-lab-composer-options-toggle');
-  const optionsPanel = findNode(document.body, n => n.dataset?.testid === 'agy-lab-composer-options');
-  assert.equal(optionsPanel.hidden, true);
-  optionsToggle.listeners.get('click')();
-  assert.equal(optionsPanel.hidden, false);
-  const checkInput = findNode(optionsPanel, n => n.tagName === 'input' && n.className === 'agy-lab-input');
-  checkInput.value = 'npm test';
-  checkInput.listeners.get('input')();
-  assert.equal(optionsToggle.dataset.active, 'true');
 
   const clearBtn = findNode(document.body, n => n.dataset?.testid === 'agy-lab-bot-clear');
   assert.equal(clearBtn.disabled, true);
@@ -1953,11 +1954,73 @@ test('Bot panel matches native conversation layout with floating composer, colla
   assert.equal(sent[0].text, '巡检一下');
   assert.equal(feed.dataset.empty, 'false');
   assert.equal(clearBtn.disabled, false);
-  assert.ok(findNode(feed, n => n.className === 'agy-lab-bot-msg assistant'));
-  assert.ok(findNode(feed, n => n.className?.includes('agy-lab-bot-tool-pill')));
+  assert.ok(findNode(feed, n => n.className === 'agy-lab-bot-assistant'));
+  assert.ok(findNode(feed, n => n.className === 'agy-lab-tool-details'));
 
   clearBtn.listeners.get('click')();
   await new Promise(setImmediate);
   assert.equal(cleared, 1);
   assert.equal(feed.dataset.empty, 'true');
+});
+
+test('Native workspace mounts AGY native React bindings cleanly when available', async t => {
+  const { sandbox, run } = rendererFixture();
+  sandbox.innerWidth = 1280;
+  sandbox.React = {
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: init => [typeof init === 'function' ? init() : init, () => {}],
+    useEffect: fn => { fn(); },
+    useRef: init => ({ current: init }),
+    useCallback: fn => fn,
+    Fragment: Symbol.for('react.fragment'),
+    Component: class { constructor(props) { this.props = props; this.state = {}; } },
+  };
+  const rendered = [];
+  sandbox.ReactDOM = {
+    createRoot: container => ({
+      render: tree => { container._tree = tree; rendered.push(tree); },
+      unmount: () => { container._unmounted = true; },
+    }),
+  };
+  const dummy = function NativeStub() {};
+  sandbox.__agyNativeBindings = {
+    Uy: dummy, HC: dummy, IC: dummy, JC: dummy, XP: dummy, TP: dummy, UP: dummy, dq: dummy,
+    markdown: dummy, k0: dummy,
+  };
+  run('lab-workspace-native-views.js');
+  run('lab-workspace-native.js');
+  assert.equal(sandbox.__agyLabUi.canUseNativeWorkspace(), true);
+
+  const mountEl = { _tree: null, _unmounted: false };
+  const api = {
+    cloneState: async () => ({ supported: true, clones: [{ id: 'c1', name: '项目A', running: true, leasedEmail: 'a@example.com' }], accounts: [{ email: 'a@example.com', current: true }] }),
+    cloneQuotaOverview: async () => ({ google: [{ email: 'a@example.com', remainingPercent: 92 }] }),
+    siwcAccounts: async () => [],
+    botState: async () => ({ config: { connectionId: 'm1' }, connections: [{ id: 'm1', name: 'deepseek' }], messages: [], events: [] }),
+    botConfig: async patch => ({ config: patch, connections: [{ id: 'm1', name: 'deepseek' }], messages: [], events: [] }),
+    botSend: async () => ({ reply: 'done', toolTrace: [{ name: 'list_tasks', ok: true }] }),
+    botClear: async () => ({ config: {}, connections: [], messages: [], events: [] }),
+  };
+  const handle = sandbox.__agyLabUi.mountNativeWorkspace(mountEl, { api, lang: 'zh-CN', initialView: 'chat', onClose() {} });
+  t.after(() => handle.destroy());
+
+  // Walk React element tree to verify native AGY bindings are reused.
+  const seenTypes = new Set();
+  const walk = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type) seenTypes.add(node.type);
+    if (Array.isArray(node.children)) node.children.forEach(walk);
+  };
+  // WorkspaceApp is wrapped in ErrorBoundary; render the inner WorkspaceApp directly.
+  const outer = rendered[0];
+  assert.equal(outer.type.name, 'ErrorBoundary');
+  const appEl = outer.children.find(c => c && typeof c.type === 'function' && c.type.name === 'WorkspaceApp');
+  assert.ok(appEl, 'ErrorBoundary must wrap WorkspaceApp');
+  walk(appEl.type(appEl.props));
+  assert.ok(seenTypes.has(dummy), 'must reuse AGY native bindings');
+  assert.ok(seenTypes.has(sandbox.__agyNativeBindings.Uy), 'must render native Uy buttons');
+  assert.ok(seenTypes.has(sandbox.__agyNativeBindings.HC), 'must render native HC popover for model/account menus');
+  assert.ok(seenTypes.has(sandbox.__agyNativeBindings.dq), 'must render native dq icons');
+  handle.destroy();
+  assert.equal(mountEl._unmounted, true);
 });
