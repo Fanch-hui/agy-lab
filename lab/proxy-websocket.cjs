@@ -72,19 +72,12 @@ async function upgradeOverRoute({
     }
     handshakeSignal.addEventListener('abort', onAbort, { once: true });
 
-    const reqOptions = {
-      host: reqHost,
-      port,
-      path: httpTarget.pathname + httpTarget.search,
-      method: 'GET',
-      headers: headerObj,
-      agent: false,
-    };
     try {
       if (route.type === 'direct') {
         const transport = isSecure ? https : http;
-        if (isSecure && tlsOptions?.ca) reqOptions.ca = tlsOptions.ca;
-        req = transport.request(reqOptions);
+        const directOptions = { method: 'GET', headers: headerObj, agent: false };
+        if (isSecure && tlsOptions?.ca) directOptions.ca = tlsOptions.ca;
+        req = transport.request(httpTarget, directOptions);
       } else {
         // openTunnelSocket already established origin TLS when isSecure is true.
         // Do not set agent:false here: Node ignores createConnection when agent is false.

@@ -8,7 +8,7 @@ const { normalizeBaseUrl } = require('./provider-wire.cjs');
 const { REASONING_EFFORTS } = require('./model-discovery.cjs');
 const { SIWC_RESOURCE_URL } = require('./siwc.cjs');
 const { contextTokensOf } = require('./native-models.cjs');
-const { effortsFor, providerOutputTokensOf, WIRE_APIS, isOfficialOpenAI, supportsResponsesWebSocket } = require('./reasoning.cjs');
+const { effortsFor, providerOutputTokensOf, WIRE_APIS, isOfficialOpenAI } = require('./reasoning.cjs');
 const { SUBSCRIPTION_SPEEDS, supportsSpeed } = require('./subscription-speed.cjs');
 const { withCliLock } = require('./cli-lock.cjs');
 
@@ -76,11 +76,9 @@ function parseConnection(value, index) {
     throw invalid('的官方 OpenAI 地址不支持设置此 wireApi。');
   }
   if (value.wireApi && value.wireApi !== 'chat') connection.wireApi = value.wireApi;
-  if (value.responsesWebSocket !== undefined) {
-    if (typeof value.responsesWebSocket !== 'boolean') throw invalid('的 responsesWebSocket 需为 true 或 false。');
-    if (value.responsesWebSocket && !supportsResponsesWebSocket(connection)) {
-      throw invalid('的当前接口不支持 Responses WebSocket。');
-    }
+  // Legacy option kept readable so existing CLI configs do not fail; Responses now auto-uses WebSocket.
+  if (value.responsesWebSocket !== undefined && typeof value.responsesWebSocket !== 'boolean') {
+    throw invalid('的 responsesWebSocket 需为 true 或 false。');
   }
   const speeds = {};
   for (const field of SPEED_FIELDS) {
@@ -118,7 +116,6 @@ function parseConnection(value, index) {
     ...(value.label !== undefined ? { label: value.label.trim() } : {}),
     ...(value.apiKeyEnv !== undefined ? { apiKeyEnv: value.apiKeyEnv } : {}),
     ...(connection.wireApi && connection.wireApi !== 'chat' ? { wireApi: connection.wireApi } : {}),
-    ...(value.responsesWebSocket === true ? { responsesWebSocket: true } : {}),
     ...(value.contextTokens !== undefined ? { contextTokens: contextTokensOf(value.contextTokens) } : {}),
     ...(value.providerOutputTokens !== undefined && { providerOutputTokens: value.providerOutputTokens }),
     ...(value.supportsImages !== undefined ? { supportsImages: value.supportsImages } : {}),

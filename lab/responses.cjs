@@ -1,11 +1,12 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
 const { createRetryBudget } = require('./provider-transport.cjs');
 const { wireBody } = require('./wire-cache-observer.cjs');
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
   latestToolBatchUnpaired, toolCallSignature, isUnpairedToolHistory, isOpencodeUrl } = require('./provider-wire.cjs');
-const { isOpenAIModel, isOfficialOpenAI } = require('./reasoning.cjs');
+const { isOpenAIModel, isOfficialOpenAI, supportsResponsesWebSocket } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
@@ -197,14 +198,20 @@ function consumeMergedPrefix(input, content, signatures) {
   return consumePrefixText(input, content, messages);
 }
 
+function normalizeResponsesCallId(id) {
+  if (typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)) return id;
+  return `call_${createHash('sha256').update(String(id ?? '')).digest('base64url')}`;
+}
+
 function inputFor(messages, allowPlainReasoning = false) {
   const originalCallIds = new Map();
   const input = [];
   for (const message of messages) {
     if (message.role === 'tool') {
+      const callId = originalCallIds.get(message.tool_call_id) || normalizeResponsesCallId(message.tool_call_id);
       input.push({
         type: 'function_call_output',
-        call_id: originalCallIds.get(message.tool_call_id) || message.tool_call_id,
+        call_id: callId,
         output: message.content,
       });
       originalCallIds.delete(message.tool_call_id);
@@ -229,10 +236,12 @@ function inputFor(messages, allowPlainReasoning = false) {
         originalCallIds.set(call.id, metadata.call.call_id);
       } else {
         if (content) input.push({ role: 'assistant', content: inputContent(content) });
+        const callId = normalizeResponsesCallId(call.id);
         input.push({
-          type: 'function_call', call_id: call.id,
+          type: 'function_call', call_id: callId,
           name: call.function.name, arguments: call.function.arguments,
         });
+        if (callId !== call.id) originalCallIds.set(call.id, callId);
       }
       content = null;
     }
@@ -367,12 +376,14 @@ async function generateResponses({
     if (failure?.stage === 'http_response' && Number.isInteger(failure.httpStatus)) lastStatus = failure.httpStatus;
     onTransportFailure?.(failure);
   };
-  async function sendHttp(payload) {
+  async function sendHttp(payload, fallback = false) {
     lastStatus = undefined;
     const outcome = await requestProviderStream(url, {
       method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
     }, {
-      apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure: recordFailure, onResponseHeaders,
+      apiKey: connection.apiKey, formatError, avoidReplay: isSiwc,
+      onPost: () => { onPost?.(); wire?.transport?.(fallback ? 'http-fallback' : 'http'); },
+      onTransportFailure: recordFailure, onResponseHeaders,
       onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs, retryBudget,
     }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
       openai, allowPlainReasoning, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
@@ -382,6 +393,10 @@ async function generateResponses({
     return outcome;
   }
   const wsScope = capabilityScope(connection);
+  // OpenCode's per-request HTTP fallback ID is not a reusable conversation.
+  const wsSession = cache?.session;
+  const allowWebSocket = supportsResponsesWebSocket(connection)
+    && Boolean(wsSession);
   let wsEmitted = false;
   const downgraded = [];
   for (;;) {
@@ -390,11 +405,12 @@ async function generateResponses({
         includeSummary, includeEncrypted,
       });
       let outcome;
-      if (connection?.responsesWebSocket === true && !unsupportedWsScopes.has(wsScope)) {
+      let wsFallback = false;
+      if (allowWebSocket && !unsupportedWsScopes.has(wsScope)) {
         lastStatus = undefined;
         try {
           outcome = await generateResponsesWebSocket({
-            connection, payload, session: generationSession(connection, cache?.session),
+            connection, payload, session: wsSession,
             formatError, signal, wire,
             onChunk: async chunk => { wsEmitted = true; return onChunk(chunk); },
             onPost, onTransportFailure: recordFailure, onResponseHeaders, onUsage, onPhase,
@@ -405,14 +421,15 @@ async function generateResponses({
           if (signal?.aborted) throw error;
           if (error?.wsFallbackable && !wsEmitted) {
             if (error.wsUnsupported) rememberUnsupported(unsupportedWsScopes, wsScope);
-            console.error('[agy-lab] Responses WebSocket unavailable; falling back to HTTP/SSE.');
+            if (!error.wsCooldown) console.error('[agy-lab] Responses WebSocket unavailable; falling back to HTTP/SSE.');
+            wsFallback = true;
             outcome = undefined;
           } else {
             throw error;
           }
         }
       }
-      if (outcome === undefined) outcome = await sendHttp(payload);
+      if (outcome === undefined) outcome = await sendHttp(payload, wsFallback);
       if (isSiwc && payload.parallel_tool_calls === false) outcome = { ...outcome, singleToolCall: true };
       for (const capability of downgraded) {
         rememberUnsupported(capability === 'summary' ? unsupportedSummaryScopes : unsupportedIncludeScopes, scope);

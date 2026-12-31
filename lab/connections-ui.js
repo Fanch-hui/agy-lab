@@ -259,25 +259,6 @@ function imageField(row) {
   return label;
 }
 
-function wsField(row) {
-  const label = document.createElement('label');
-  label.className = 'check';
-  label.title = '优先使用 Responses WebSocket（不支持时自动回退 HTTP）';
-  const box = document.createElement('input');
-  box.type = 'checkbox';
-  box.checked = row.responsesWebSocket === true;
-  box.disabled = busy;
-  box.setAttribute('aria-label', label.title);
-  box.onchange = () => runBusy('正在保存…', async () => {
-    try {
-      await api.setResponsesWebSocket(row.id, box.checked);
-      $('status').textContent = '下一次请求生效。';
-    } finally { await renderConnections(); }
-  });
-  label.append(box, 'WebSocket');
-  return label;
-}
-
 // Chooses whether a model is also listed in the conversation picker, or only as an Orchestrator role.
 function placementField(row) {
   const select = document.createElement('select');
@@ -492,7 +473,6 @@ async function renderConnections() {
     for (const speed of row.speedOptions || []) controls.append(speedField(row, speed, test));
     if (row.wireApiChoosable) controls.append(wireApiField(row));
     controls.append(placementField(row), imageField(row));
-    if (row.responsesWebSocketSupported) controls.append(wsField(row));
     controls.append(effortsField(row), contextField(row), orchestratorContextField(row), actions);
     item.append(header, controls);
     $('list').append(item);

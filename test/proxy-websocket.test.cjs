@@ -425,3 +425,38 @@ test('connects ws and wss through HTTP CONNECT, HTTPS CONNECT, SOCKS5, and PAC f
     }), error => error.stage === undefined && (error.httpStatus === 403 || error.code === 'EPROTO' || error.message.includes('CONNECT')));
   });
 });
+
+test('ProxyWebSocket closes on readableEnded at start and throws transient ECONNRESET on unwritable send', () => {
+  const { EventEmitter } = require('node:events');
+  const { ProxyWebSocket } = require('../lab/websocket-frame.cjs');
+
+  let resumed = false;
+  const endedSocket = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    readableEnded: true,
+    writable: true,
+    resume() { resumed = true; },
+    destroy() { this.destroyed = true; },
+  });
+  const wsEnded = new ProxyWebSocket(endedSocket);
+  const closes = [];
+  wsEnded.on('close', (code) => closes.push(code));
+  wsEnded._start(Buffer.alloc(0), null);
+  assert.equal(resumed, true);
+  assert.equal(wsEnded.readyState, 3);
+  assert.deepEqual(closes, [1006]);
+
+  const unwritableSocket = Object.assign(new EventEmitter(), {
+    destroyed: false,
+    readableEnded: false,
+    writable: false,
+    write() { throw new Error('must not write'); },
+    destroy() { this.destroyed = true; },
+  });
+  const wsUnwritable = new ProxyWebSocket(unwritableSocket);
+  assert.throws(
+    () => wsUnwritable.sendText('hello'),
+    error => error.code === 'ECONNRESET' && error.transientStream === true,
+  );
+  assert.equal(wsUnwritable.readyState, 3);
+});

@@ -41,7 +41,6 @@
         setOrchestratorContext: (id, tokens) => call('set-orchestrator-context', id, tokens),
         setEfforts: (id, efforts) => call('set-efforts', id, efforts),
         setWireApi: (id, value) => call('set-wire-api', id, value),
-        setResponsesWebSocket: (id, enabled) => call('set-responses-websocket', id, enabled),
         setOrchestratorOnly: (id, enabled) => call('set-orchestrator-only', id, enabled),
         setImageSupport: (id, enabled) => call('set-image-support', id, enabled),
         setSubscriptionSpeed: (id, speed, enabled) => call('set-subscription-speed', id, speed, enabled),

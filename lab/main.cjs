@@ -424,7 +424,6 @@ register('set-context', connections.setContextTokens);
 register('set-orchestrator-context', connections.setOrchestratorContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
-register('set-responses-websocket', connections.setResponsesWebSocket);
 register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-image-support', connections.setImageSupport);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
@@ -516,8 +515,6 @@ function sanitizePublicModel(row) {
     authType: row.authType,
     wireApi: row.wireApi || 'chat',
     wireApiChoosable: Boolean(row.wireApiChoosable),
-    responsesWebSocket: row.responsesWebSocket === true,
-    responsesWebSocketSupported: Boolean(row.responsesWebSocketSupported),
     contextTokens: row.contextTokens,
     orchestratorContextTokens: row.orchestratorContextTokens ?? null,
     efforts: row.efforts,
@@ -748,10 +745,6 @@ const labAdmin = {
     }
     if (args.wireApi !== undefined) {
       connections.setWireApi(id, args.wireApi);
-      updated = true;
-    }
-    if (args.responsesWebSocket !== undefined) {
-      connections.setResponsesWebSocket(id, args.responsesWebSocket);
       updated = true;
     }
     if (args.orchestratorOnly !== undefined) {

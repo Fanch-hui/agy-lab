@@ -94,6 +94,15 @@ function createWireCacheObserver() {
         (result.wire ??= []).push(attempt);
         finish = createAttemptFinish();
       },
+      transport(mode, details = {}) {
+        if (!attempt) return;
+        if (['ws-full', 'ws-incremental', 'http', 'http-fallback'].includes(mode)) attempt.transport = mode;
+        if (details.connection === 'new' || details.connection === 'reused') attempt.wsConnection = details.connection;
+        if (typeof details.cause === 'string' && /^[a-z0-9_-]{1,40}$/.test(details.cause)) attempt.wsCause = details.cause;
+        if (Number.isInteger(details.closeCode) && details.closeCode >= 1000 && details.closeCode <= 4999) {
+          attempt.wsCloseCode = details.closeCode;
+        }
+      },
       finish: settle,
       usage(counts) {
         finish?.observeUsage(counts);

@@ -166,7 +166,8 @@ async function collect(connection, request, extra = {}) {
   let posts = 0;
   let headers;
   const outcome = await generateResponses({
-    connection, request, onChunk: chunk => chunks.push(chunk),
+    connection, request, cache: { session: 'ws-test-session' },
+    onChunk: chunk => chunks.push(chunk),
     onPhase: phase => phases.push(phase),
     onUsage: (report, written) => usages.push({ report, written }),
     onTransportFailure: failure => failures.push(failure),
@@ -206,7 +207,7 @@ test('responses websocket streams text, reasoning, usage, phases, and tool calls
       }
     },
   });
-  const connection = { id: 'ws-1', baseUrl: server.baseUrl, apiKey: 'provider-key', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+  const connection = { id: 'ws-1', baseUrl: server.baseUrl, apiKey: 'provider-key', model: 'gpt-5.4', wireApi: 'responses' };
   const request = {
     systemInstruction: { parts: [{ text: 'Follow the plan.' }] },
     contents: [{ role: 'user', parts: [{ text: 'Read the sample.' }] }],
@@ -264,7 +265,7 @@ test('responses websocket reuses the connection and sends incremental previous_r
   ];
   let step = 0;
   const server = await responsesServer(t, { onRequest: (event, conn) => handlers[step++](event, conn) });
-  const connection = { id: 'ws-inc', baseUrl: server.baseUrl, apiKey: 'sk-inc', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+  const connection = { id: 'ws-inc', baseUrl: server.baseUrl, apiKey: 'sk-inc', model: 'gpt-5.4', wireApi: 'responses' };
   const cache = { key: 'agy-lab-ws-inc', session: 'sess-inc' };
   const request1 = {
     systemInstruction: { parts: [{ text: 'Follow the plan.' }] },
@@ -325,7 +326,7 @@ test('responses websocket retries previous_response_not_found once with full inp
       }
     },
   });
-  const connection = { id: 'ws-404', baseUrl: server.baseUrl, apiKey: 'sk-nf', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+  const connection = { id: 'ws-404', baseUrl: server.baseUrl, apiKey: 'sk-nf', model: 'gpt-5.4', wireApi: 'responses' };
   const cache = { key: 'agy-lab-ws-nf', session: 'sess-nf' };
   const request1 = { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
   await collect(connection, request1, { cache });
@@ -359,14 +360,14 @@ test('responses websocket falls back to HTTP SSE on 404/426 upgrade rejection, c
           ]);
         },
       });
-      const connection = { id: `ws-fb-${status}`, baseUrl: server.baseUrl, apiKey: 'sk-fb', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+      const connection = { id: `ws-fb-${status}`, baseUrl: server.baseUrl, apiKey: 'sk-fb', model: 'gpt-5.4', wireApi: 'responses' };
       const request = { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] };
       const first = await collect(connection, request);
       assert.match(first.text, /fallback/);
       assert.equal(server.wsAttempts, 1);
       assert.equal(httpBodies.length, 1);
       assert.equal(first.posts, 1, 'rejected WS upgrade must not count as a post attempt before HTTP fallback');
-      assert.ok(first.failures.some(f => f.stage === 'http_response' && f.httpStatus === status));
+      assert.equal(first.failures.length, 0, 'unsupported WS probe fallback should not pollute transport failures');
       const second = await collect(connection, request);
       assert.match(second.text, /fallback/);
       assert.equal(server.wsAttempts, 1, 'unsupported WS scope is remembered and skipped');
@@ -385,7 +386,7 @@ test('responses websocket times out on stream idle deadline and aborts dirty con
         // Never complete; client must hit idle deadline.
       },
     });
-    const connection = { id: 'ws-idle', baseUrl: server.baseUrl, apiKey: 'sk-idle', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+    const connection = { id: 'ws-idle', baseUrl: server.baseUrl, apiKey: 'sk-idle', model: 'gpt-5.4', wireApi: 'responses' };
     const chunks = [];
     await assert.rejects(collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }, {
       idleTimeoutMs: 80, streamRetries: 0, onChunk: chunk => chunks.push(chunk),
@@ -403,7 +404,7 @@ test('responses websocket times out on stream idle deadline and aborts dirty con
     const server = await responsesServer(t, {
       onRequest: () => { /* stall */ },
     });
-    const connection = { id: 'ws-abort', baseUrl: server.baseUrl, apiKey: 'sk-abort', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+    const connection = { id: 'ws-abort', baseUrl: server.baseUrl, apiKey: 'sk-abort', model: 'gpt-5.4', wireApi: 'responses' };
     const controller = new AbortController();
     setTimeout(() => controller.abort(new Error('cancelled-by-user')), 40);
     await assert.rejects(collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }, {
@@ -422,7 +423,7 @@ test('responses websocket isolates api keys and siwc accounts and clears idle so
   const server = await responsesServer(t, {
     onRequest: (event, conn) => conn.sendEvent(completed('resp_' + server.wsMessages.length, [messageItem('msg', 'ok')])),
   });
-  const makeConn = apiKey => ({ id: 'ws-iso', baseUrl: server.baseUrl, apiKey, model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true });
+  const makeConn = apiKey => ({ id: 'ws-iso', baseUrl: server.baseUrl, apiKey, model: 'gpt-5.4', wireApi: 'responses' });
   const request = { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] };
   const cache = { key: 'agy-lab-ws-iso', session: 'sess-iso' };
   await collect(makeConn('key-A'), request, { cache });
@@ -475,7 +476,7 @@ test('responses websocket downgrades rejected reasoning.summary once per scope',
       conn.sendEvent(completed('resp_ok_' + server.wsMessages.length, [messageItem('msg', 'downgraded ok')]));
     },
   });
-  const connection = { id: 'ws-cap', baseUrl: server.baseUrl, apiKey: 'sk-cap', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+  const connection = { id: 'ws-cap', baseUrl: server.baseUrl, apiKey: 'sk-cap', model: 'gpt-5.4', wireApi: 'responses' };
   const request = { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] };
   const first = await collect(connection, request, { reasoningEffort: 'high' });
   assert.match(first.text, /downgraded ok/);
@@ -511,7 +512,7 @@ test('responses websocket retries pre-output server_error, marks post-output ser
     const observeWire = createWireCacheObserver();
     const trace = { generations: 1, postAttempts: 0 };
     const wire = observeWire(trace, 'ws-wire-scope');
-    const connection = { id: 'ws-se-pre', baseUrl: server.baseUrl, apiKey: 'sk-se', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+    const connection = { id: 'ws-se-pre', baseUrl: server.baseUrl, apiKey: 'sk-se', model: 'gpt-5.4', wireApi: 'responses' };
     const result = await collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }, {
       wire,
       onPost: () => { trace.postAttempts++; wire.post(); },
@@ -542,7 +543,7 @@ test('responses websocket retries pre-output server_error, marks post-output ser
         });
       },
     });
-    const connection = { id: 'ws-se-post', baseUrl: server.baseUrl, apiKey: 'sk-se2', model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+    const connection = { id: 'ws-se-post', baseUrl: server.baseUrl, apiKey: 'sk-se2', model: 'gpt-5.4', wireApi: 'responses' };
     await assert.rejects(
       collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] }),
       error => error.transientStreamFailure === true && /code=server_error/.test(error.message),
@@ -561,7 +562,7 @@ test('HTTP fallback shares the remaining WS send budget after two dropped genera
       sseEvents(res, [{ type: 'error', error: { code: 'server_error' } }]);
     },
   });
-  const connection = { baseUrl: server.baseUrl, model: 'test', wireApi: 'responses', responsesWebSocket: true };
+  const connection = { baseUrl: server.baseUrl, model: 'test', wireApi: 'responses' };
   await assert.rejects(collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] }), /server_error/);
   assert.equal(server.wsMessages.length, 2);
   assert.equal(httpPosts, 1);
@@ -577,7 +578,7 @@ test('missing previous response cannot replay beyond the deadline', TIME_LIMIT, 
       }
     },
   });
-  const connection = { baseUrl: server.baseUrl, model: 'test', wireApi: 'responses', responsesWebSocket: true };
+  const connection = { baseUrl: server.baseUrl, model: 'test', wireApi: 'responses' };
   const contents = [{ role: 'user', parts: [{ text: 'Hello' }] }];
   await collect(connection, { contents });
   contents.push({ role: 'model', parts: [{ text: 'Hi' }] }, { role: 'user', parts: [{ text: 'Next' }] });
@@ -609,9 +610,9 @@ test('idle Responses sockets allow CLI exit but keep a reused request alive', TI
   const run = require('node:util').promisify(require('node:child_process').execFile);
   const script = `
     const { generateResponses } = require(process.argv[1]);
-    const connection = { baseUrl: process.argv[2], model: 'test', wireApi: 'responses', responsesWebSocket: true };
+    const connection = { baseUrl: process.argv[2], model: 'test', wireApi: 'responses' };
     const request = { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
-    const send = () => generateResponses({ connection, request, onChunk() {} });
+    const send = () => generateResponses({ connection, request, cache: { session: 'cli-exit' }, onChunk() {} });
     send().then(send).then(() => console.log('complete'));
   `;
   const { stdout } = await run(process.execPath, [
@@ -631,7 +632,7 @@ test('Responses does not downgrade and resend after WebSocket output', TIME_LIMI
       } });
     },
   });
-  const connection = { baseUrl: server.baseUrl, model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+  const connection = { baseUrl: server.baseUrl, model: 'gpt-5.4', wireApi: 'responses' };
   const request = { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
   const chunks = [];
   await assert.rejects(collect(connection, request, {
@@ -639,4 +640,230 @@ test('Responses does not downgrade and resend after WebSocket output', TIME_LIMI
   }), error => error.httpStatus === 400);
   assert.equal(chunks.length, 1);
   assert.equal(server.wsMessages.length, 1);
+});
+
+test('responses websocket terminates immediately on response.cancelled without waiting for idle timeout', TIME_LIMIT, async t => {
+  const server = await responsesServer(t, {
+    onRequest: (_event, conn) => {
+      conn.sendEvent({ type: 'response.created', response: { id: 'resp_cancel', status: 'in_progress' } });
+      conn.sendEvent({ type: 'response.cancelled', response: { id: 'resp_cancel', status: 'cancelled' } });
+    },
+  });
+  const connection = { baseUrl: server.baseUrl, model: 'gpt-5.4', wireApi: 'responses' };
+  await assert.rejects(
+    collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] }, { idleTimeoutMs: 60_000 }),
+    error => /did not complete: cancelled/.test(error.message) && /last_event=response\.cancelled/.test(error.message),
+  );
+  assert.equal(server.wsMessages.length, 1);
+});
+
+test('responses websocket pool evicts closed idle sockets and retries unwritable sockets', TIME_LIMIT, async () => {
+  const { EventEmitter } = require('node:events');
+  const pool = createResponsesWsPool({ maxSockets: 1 });
+  const closed = [];
+  const makeWs = name => Object.assign(new EventEmitter(), {
+    name,
+    readyState: 1,
+    socket: { destroyed: false, readableEnded: false, writable: true, ref() {}, unref() {} },
+    close() { this.readyState = 3; closed.push(name); this.emit('close', 1000, ''); },
+    terminate() { this.readyState = 3; closed.push(name); this.emit('close', 1006, ''); },
+  });
+  const first = await pool.acquire('k1', async () => makeWs('first'));
+  pool.release(first, { reusable: true });
+  first.ws.readyState = 3;
+  first.ws.emit('close', 1006, '');
+  const second = await pool.acquire('k2', async () => makeWs('second'));
+  pool.release(second, { reusable: true });
+  assert.deepEqual(closed, [], 'already-closed idle socket should be evicted without closing healthy sockets');
+  second.ws.socket.writable = false;
+  const third = await pool.acquire('k2', async () => makeWs('third'));
+  assert.equal(third.ws.name, 'third');
+  pool.release(third, { reusable: false });
+  pool.resetIdle();
+});
+
+test('responses websocket heartbeat, pre-reuse probe, and dual-clock rotation recover dead or aged sockets', TIME_LIMIT, async () => {
+  const { EventEmitter } = require('node:events');
+  const { socketAge, probeWsSocket, startWsHeartbeat } = require('../lab/responses-ws-health.cjs');
+
+  let wall = 1_000_000;
+  let mono = 10_000;
+  const pool = createResponsesWsPool({
+    maxAgeMs: 50 * 60_000,
+    hardAgeMs: 60 * 60_000,
+    probeIdleMs: 30_000,
+    pongTimeoutMs: 40,
+    pingIntervalMs: 25,
+    now: () => wall,
+    monoNow: () => mono,
+  });
+
+  const makeMockWs = (name, { answerPong = true } = {}) => {
+    const ws = Object.assign(new EventEmitter(), {
+      name,
+      readyState: 1,
+      pings: 0,
+      socket: { destroyed: false, readableEnded: false, writable: true, ref() {}, unref() {} },
+      ping() {
+        this.pings++;
+        if (answerPong) setImmediate(() => this.emit('pong'));
+      },
+      close() { this.readyState = 3; this.emit('close', 1000, ''); },
+      terminate() { this.readyState = 3; this.emit('close', 1006, ''); },
+    });
+    return ws;
+  };
+
+  // Pre-reuse probe succeeds after idle > 30s when pong arrives.
+  const first = await pool.acquire('k1', async () => makeMockWs('ws-1', { answerPong: true }), { enableHeartbeat: true });
+  pool.release(first, { reusable: true });
+  wall += 35_000;
+  mono += 35_000;
+  const reused = await pool.acquire('k1', async () => makeMockWs('ws-unused'), { enableHeartbeat: true });
+  assert.equal(reused.ws.name, 'ws-1');
+  assert.equal(reused.acquisition.state, 'reused');
+  assert.ok(reused.ws.pings >= 1);
+
+  // Silent blackhole (no pong) fails probe and opens a fresh socket.
+  reused.ws.ping = function () { this.pings++; };
+  pool.release(reused, { reusable: true });
+  wall += 35_000;
+  mono += 35_000;
+  const replaced = await pool.acquire('k1', async () => makeMockWs('ws-2', { answerPong: true }), { enableHeartbeat: true });
+  assert.equal(replaced.ws.name, 'ws-2');
+  assert.equal(replaced.acquisition.cause, 'health-check-failed');
+
+  // Dual-clock age detects sleep/clock skew and 50-minute planned rotation.
+  wall += 51 * 60_000;
+  const age = socketAge(replaced, { now: () => wall, monoNow: () => mono });
+  assert.equal(age.skewed, true);
+  assert.ok(age.effectiveAge >= 50 * 60_000);
+  pool.release(replaced, { reusable: true });
+  assert.equal(replaced.ws.readyState, 3, 'aged socket must retire at response boundary');
+
+  // Direct heartbeat and probe helpers terminate blackholed sockets promptly.
+  const deadWs = makeMockWs('dead', { answerPong: false });
+  assert.equal(await probeWsSocket(deadWs, 30), false);
+  let unhealthy = false;
+  const stop = startWsHeartbeat(deadWs, { intervalMs: 15, pongTimeoutMs: 25, onUnhealthy: () => { unhealthy = true; } });
+  await new Promise(resolve => setTimeout(resolve, 90));
+  stop();
+  assert.equal(unhealthy, true);
+  pool.resetIdle();
+});
+
+test('responses websocket cooldown skips repeated handshakes, allows single prober, and resets on idle clear', TIME_LIMIT, async () => {
+  const { createWsCooldown } = require('../lab/responses-ws-health.cjs');
+  let now = 1000;
+  const cooldown = createWsCooldown({ baseMs: 30_000, maxMs: 300_000, now: () => now });
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: true, probing: false });
+  cooldown.recordFailure('s1');
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: false, probing: false });
+  now += 30_000;
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: true, probing: true });
+  // While one prober is active, concurrent callers fall back to HTTP.
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: false, probing: false });
+  cooldown.recordFailure('s1');
+  now += 59_000;
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: false, probing: false });
+  now += 1_000;
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: true, probing: true });
+  cooldown.recordSuccess('s1');
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: true, probing: false });
+  cooldown.recordFailure('s1');
+  cooldown.resetAll();
+  assert.deepEqual(cooldown.tryEnter('s1'), { allowed: true, probing: false });
+});
+
+test('responses websocket recovers websocket_connection_limit_reached before output and records wire transport', TIME_LIMIT, async t => {
+  let attempt = 0;
+  const server = await responsesServer(t, {
+    onRequest: (_event, conn) => {
+      attempt++;
+      if (attempt === 1) {
+        conn.sendEvent({
+          type: 'error',
+          status: 400,
+          error: { code: 'websocket_connection_limit_reached', message: 'Connection duration limit reached.' },
+        });
+        return;
+      }
+      conn.sendEvent(completed('resp_limit_ok', [messageItem('m1', 'Recovered after limit')]));
+    },
+  });
+  const observeWire = createWireCacheObserver();
+  const trace = { generations: 1, postAttempts: 0 };
+  const wire = observeWire(trace, 'ws-limit-scope');
+  const connection = { id: 'ws-limit', baseUrl: server.baseUrl, apiKey: 'sk-lim', model: 'gpt-5.4', wireApi: 'responses' };
+  let text = '';
+  await collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] }, {
+    wire,
+    onPost: () => { trace.postAttempts++; wire.post(); },
+    onChunk: chunk => {
+      wire.chunk(chunk);
+      for (const part of chunk.candidates?.[0]?.content?.parts || []) {
+        if (!part.thought && part.text) text += part.text;
+      }
+    },
+    onUsage: report => { wire.usage(report); },
+  });
+  wire.finish();
+  assert.equal(attempt, 2);
+  assert.equal(server.wsConnections.length, 2);
+  assert.match(text, /Recovered after limit/);
+  assert.equal(trace.wire[0].transport, 'ws-full');
+  assert.equal(trace.wire[1].transport, 'ws-full');
+  assert.equal(trace.wire[1].wsConnection, 'new');
+});
+
+test('independent calls without cache.session bypass WebSocket and go straight to HTTP', TIME_LIMIT, async t => {
+  let httpCalls = 0;
+  const server = await responsesServer(t, {
+    onRequest: () => { throw new Error('WebSocket should not be used without session'); },
+    httpHandler: (_req, res) => {
+      httpCalls++;
+      sseEvents(res, [completed('resp_http', [messageItem('m', 'HTTP direct')])]);
+    },
+  });
+  const connection = { id: 'ws-nosess', baseUrl: server.baseUrl, apiKey: 'sk-ns', model: 'gpt-5.4', wireApi: 'responses' };
+  const result = await collect(connection, { contents: [{ role: 'user', parts: [{ text: 'Title?' }] }] }, {
+    cache: { key: 'agy-lab-no-session', session: undefined },
+  });
+  assert.equal(httpCalls, 1);
+  assert.equal(server.wsConnections.length, 0);
+  assert.match(result.text, /HTTP direct/);
+});
+
+test('SIWC token rotation retires stale idle sockets and frame stream enforces queued byte limit', TIME_LIMIT, async t => {
+  const { createWsFrameStream, poolGroupFor, poolKeyFor } = require('../lab/responses-ws-state.cjs');
+  const { createIdleDeadline } = require('../lab/provider-transport.cjs');
+  const { EventEmitter } = require('node:events');
+
+  const pool = createResponsesWsPool();
+  const closed = [];
+  const makeWs = tok => Object.assign(new EventEmitter(), {
+    tok, readyState: 1,
+    socket: { destroyed: false, readableEnded: false, writable: true, ref() {}, unref() {} },
+    close() { this.readyState = 3; closed.push(tok); this.emit('close', 1000, ''); },
+    terminate() { this.readyState = 3; closed.push(tok); this.emit('close', 1006, ''); },
+  });
+  const baseConn = { authType: 'siwc', siwcAccountId: 'acct-rot', model: 'gpt-5.4' };
+  const group = poolGroupFor(baseConn, 'wss://api.openai.com/v1/responses', 'sess-1');
+  const k1 = poolKeyFor({ ...baseConn, apiKey: 'tok-1' }, 'wss://api.openai.com/v1/responses', 'sess-1');
+  const k2 = poolKeyFor({ ...baseConn, apiKey: 'tok-2' }, 'wss://api.openai.com/v1/responses', 'sess-1');
+  const e1 = await pool.acquire(k1, async () => makeWs('tok-1'), { group });
+  pool.release(e1, { reusable: true });
+  const e2 = await pool.acquire(k2, async () => makeWs('tok-2'), { group });
+  assert.deepEqual(closed, ['tok-1'], 'token rotation should immediately close stale idle socket');
+  pool.release(e2, { reusable: false });
+
+  // Frame stream byte buffer cap prevents unbounded memory growth.
+  const ws = makeWs('cap');
+  const stream = createWsFrameStream(ws, { signal: undefined, providerIdle: createIdleDeadline(5000), idleTimeoutMs: 5000, maxQueuedBytes: 32 });
+  ws.emit('message', 'x'.repeat(40), false);
+  ws.emit('message', 'late frame', false);
+  await assert.rejects(async () => {
+    for await (const _frame of stream) assert.fail('must not emit frames after overflow');
+  }, error => error.code === 'EPROTO' && /buffer exceeded/i.test(error.message));
+  t.after(() => pool.resetIdle());
 });

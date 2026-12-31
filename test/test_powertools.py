@@ -119,6 +119,7 @@ class PowertoolsIntegrationTest(unittest.TestCase):
         bundle_base.patch_preload_lab(app_root)
         once = preload.read_text(encoding="utf-8")
         self.assertIn("__agyLabBridge", once)
+        self.assertNotIn("set-responses-websocket", once)
         self.assertIn("isLoopbackHttps", once)
         self.assertIn("show-cloud-inventory", once)
         self.assertIn("model-idle", once)

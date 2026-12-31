@@ -35,6 +35,7 @@ class ProxyWebSocket extends EventEmitter {
   _start(head, earlyError) {
     if (this._started) return;
     this._started = true;
+    if (this._state === CLOSED) return;
     this.socket.on('data', chunk => this._onData(chunk));
     this.socket.on('end', () => this._onSocketClose());
     this.socket.on('close', () => this._onSocketClose());
@@ -42,7 +43,7 @@ class ProxyWebSocket extends EventEmitter {
     this.socket.resume();
     if (earlyError) this._onSocketError(earlyError);
     if (head && head.length) this._onData(head);
-    if (this.socket.destroyed) this._onSocketClose();
+    if (this.socket.destroyed || this.socket.readableEnded) this._onSocketClose();
   }
 
   _writeFrame(opcode, payload) {
@@ -77,8 +78,13 @@ class ProxyWebSocket extends EventEmitter {
   }
 
   _sendData(opcode, payload) {
-    if (this._state !== OPEN) throw new Error('WebSocket is not open');
-    this._writeFrame(opcode, payload);
+    if (this._state !== OPEN) {
+      throw Object.assign(new Error('WebSocket is not open'), { code: 'ECONNRESET', transientStream: true });
+    }
+    if (!this._writeFrame(opcode, payload)) {
+      this._onSocketClose(1006, '');
+      throw Object.assign(new Error('WebSocket socket is not writable'), { code: 'ECONNRESET', transientStream: true });
+    }
   }
 
   sendText(text) {

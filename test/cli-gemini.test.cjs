@@ -21,6 +21,7 @@ async function fixture(context, {
 } = {}) {
   const calls = [];
   const provider = await listen(async (request, response) => {
+    if (request.headers.upgrade === 'websocket') return response.writeHead(426).end();
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     calls.push({ headers: request.headers, body: JSON.parse(Buffer.concat(chunks)) });

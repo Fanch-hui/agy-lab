@@ -510,6 +510,7 @@ async function nativeFixture(context, providerReplies, siwc = false, stability =
   });
   const provider = [];
   const providerServer = http.createServer(async (request, response) => {
+    if (request.headers.upgrade === 'websocket') return response.writeHead(426).end();
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     provider.push({ method: request.method, headers: request.headers, payload: JSON.parse(Buffer.concat(chunks)) });

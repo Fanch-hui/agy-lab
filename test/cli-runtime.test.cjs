@@ -35,7 +35,10 @@ function localFixture(t) {
 }
 
 async function serve(handler) {
-  const server = http.createServer(handler);
+  const server = http.createServer((req, res) => {
+    if (req.headers.upgrade === 'websocket') return res.writeHead(426).end();
+    return handler(req, res);
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return {

@@ -28,10 +28,26 @@ function interceptUpstream(mock, request) {
 
 function mockUpstream(t, reply) {
   directForTest(t);
-  return interceptUpstream(t.mock, (url, options, callback) => {
+  const calls = t.mock.fn(reply);
+  interceptUpstream(t.mock, (url, options, callback) => {
     const request = new EventEmitter();
+    request.destroy = () => {};
+    const upgrade = Object.entries(options?.headers || {})
+      .some(([k, v]) => k.toLowerCase() === 'upgrade' && String(v).toLowerCase() === 'websocket');
+    if (upgrade) {
+      request.end = () => {
+        Promise.resolve().then(() => {
+          const incoming = Readable.from([]);
+          incoming.statusCode = 426;
+          incoming.statusMessage = 'Upgrade Required';
+          incoming.rawHeaders = [];
+          request.emit('response', incoming);
+        });
+      };
+      return request;
+    }
     request.end = body => {
-      Promise.resolve().then(() => reply(url.href, { ...options, body: body?.toString() }))
+      Promise.resolve().then(() => calls(url.href, { ...options, body: body?.toString() }))
         .then(response => {
           const incoming = response.body ? Readable.fromWeb(response.body) : Readable.from([]);
           incoming.statusCode = response.status;
@@ -42,6 +58,7 @@ function mockUpstream(t, reply) {
     };
     return request;
   });
+  return calls;
 }
 
 function redirectUpstream(mock, toLoopback) {

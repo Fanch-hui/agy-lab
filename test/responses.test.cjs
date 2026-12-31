@@ -6,6 +6,20 @@ const http = require('node:http');
 const { mockUpstream } = require('./helpers/upstream-http.cjs');
 const { generateResponses, requestFor } = require('../lab/responses.cjs');
 
+test('OpenCode per-request affinity does not trigger a sessionless WebSocket handshake', async t => {
+  const https = require('node:https');
+  mockUpstream(t, (_url, { headers }) => {
+    assert.match(headers['x-opencode-session'], /^agy-lab-/);
+    assert.equal(headers['x-session-affinity'], headers['x-opencode-session']);
+    return responsesSse([{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }]);
+  });
+  await generateResponses({
+    connection: { baseUrl: 'https://opencode.ai/zen/v1', wireApi: 'responses', model: 'sessionless' },
+    request: {}, onChunk() {},
+  });
+  assert.equal(https.request.mock.callCount(), 1);
+});
+
 test('requests API Fast in Responses without changing headers or Standard', async context => {
   const cases = [
     [{ baseUrl: 'https://api.openai.com/v1', model: 'gpt-5.4' }, 'fast', 'priority'],
@@ -1463,4 +1477,69 @@ test('does not remove subscription summaries for a different rejected capability
   const connection = { authType: 'siwc', siwcAccountId: 'unsupported-tool', model: 'gpt-5' };
   await assert.rejects(generateResponses({ connection, request: {}, reasoningEffort: 'high', onChunk() {} }), /Unsupported tool/);
   assert.equal(posts, 1);
+});
+
+test('ignores empty deltas before output and separates multi-paragraph reasoning summaries with done recovery', async context => {
+  let posts = 0;
+  const url = await serverFor((req, response) => {
+    req.resume();
+    posts++;
+    if (posts === 1) {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write(`data: ${JSON.stringify({ type: 'response.output_text.delta', delta: '', output_index: 0, content_index: 0 })}\n\n`);
+      response.write(`data: ${JSON.stringify({ type: 'response.reasoning_summary_text.delta', delta: '', output_index: 0, summary_index: 0 })}\n\n`);
+      response.socket.destroy();
+      return;
+    }
+    sendEvents(response, [
+      { type: 'response.reasoning_summary_text.delta', delta: 'First thought', output_index: 0, summary_index: 0 },
+      { type: 'response.reasoning_summary_text.done', text: 'First thought extended', output_index: 0, summary_index: 0 },
+      { type: 'response.reasoning_summary_text.delta', delta: 'Second thought', output_index: 0, summary_index: 1 },
+      { type: 'response.reasoning_summary_part.done', output_index: 0, summary_index: 2, part: { type: 'summary_text', text: 'Third via done' } },
+      { type: 'response.output_text.delta', delta: 'Final answer', output_index: 1, content_index: 0 },
+      { type: 'response.completed', response: {
+        status: 'completed',
+        output: [
+          { type: 'reasoning', summary: [
+            { type: 'summary_text', text: 'First thought extended' },
+            { type: 'summary_text', text: 'Second thought' },
+            { type: 'summary_text', text: 'Third via done' },
+          ] },
+          { type: 'message', content: [{ type: 'output_text', text: 'Final answer' }] },
+        ],
+      } },
+    ]);
+  }, context);
+
+  const chunks = [];
+  await generateResponses({
+    connection: { baseUrl: url, model: 'gpt-5.4', wireApi: 'responses' },
+    request: { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] },
+    streamRetryDelay: 1,
+    onChunk: chunk => chunks.push(chunk),
+  });
+  assert.equal(posts, 2, 'empty deltas must not count as emitted output blocking retry');
+  const thoughts = chunks.flatMap(c => c.candidates?.[0]?.content?.parts || []).filter(p => p.thought).map(p => p.text).join('');
+  const visible = chunks.flatMap(c => c.candidates?.[0]?.content?.parts || []).filter(p => !p.thought && p.text).map(p => p.text).join('');
+  assert.equal(thoughts, 'First thought extended\n\nSecond thought\n\nThird via done');
+  assert.equal(visible, 'Final answer');
+});
+
+test('normalizes invalid historical tool call IDs consistently across function_call and function_call_output', () => {
+  const longBadId = 'call_with|pipe:and.dots_' + 'x'.repeat(80);
+  const request = {
+    contents: [
+      { role: 'user', parts: [{ text: 'Check file' }] },
+      { role: 'model', parts: [{ functionCall: { id: longBadId, name: 'read_file', args: { path: 'a.js' } } }] },
+      { role: 'model', parts: [{ functionResponse: { id: longBadId, name: 'read_file', response: { ok: true } } }] },
+      { role: 'user', parts: [{ text: 'Continue' }] },
+    ],
+  };
+  const payload = requestFor({ authType: 'siwc', model: 'gpt-5.4' }, request, 'medium');
+  const call = payload.input.find(item => item.type === 'function_call');
+  const output = payload.input.find(item => item.type === 'function_call_output');
+  assert.ok(call && output);
+  assert.match(call.call_id, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.equal(output.call_id, call.call_id);
+  assert.notEqual(call.call_id, longBadId);
 });

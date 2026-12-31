@@ -22,7 +22,7 @@ const MESSAGE_DONE_EVENTS = new Set([
 // Reports may be shared. Record protocol names only, never an arbitrary upstream string.
 const REPORTABLE_EVENTS = new Set([
   ...DELTA_TYPES.keys(), 'error', 'response.created', 'response.queued', 'response.in_progress',
-  'response.completed', 'response.incomplete', 'response.failed',
+  'response.completed', 'response.incomplete', 'response.failed', 'response.cancelled',
   'response.output_item.added', 'response.content_part.added', ...MESSAGE_DONE_EVENTS,
   'response.reasoning_summary_part.added', 'response.reasoning_summary_part.done',
   'response.reasoning_summary_text.done', 'response.reasoning_text.done',
@@ -371,11 +371,76 @@ function emitPhase(type, event, onPhase) {
   }
 }
 
-async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank) {
+function createReasoningSummaryTracker() {
+  const byOutput = new Map();
+  const stateFor = outputIndex => {
+    const outputKey = Number.isInteger(outputIndex) ? outputIndex : 'default';
+    let state = byOutput.get(outputKey);
+    if (!state) {
+      state = { lastIndex: undefined, parts: new Map() };
+      byOutput.set(outputKey, state);
+    }
+    return state;
+  };
+  return {
+    consumeDelta(outputIndex, summaryIndex, delta) {
+      if (!delta) return '';
+      const state = stateFor(outputIndex);
+      const index = Number.isInteger(summaryIndex) ? summaryIndex : 0;
+      const prev = state.parts.get(index) || '';
+      const needsSeparator = !prev && state.lastIndex !== undefined && state.lastIndex !== index;
+      state.parts.set(index, prev + delta);
+      state.lastIndex = index;
+      return needsSeparator ? `\n\n${delta}` : delta;
+    },
+    consumeDone(outputIndex, summaryIndex, text) {
+      if (typeof text !== 'string' || !text.length) return '';
+      const state = stateFor(outputIndex);
+      const index = Number.isInteger(summaryIndex) ? summaryIndex : 0;
+      const prev = state.parts.get(index) || '';
+      if (!prev) {
+        const needsSeparator = state.lastIndex !== undefined && state.lastIndex !== index;
+        state.parts.set(index, text);
+        state.lastIndex = index;
+        return needsSeparator ? `\n\n${text}` : text;
+      }
+      if (text.length > prev.length && text.startsWith(prev)) {
+        const tail = text.slice(prev.length);
+        state.parts.set(index, text);
+        state.lastIndex = index;
+        return tail;
+      }
+      return '';
+    },
+    hasEmitted(outputIndex) {
+      const outputKey = Number.isInteger(outputIndex) ? outputIndex : 'default';
+      return byOutput.get(outputKey)?.lastIndex !== undefined;
+    },
+  };
+}
+
+async function emitSummaryDone(type, event, onChunk, streamed, summaryTracker) {
+  let text;
+  if (type === 'response.reasoning_summary_text.done') text = event.text;
+  else if (type === 'response.reasoning_summary_part.done' && event.part?.type === 'summary_text') text = event.part.text;
+  if (typeof text !== 'string' || !text.length) return;
+  const outputIndex = event.output_index;
+  const summaryIndex = event.summary_index;
+  const emitText = summaryTracker.consumeDone(outputIndex, summaryIndex, text);
+  const key = partKey('summary_text', outputIndex, summaryIndex);
+  streamed.add(key);
+  if (emitText) await onChunk(responseChunk([{ text: emitText, thought: true }]));
+}
+
+async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank, summaryTracker) {
   const kind = DELTA_TYPES.get(type);
   if (!kind || (openai && kind === 'reasoning_text')) return;
   const part = textPart(kind, event.delta);
+  if (!part.text.length) return;
   const index = kind === 'summary_text' ? event.summary_index : event.content_index;
+  if (kind === 'summary_text' && summaryTracker) {
+    part.text = summaryTracker.consumeDelta(event.output_index, index, part.text);
+  }
   const visible = isVisibleText(part);
   const key = partKey(kind, event.output_index, index);
   if (part.thought ? part.text : visible) {
@@ -394,6 +459,7 @@ async function readResponsesFrames(frames, response, onChunk, options) {
   const streamed = new Set();
   const streamedBlank = new Map();
   const done = new Map();
+  const summaryTracker = createReasoningSummaryTracker();
   const outputDiagnostics = responseOutputDiagnostics();
   const observeUsage = usageTracker(options.onUsage);
   const hasResponseProgress = responseProgressTracker();
@@ -418,11 +484,11 @@ async function readResponsesFrames(frames, response, onChunk, options) {
       const event = parseFrame(frame);
       const type = event.type ?? frame.event ?? (event.error ? 'error' : undefined);
       const snapshot = event.response ?? event;
-      if (format === 'JSON' || event.response || type === 'response.completed' || type === 'response.incomplete') {
+      const isTerminalEvent = type === 'response.completed' || type === 'response.incomplete' || type === 'response.cancelled';
+      if (format === 'JSON' || event.response || isTerminalEvent) {
         meta.observe(snapshot);
       }
-      options.wire?.responseUsage(snapshot.usage,
-        format === 'JSON' || type === 'response.completed' || type === 'response.incomplete');
+      options.wire?.responseUsage(snapshot.usage, format === 'JSON' || isTerminalEvent);
       const report = observeUsage(snapshot.usage);
       usage = report ?? usage;
       if (hasResponseProgress(type, event) || report?.outputAdvanced) options.providerIdle?.progress();
@@ -447,13 +513,14 @@ async function readResponsesFrames(frames, response, onChunk, options) {
         if (transientProviderError) error.transientStream = true;
         throw error;
       }
-      if (format === 'JSON' || type === 'response.completed' || type === 'response.incomplete') {
+      if (format === 'JSON' || isTerminalEvent) {
         if ((format === 'JSON' || snapshot.output != null) && !Array.isArray(snapshot.output)) {
           throw new Error('The model provider returned a response without a valid output list');
         }
         // A valid terminal snapshot is authoritative even if the transport stays open or drops next.
         const recovered = type === 'response.completed' && tools?.recover(snapshot, event);
-        const terminal = recovered ? { ...snapshot, output: recovered } : snapshot;
+        const terminal = recovered ? { ...snapshot, output: recovered }
+          : (type === 'response.cancelled' && snapshot.status == null ? { ...snapshot, status: 'cancelled' } : snapshot);
         completedOutput = terminal.output;
         const outcome = await emitCompleted(terminal, emit, options, {
           streamed, streamedBlank, done, hasText, usage, evidence: outputDiagnostics.evidence(),
@@ -470,7 +537,10 @@ async function readResponsesFrames(frames, response, onChunk, options) {
       outputDiagnostics.observe(type, event);
       emitPhase(type, event, options.onPhase);
       if (!hasText && MESSAGE_DONE_EVENTS.has(type)) recordDoneText(type, event, done);
-      if (await emitDelta(type, event, emit, openai, streamed, streamedBlank) && !hasText) {
+      if (type === 'response.reasoning_summary_text.done' || type === 'response.reasoning_summary_part.done') {
+        await emitSummaryDone(type, event, emit, streamed, summaryTracker);
+      }
+      if (await emitDelta(type, event, emit, openai, streamed, streamedBlank, summaryTracker) && !hasText) {
         hasText = true;
         done.clear();
       }
