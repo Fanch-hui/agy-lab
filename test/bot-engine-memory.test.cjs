@@ -46,6 +46,15 @@ function saveMemory(engine, input, windowKey = 'w1') {
   return engine.memoryCommit({ draftId: prepared.draftId, windowKey, operationId: `op-${Date.now()}-${Math.random()}` });
 }
 
+async function authorizeSend(engine, args, choice = 'session') {
+  const first = await engine.sendMessage(args);
+  if (!first.needsAuthorization) return first;
+  assert.ok(first.challenge);
+  return engine.sendMessage({
+    ...args, requestId: first.requestId, recipientChallenge: first.challenge, recipientChoice: choice,
+  });
+}
+
 test('project and personal memories enter real model requests in scope, with project overrides and no remote leak', t => {
   const dir = tempDir(t);
   const requests = [];
@@ -62,7 +71,7 @@ test('project and personal memories enter real model requests in scope, with pro
   assert.equal(preview.memoryEntries.some(item => item.content === '本项目回归用分身三'), true);
   assert.equal(preview.memoryEntries.some(item => item.content === '用中文回答我'), false, 'project topic overrides identical personal topic');
 
-  return engine.sendMessage({ text: '继续回归' }).then(async () => {
+  return authorizeSend(engine, { text: '继续回归' }).then(async () => {
     const text = requests[0].contents.at(-1).parts[0].text;
     assert.match(text, /已确认的长期记忆/);
     assert.match(text, /本项目用英文回答/);
@@ -88,7 +97,7 @@ test('forgetting a memory removes it from later requests and blocks its source t
   const dir = tempDir(t);
   const requests = [];
   const engine = makeEngine(t, dir, { requests });
-  await engine.sendMessage({ text: '记住：本次只测试不发布 alpha-marker' });
+  await engine.sendMessage({ text: '本次只测试不发布 alpha-marker，请核对' });
   const source = engine.getState().messages.find(message => message.role === 'user' && message.text.includes('alpha-marker'));
   assert.ok(source?.messageId);
   const saved = saveMemory(engine, {

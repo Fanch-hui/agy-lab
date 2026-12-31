@@ -7,6 +7,7 @@ const REMOTE_ALLOWED_TOOLS = new Set([
   'job_report', 'manage_task', 'list_clones', 'list_projects', 'get_quota_overview', 'dispatch_task', 'list_tasks',
   'get_task_progress', 'handoff_task', 'sync_history', 'launch_clone', 'stop_clone',
   'get_lab_settings', 'list_models', 'sync_clone_config', 'get_powertools_settings', 'get_recent_errors',
+  'read_tool_result',
 ]);
 
 const CLONE_ONLY_TOOLS = new Set([
@@ -300,6 +301,18 @@ const TOOL_DECLARATIONS = [
         action: { type: 'string', enum: ['check_updates', 'refresh_proxy', 'open_config_dir', 'export_errors'] },
       },
       required: ['action'],
+    },
+  },
+  {
+    name: 'read_tool_result',
+    description: 'Read another page of a large tool result previously returned with _resultId. Only works within the same conversation scope.',
+    parametersJsonSchema: {
+      type: 'object',
+      properties: {
+        resultId: { type: 'string' },
+        offset: { type: 'integer', minimum: 0 },
+      },
+      required: ['resultId'],
     },
   },
 ];

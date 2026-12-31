@@ -1,7 +1,6 @@
 'use strict';
 
-// Master Bot engine: multi-turn LLM tool-calling loop, persistent config/history,
-// live streaming/abort, and proactive monitoring for task completion & quota alerts.
+// Master Bot engine: request lifecycle, per-window sessions, memory commands, and model/tool orchestration.
 // Pure Node module: no Electron or CLI imports.
 const crypto = require('node:crypto');
 const path = require('node:path');
@@ -9,67 +8,65 @@ const { DEFAULT_CONFIG, SYSTEM_INSTRUCTION, runSlashCommand } = require('./bot-c
 const { createDesktopRequestTracker } = require('./bot-request.cjs');
 const { iconDetailsFor } = require('./native-model-icons.cjs');
 const {
-  HISTORY_FILE,
-  writeJsonAtomic,
-  readJson,
-  sanitizeText,
-  formatArgsSummary,
-  compactToolTrace,
-  createBotHistoryStore,
+  HISTORY_FILE, writeJsonAtomic, readJson, sanitizeText, compactToolTrace,
 } = require('./bot-history.cjs');
 const { createBotHistoryFacade } = require('./bot-history-storage.cjs');
 const { createBotMemoryService } = require('./bot-memory.cjs');
-const { assembleMessageList, shrinkToolResults, inputBudget, estimateTokens } = require('./bot-context.cjs');
+const { createTemporarySessionStore } = require('./bot-temp-sessions.cjs');
+const { createToolResultStore } = require('./bot-tool-results.cjs');
+const { createBotRequestStore } = require('./bot-request-store.cjs');
+const { createUsageStore } = require('./bot-usage.cjs');
+const { createSessionRegistry, normalizeWindowKey } = require('./bot-sessions.cjs');
+const { createBotGeneration, isAbortError, stoppedReply } = require('./bot-generation.cjs');
+const { isMemoryCommand, runMemoryCommand } = require('./bot-memory-commands.cjs');
+const { assembleMessageList, fitContents, inputBudget, estimateTokens } = require('./bot-context.cjs');
 
 const CONFIG_FILE = 'bot-config.json';
 const MAX_EVENTS = 50;
 const QUOTA_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
 const MONITOR_INTERVAL_MS = 15_000;
-const MAX_CONTEXT_TURNS = 12;
-const MAX_CONTEXT_CHARS = 16_000;
+const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+const RECIPIENT_CHOICES = new Set(['once', 'session', 'cancel']);
 
-function buildContextContents(priorMessages, currentText) {
-  const selected = [];
-  let totalChars = 0;
-  for (let i = (priorMessages || []).length - 1; i >= 0 && selected.length < MAX_CONTEXT_TURNS; i--) {
-    const msg = priorMessages[i];
-    const text = typeof msg?.text === 'string' ? msg.text.trim() : '';
-    if (!text) continue;
-    if (totalChars + text.length > MAX_CONTEXT_CHARS) break;
-    selected.push({ role: msg.role === 'assistant' ? 'model' : 'user', text });
-    totalChars += text.length;
-  }
-  selected.reverse();
-  while (selected.length && selected[0].role === 'model') selected.shift();
-  selected.push({ role: 'user', text: currentText });
-  const merged = [];
-  for (const item of selected) {
-    const last = merged.at(-1);
-    if (last && last.role === item.role) last.text += `\n\n${item.text}`;
-    else merged.push({ role: item.role, text: item.text });
-  }
-  return merged.map(item => ({ role: item.role, parts: [{ text: item.text }] }));
+function digest(...parts) {
+  return crypto.createHash('sha256').update(parts.map(value => String(value ?? '')).join('\u0000')).digest('hex').slice(0, 24);
 }
 
-function isAbortError(error, signal) {
-  return Boolean(signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR');
+function recipientHashOf(connection) {
+  return digest(
+    'bot-recipient', connection?.id || connection?.connectionId || '', connection?.authType || 'api',
+    connection?.siwcAccountId || '', connection?.baseUrl || '', connection?.wireApi || '',
+  );
+}
+
+function cacheFor(connection, recipientHash, scopeKey, isolated) {
+  if (isolated) return undefined;
+  const modelKey = digest('bot-cache-model', recipientHash, connection?.model || '', connection?.wireApi || '', connection?.authType || 'api');
+  return {
+    session: `agy-bot-${digest('bot-cache-session', modelKey, scopeKey)}`,
+    key: `agy-bot-${digest('bot-cache-key', modelKey, scopeKey)}`,
+  };
 }
 
 function createBotEngine({
-  masterDir,
-  botTools,
-  listConnections = null,
-  resolveConnection = null,
-  generateFn = null,
+  masterDir, botTools, listConnections = null, resolveConnection = null, generateFn = null,
 } = {}) {
   const configFile = path.join(masterDir, CONFIG_FILE);
-  const historyFile = path.join(masterDir, HISTORY_FILE);
   const historyStore = createBotHistoryFacade({ masterDir });
+  const tempSessions = createTemporarySessionStore();
+  const toolResultStore = createToolResultStore();
+  const requestStore = createBotRequestStore({ historyStore });
+  const usageStore = createUsageStore({ historyStore });
+  const sessions = createSessionRegistry({ historyStore, tempSessions });
+  const generation = createBotGeneration({ botTools, generateFn, toolResultStore });
 
   const listeners = new Set();
   const events = [];
   const rateAlerts = new Map();
   const lastRunStates = new Map();
+  const lastUsageBySession = new Map();
+  const challenges = new Map();
+  const localMarkers = new Map();
   let monitorTimer = null;
   let revision = 0;
   const desktopRequests = createDesktopRequestTracker();
@@ -81,22 +78,8 @@ function createBotEngine({
     },
   });
 
-  function nextRevision() {
-    revision += 1;
-    return revision;
-  }
-
-  function assertIdle() {
-    if (desktopRequests.isBusy()) throw new Error('当前有生成中的回复，请等待完成或先停止。');
-  }
-
-  function resolveDesktopSession(sessionId) {
-    if (sessionId === undefined || sessionId === null) return historyStore.getActiveSessionId();
-    if (typeof sessionId !== 'string' || !historyStore.hasSession(sessionId)) {
-      throw new Error('未找到该对话。');
-    }
-    return sessionId;
-  }
+  function nextRevision() { revision += 1; return revision; }
+  function assertIdle() { if (desktopRequests.isBusy()) throw new Error('当前有生成中的回复，请等待完成或先停止。'); }
 
   function loadConfig() {
     const saved = readJson(configFile, {});
@@ -110,7 +93,6 @@ function createBotEngine({
         ? saved.quotaAlertThreshold : DEFAULT_CONFIG.quotaAlertThreshold,
     };
   }
-
   let config = loadConfig();
 
   function connectionState(conns) {
@@ -119,27 +101,20 @@ function createBotEngine({
     if (config.commandsOnly) return { id: null, unavailable: false };
     if (config.connectionId) {
       const found = hasDirectory ? list.some(c => c.id === config.connectionId) : true;
-      if (found) return { id: config.connectionId, unavailable: false };
-      return { id: null, unavailable: true };
+      return found ? { id: config.connectionId, unavailable: false } : { id: null, unavailable: true };
     }
     return { id: list.length ? list[0].id : null, unavailable: false };
   }
 
-  function emitStateChanged() {
-    emitEvent({ type: 'state_changed' }, { persist: false });
-  }
+  function emitStateChanged() { emitEvent({ type: 'state_changed' }, { persist: false }); }
 
   function emitEvent(event, { persist = true } = {}) {
     const entry = {
-      ...event,
-      source: event.source || 'bot',
-      revision: nextRevision(),
+      ...event, source: event.source || 'bot', revision: nextRevision(),
       id: event.id || crypto.randomUUID().slice(0, 8),
       timestamp: event.timestamp || new Date().toISOString(),
     };
-    const chatProcess = entry.type === 'stream_delta' || entry.type === 'stream_reset' ||
-      entry.type === 'request_start' || entry.type === 'request_end' ||
-      entry.type === 'tool_call' || entry.type === 'tool_result';
+    const chatProcess = ['stream_delta', 'stream_reset', 'request_start', 'request_end', 'tool_call', 'tool_result'].includes(entry.type);
     if (persist && !chatProcess) {
       events.push(entry);
       if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
@@ -150,13 +125,10 @@ function createBotEngine({
     return entry;
   }
 
-  function emitChat(context, event, options = { persist: false }) {
+  function emitChat(ctx, event, options = { persist: false }) {
     return emitEvent({
-      ...event,
-      source: 'bot',
-      channel: context.channel,
-      sessionId: context.sessionId ?? null,
-      requestId: context.requestId,
+      ...event, source: 'bot', channel: ctx.channel, sessionId: ctx.sessionId ?? null,
+      requestId: ctx.requestId, ...(ctx.windowKey ? { windowKey: ctx.windowKey } : {}),
     }, options);
   }
 
@@ -165,11 +137,16 @@ function createBotEngine({
     return connectionState(conns).id;
   }
 
-  function getState() {
+  function getState(windowKey) {
+    const key = normalizeWindowKey(windowKey);
     const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
     const connection = connectionState(conns);
+    const activeSessionId = sessions.activeSessionId(key);
+    const temporary = Boolean(activeSessionId && sessions.isOwnedTemporary(activeSessionId, key));
+    const snapshot = desktopRequests.snapshot();
+    const activeRequest = snapshot && snapshot.windowKey === key ? snapshot : null;
     return {
-      revision,
+      revision, windowKey: key,
       config: { ...config, connectionId: connection.id, connectionUnavailable: connection.unavailable },
       storage: historyStore.getStorageStatus?.() || null,
       memoryRevision: memoryService.getRevision(),
@@ -177,18 +154,16 @@ function createBotEngine({
       connections: conns.map(c => {
         const iconDetails = iconDetailsFor(c);
         return {
-          id: c.id,
-          name: c.displayName || c.name || c.model || c.id,
-          model: c.model || '',
-          baseUrl: c.baseUrl || '',
+          id: c.id, name: c.displayName || c.name || c.model || c.id, model: c.model || '', baseUrl: c.baseUrl || '',
           ...(c.authType === 'siwc' ? { authType: 'siwc' } : {}),
           ...(iconDetails ? { iconDetails: { ...iconDetails } } : {}),
         };
       }),
-      activeSessionId: historyStore.getActiveSessionId(),
-      sessions: historyStore.listSessions(),
-      messages: historyStore.getDesktopMessages(),
-      activeRequest: desktopRequests.snapshot(),
+      activeSessionId, temporary,
+      sessions: sessions.list(key),
+      messages: activeSessionId ? sessions.messages(activeSessionId, key) : [],
+      activeRequest, desktopBusy: desktopRequests.isBusy(),
+      lastUsage: lastUsageBySession.get(activeSessionId) || null,
       events: events.slice(),
     };
   }
@@ -196,15 +171,9 @@ function createBotEngine({
   function setConfig(patch = {}) {
     if (Object.hasOwn(patch, 'connectionId')) {
       const value = patch.connectionId;
-      if (value === null || value === '') {
-        config.connectionId = null;
-        config.commandsOnly = true;
-      } else if (typeof value === 'string') {
-        config.connectionId = value;
-        config.commandsOnly = false;
-      } else {
-        throw new Error('无效的模型连接标识。');
-      }
+      if (value === null || value === '') { config.connectionId = null; config.commandsOnly = true; }
+      else if (typeof value === 'string') { config.connectionId = value; config.commandsOnly = false; }
+      else throw new Error('无效的模型连接标识。');
     }
     if (Object.hasOwn(patch, 'commandsOnly')) {
       config.commandsOnly = Boolean(patch.commandsOnly);
@@ -226,46 +195,48 @@ function createBotEngine({
     return getState();
   }
 
-  function clearHistory(sessionId = null) {
+  function clearHistory(sessionId = null, windowKey = undefined) {
     assertIdle();
-    const target = resolveDesktopSession(sessionId);
-    historyStore.clearSession(target);
+    const key = normalizeWindowKey(windowKey);
+    const target = sessions.clear(sessionId, key);
+    toolResultStore.clearAll();
+    requestStore.clearLegacySession(target);
     emitStateChanged();
-    return getState();
+    return getState(key);
   }
 
-  function createSession(title = '', options = {}) {
+  function createSession(title = '', options = {}, windowKey = undefined) {
     assertIdle();
-    const mode = ['project', 'projectOnly'].includes(options?.mode) ? options.mode : 'normal';
-    let projectId = null;
-    let projectName = null;
-    if (mode !== 'normal') {
-      if (typeof options?.projectId !== 'string' || !options.projectId) throw new Error('请先选择已核验的项目。');
+    const key = normalizeWindowKey(windowKey ?? options?.windowKey);
+    const opts = { ...(options || {}) };
+    if (opts.temporary !== true && ['project', 'projectOnly'].includes(opts.mode)) {
+      if (typeof opts.projectId !== 'string' || !opts.projectId) throw new Error('请先选择已核验的项目。');
       const projects = botTools?.listProjects?.().projects || [];
-      const match = projects.find(project => project.id === options.projectId);
+      const match = projects.find(project => project.id === opts.projectId);
       if (!match) throw new Error('该项目不存在或不可用。');
-      projectId = match.id;
-      projectName = match.name || match.id;
+      opts.projectName = match.name || match.id;
     }
-    historyStore.createSession(title, { mode, projectId, projectName });
+    sessions.create(title, opts, key);
     emitStateChanged();
-    return getState();
+    return getState(key);
   }
 
-  function switchSession(sessionId) {
+  function switchSession(sessionId, windowKey = undefined) {
     assertIdle();
-    if (typeof sessionId !== 'string' || !sessionId) throw new Error('未找到该对话。');
-    historyStore.switchSession(sessionId);
+    const key = normalizeWindowKey(windowKey);
+    sessions.switchTo(sessionId, key);
     emitStateChanged();
-    return getState();
+    return getState(key);
   }
 
-  function deleteSession(sessionId, options = {}) {
+  function deleteSession(sessionId, options = {}, windowKey = undefined) {
     assertIdle();
-    if (typeof sessionId !== 'string' || !sessionId) throw new Error('未找到该对话。');
-    if (!historyStore.deleteSession(sessionId, { removeMemories: options?.removeMemories === true })) throw new Error('未找到该对话。');
+    const key = normalizeWindowKey(windowKey);
+    sessions.remove(sessionId, options || {}, key);
+    toolResultStore.clearAll();
+    requestStore.clearLegacySession(sessionId);
     emitStateChanged();
-    return getState();
+    return getState(key);
   }
 
   function dismissEvents(ids = null) {
@@ -283,142 +254,22 @@ function createBotEngine({
     return { events: events.slice() };
   }
 
-  function abort(target = undefined) {
-    return desktopRequests.abort(target);
-  }
+  function abort(target = undefined) { return desktopRequests.abort(target); }
 
-  function stoppedReply(text) {
-    const partial = String(text || '').trim();
-    return partial ? `${partial}\n\n（已停止生成）` : '（已停止生成）';
-  }
-
-  async function runToolRounds(connection, clean, ctx, signal, onDelta, priorMessages = [], hint, desktopEntry = null, memoryEntries = []) {
-    const declarations = botTools.getDeclarations(ctx.scope);
-    const built = assembleMessageList({
-      priorMessages, currentText: clean, memoryEntries, connection,
-      systemTokens: estimateTokens(SYSTEM_INSTRUCTION), toolsTokens: estimateTokens(declarations),
+  function refreshLastUsage(sessionId, requestId) {
+    if (!sessionId || !requestId) return;
+    const rows = usageStore.list(requestId).filter(row => row.purpose === 'main');
+    if (!rows.length) return;
+    const sum = field => {
+      const values = rows.map(row => row[field]).filter(value => value !== null && value !== undefined);
+      return values.length ? values.reduce((a, b) => a + b, 0) : null;
+    };
+    lastUsageBySession.set(sessionId, {
+      requestId, calls: rows.length, rounds: new Set(rows.map(row => row.round)).size,
+      inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'),
+      cachedTokens: sum('cachedTokens'), cacheWriteTokens: sum('cacheWriteTokens'),
+      thoughtsTokens: sum('thoughtsTokens'), estimated: false, updatedAt: new Date().toISOString(),
     });
-    const contents = built.contents;
-    const budget = built.stats.availableInput;
-    const toolTrace = [];
-    for (let round = 0; round < config.maxToolRounds; round++) {
-      if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
-      let textOut = '';
-      const fnCalls = [];
-      if (round > 0 && ctx.scope === 'desktop') {
-        if (desktopEntry) desktopRequests.update(desktopEntry, { partial: '', liveStep: null, status: 'connecting' });
-        emitChat(ctx, { type: 'stream_reset', round });
-      }
-      shrinkToolResults(contents, budget);
-      const request = {
-        systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
-        contents,
-        tools: [{ functionDeclarations: declarations }],
-      };
-      try {
-        await generateFn({
-          connection, request, signal,
-          onChunk: chunk => {
-            if (signal?.aborted) return;
-            for (const candidate of (chunk?.candidates || [])) {
-              for (const part of (candidate?.content?.parts || [])) {
-                if (part?.text && !part.thought) {
-                  textOut += part.text;
-                  if (typeof onDelta === 'function') { try { onDelta(part.text); } catch { /* ignore */ } }
-                } else if (part?.functionCall?.name) {
-                  fnCalls.push({
-                    ...(part.functionCall.id ? { id: part.functionCall.id } : {}),
-                    name: part.functionCall.name,
-                    args: part.functionCall.args || {},
-                    ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}),
-                  });
-                }
-              }
-            }
-          },
-        });
-      } catch (error) {
-        if (isAbortError(error, signal)) {
-          return { reply: stoppedReply(textOut), toolTrace, aborted: true };
-        }
-        throw error;
-      }
-      if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
-      if (!fnCalls.length) return { reply: textOut.trim() || '（模型未返回文本内容）', toolTrace };
-      const modelParts = [];
-      if (textOut.trim()) modelParts.push({ text: textOut });
-      for (const call of fnCalls) {
-        modelParts.push({
-          functionCall: {
-            ...(call.id ? { id: call.id } : {}),
-            name: call.name,
-            args: call.args,
-          },
-          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
-        });
-      }
-      contents.push({ role: 'model', parts: modelParts });
-      const resultParts = [];
-      for (const call of fnCalls) {
-        if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
-        if (call.name === 'dispatch_task' && hint) {
-          if (hint.projectId) call.args.projectId = hint.projectId;
-          if (hint.targetCloneId) call.args.cloneId = hint.targetCloneId;
-          if (hint.useWorktree) call.args.useWorktree = true;
-          if (hint.check) call.args.check = hint.check;
-          call.args.autoHandoff = hint.autoHandoff === true;
-          if (hint.dependsOn?.length) call.args.dependsOn = [...new Set([...hint.dependsOn, ...(call.args.dependsOn || [])])];
-        }
-        const toolCallId = ++ctx.toolSeq;
-        const argsSummary = formatArgsSummary(call.args);
-        if (desktopEntry) {
-          desktopRequests.update(desktopEntry, {
-            status: 'tools', liveStep: { kind: 'tool_call', name: call.name, toolCallId },
-          });
-        }
-        emitChat(ctx, {
-          type: 'tool_call', name: call.name, toolCallId,
-          ...(argsSummary ? { argsSummary } : {}),
-        });
-        let result;
-        let ok = true;
-        try { result = await botTools.execute(call.name, call.args, { scope: ctx.scope }); }
-        catch (error) { ok = false; result = { ok: false, error: error.message }; }
-        if (result?.ok === false) ok = false;
-        const okSummary = ok
-          ? (result?.message || result?.testResult || (result?.count != null ? `${result.count} 项` : 'ok'))
-          : (result?.error || '执行失败');
-        const safeSummary = ok ? sanitizeText(okSummary, 160) : sanitizeText(result?.error || okSummary || '执行失败', 160);
-        toolTrace.push({
-          name: call.name,
-          ok,
-          args: call.args,
-          summary: okSummary,
-          ...(result?.cloneId ? { cloneId: result.cloneId } : {}),
-          ...(result?.conversationId ? { conversationId: result.conversationId } : {}),
-        });
-        if (desktopEntry) {
-          desktopRequests.update(desktopEntry, {
-            status: signal?.aborted ? 'stopping' : 'streaming',
-            liveStep: { kind: 'tool_result', name: call.name, ok, toolCallId },
-          });
-        }
-        emitChat(ctx, {
-          type: 'tool_result', name: call.name, toolCallId, ok,
-          ...(safeSummary ? { summary: safeSummary } : {}),
-        });
-        resultParts.push({
-          functionResponse: {
-            ...(call.id ? { id: call.id } : {}),
-            name: call.name,
-            response: result,
-          },
-        });
-      }
-      if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
-      contents.push({ role: 'user', parts: resultParts });
-    }
-    return { reply: '已达到最大工具调用轮次上限，请缩小范围或继续追问。', toolTrace };
   }
 
   function buildContextHintPrefix(contextHint) {
@@ -431,85 +282,316 @@ function createBotEngine({
     return parts.length ? `[调度偏好: ${parts.join(', ')}]` : '';
   }
 
+  function duplicateResult(existing, sessionId) {
+    if (!existing) return null;
+    const base = { requestId: existing.requestId, ...(sessionId ? { sessionId } : {}), duplicate: true };
+    if (existing.scopeKind === 'desktop') {
+      const messages = requestStore.findMessagesByRequest(existing.requestId, 'desktop', sessionId);
+      const assistant = messages.slice().reverse().find(message => message.role === 'assistant');
+      if (existing.status === 'completed' && assistant) {
+        return { ...base, reply: assistant.text, toolTrace: assistant.toolTrace || [], completed: true };
+      }
+      if (existing.status === 'completed' && !assistant) {
+        return { ...base, localOnly: true, reply: '该请求已完成，未重复执行。' };
+      }
+      if (existing.status === 'running') return { ...base, reply: '该请求仍在生成中。', running: true };
+      if (existing.status === 'aborted') return { ...base, reply: assistant?.text || '（已停止生成）', aborted: true };
+      return {
+        ...base, reply: '该请求上次未完成，未自动重放；请重新发送新请求。',
+        interrupted: existing.status === 'interrupted', error: existing.error || '',
+      };
+    }
+    return { ...base, localOnly: true, reply: existing.status === 'running' ? '该请求仍在处理中。' : '该请求已处理，未重复执行。' };
+  }
+
+  function pruneChallenges() {
+    const now = Date.now();
+    for (const [token, item] of challenges) if (item.expiresAt <= now) challenges.delete(token);
+    while (challenges.size >= 64) challenges.delete(challenges.keys().next().value);
+  }
+
+  function issueChallenge(binding) {
+    pruneChallenges();
+    const token = `rc-${crypto.randomUUID()}`;
+    challenges.set(token, { ...binding, expiresAt: Date.now() + CHALLENGE_TTL_MS });
+    return token;
+  }
+
+  function consumeChallenge(token, binding, choice) {
+    if (typeof token !== 'string' || !token || !RECIPIENT_CHOICES.has(choice)) return false;
+    pruneChallenges();
+    const saved = challenges.get(token);
+    if (!saved) return false;
+    const matches = saved.recipientHash === binding.recipientHash
+      && saved.windowKey === binding.windowKey && saved.sessionId === binding.sessionId
+      && saved.requestId === binding.requestId && saved.questionHash === binding.questionHash
+      && saved.dataVersion === binding.dataVersion && saved.generation === binding.generation;
+    if (!matches) return false;
+    challenges.delete(token);
+    return true;
+  }
+
+  function dataVersionOf(sessionId, session, priorMessages, memoryEntries) {
+    const last = priorMessages[priorMessages.length - 1];
+    return digest(
+      'bot-data', sessionId, session?.generation || 0, session?.revision || 0,
+      priorMessages.length, last?.messageId || '', memoryEntries.map(entry => `${entry.id}:${entry.version}`).join(','),
+    );
+  }
+
+  function ownerKeyFor(key, scope, targetSessionId, temporary, thread) {
+    if (scope === 'desktop') return `w:${key}:${temporary ? 'tmp' : 's'}:${targetSessionId}`;
+    return `remote:${thread}`;
+  }
+
   async function sendMessage({
-    text, channel = 'desktop', senderId = 'local', chatId = '',
+    text, channel = 'desktop', senderId = 'local', chatId = '', accountId = '', topicId = '',
     signal = null, onDelta = null, contextHint = null, sessionId = null, requestId = null,
+    windowKey = undefined, recipientChoice = null, recipientChallenge = null,
   } = {}) {
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw new Error('消息不能为空。');
+    if (requestId !== undefined && requestId !== null && (typeof requestId !== 'string' || !requestId.trim())) {
+      throw new Error('无效的请求标识。');
+    }
     const scope = channel === 'desktop' ? 'desktop' : 'remote';
+    const key = normalizeWindowKey(windowKey);
     let targetSessionId = null;
-    let desktopEntry = null;
+    let temporary = false;
+    let thread = null;
     if (scope === 'desktop') {
-      targetSessionId = resolveDesktopSession(sessionId);
-      desktopEntry = desktopRequests.begin({ sessionId: targetSessionId, requestId, externalSignal: signal });
+      targetSessionId = sessions.resolve(sessionId, key);
+      temporary = sessions.isOwnedTemporary(targetSessionId, key);
+    } else {
+      const base = [channel, senderId, chatId];
+      thread = accountId || topicId ? JSON.stringify([...base, accountId || '', topicId || '']) : JSON.stringify(base);
+    }
+    const persistent = scope === 'desktop' && !temporary;
+    const isLocal = isMemoryCommand(clean) || clean.startsWith('/');
+
+    async function runLocalCommand() {
+      const reqId = requestId || `req-${crypto.randomUUID().slice(0, 8)}`;
+      const markerScopeKind = scope === 'desktop' ? 'desktop' : 'remote';
+      const markerScopeId = scope === 'desktop' ? targetSessionId : thread;
+      const markerKey = `${markerScopeKind}\u0000${markerScopeId}\u0000${reqId}`;
+      if (temporary) {
+        if (localMarkers.has(markerKey)) return { localOnly: true, duplicate: true, reply: '该请求已处理，未重复执行。', requestId: reqId, sessionId: targetSessionId };
+        localMarkers.set(markerKey, true);
+      } else {
+        const reservation = requestStore.reserve({ requestId: reqId, scopeKind: markerScopeKind, scopeId: markerScopeId });
+        if (!reservation.created) return duplicateResult(reservation.request, targetSessionId);
+      }
+      try {
+        let result;
+        if (isMemoryCommand(clean)) {
+          const session = temporary ? null : sessions.info(targetSessionId, key);
+          result = runMemoryCommand({
+            text: clean, memoryService, session, sessionId: persistent ? targetSessionId : null,
+            windowKey: key, requestId: reqId, scopeKind: temporary ? 'temporary' : scope, temporary,
+          });
+        } else if (temporary && clean !== '/help') {
+          result = { reply: '临时对话仅支持普通问答，不执行管理或派发命令；请切回普通会话。' };
+        } else {
+          result = { reply: await runSlashCommand(clean, botTools, scope) };
+        }
+        if (result?.reply == null) throw new Error('未知的本地命令。');
+        if (!temporary) {
+          requestStore.finishMarker({ requestId: reqId, scopeKind: markerScopeKind, scopeId: markerScopeId, status: 'completed' });
+        }
+        return {
+          reply: result.reply, toolTrace: [], requestId: reqId,
+          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+          ...(temporary ? { temporary: true } : {}),
+          localOnly: true, ...(result.memoryDraft ? { memoryDraft: result.memoryDraft } : {}),
+        };
+      } catch (error) {
+        const safe = sanitizeText(error?.message || String(error), 160) || '命令执行失败';
+        if (!temporary) requestStore.finishMarker({ requestId: reqId, scopeKind: markerScopeKind, scopeId: markerScopeId, status: 'error', error: safe });
+        throw error;
+      }
+    }
+
+    if (isLocal) return runLocalCommand();
+
+    let desktopEntry = null;
+    if (persistent && requestId) {
+      const existing = requestStore.get(requestId, 'desktop', targetSessionId);
+      if (existing) return duplicateResult(existing, targetSessionId);
+    }
+    if (scope === 'desktop') {
+      desktopEntry = desktopRequests.begin({ sessionId: targetSessionId, requestId, externalSignal: signal, windowKey: key });
     }
     const reqId = desktopEntry ? desktopEntry.requestId : (requestId || `req-${crypto.randomUUID().slice(0, 8)}`);
-    const ctx = { channel, scope, sessionId: targetSessionId, requestId: reqId, toolSeq: 0 };
-    const thread = scope === 'desktop' ? 'desktop' : JSON.stringify([channel, senderId, chatId]);
+    const ctx = {
+      channel, scope, sessionId: targetSessionId, requestId: reqId, toolSeq: 0, windowKey: key,
+      storageScopeKind: scope === 'desktop' ? 'desktop' : 'remote', storageScopeId: scope === 'desktop' ? targetSessionId : thread,
+      persistent, temporary, ownerKey: ownerKeyFor(key, scope, targetSessionId, temporary, thread), modelHash: '',
+    };
     const effectiveSignal = desktopEntry ? desktopEntry.controller.signal : (signal || new AbortController().signal);
-    let terminalSent = false;
-    const finishRequest = (status, error = '') => {
-      if (terminalSent || scope !== 'desktop') return;
-      terminalSent = true;
-      desktopRequests.finish(desktopEntry);
-      emitChat(ctx, {
-        type: 'request_end', status,
-        ...(error ? { error: sanitizeText(error, 160) } : {}),
+    let terminal = false;
+    let started = false;
+    let userMessage = null;
+
+    const appendDirect = (role, value, extra = {}) => {
+      if (scope === 'desktop' && temporary) {
+        return tempSessions.append(targetSessionId, {
+          role, text: value, requestId: reqId, timestamp: new Date().toISOString(), ...extra,
+        });
+      }
+      return historyStore.appendMessage({
+        role, text: value, channel: scope === 'desktop' ? 'desktop' : channel,
+        ...(thread ? { thread } : {}), requestId: reqId, timestamp: new Date().toISOString(), ...extra,
+        ...(scope === 'desktop' ? { sessionId: targetSessionId } : {}),
       });
+    };
+
+    const finishRequest = (status, error = '', assistantPayload = null, failUserMessageId = null) => {
+      if (terminal) return { assistantMessage: null };
+      terminal = true;
+      if (desktopEntry) desktopRequests.finish(desktopEntry);
+      let assistantMessage = null;
+      if (persistent) {
+        const res = requestStore.finishWithAssistant({
+          requestId: reqId, scopeKind: 'desktop', scopeId: targetSessionId, status, error,
+          assistantMessage: assistantPayload, failUserMessageId,
+        });
+        assistantMessage = res.assistantMessage;
+      } else if (assistantPayload) {
+        assistantMessage = appendDirect('assistant', assistantPayload.text, assistantPayload);
+      }
+      if (scope === 'desktop') {
+        emitChat(ctx, { type: 'request_end', status, ...(error ? { error: sanitizeText(error, 160) } : {}) });
+      }
+      return { assistantMessage };
     };
 
     try {
       const priorMessages = scope === 'desktop'
-        ? historyStore.getDesktopMessages(targetSessionId)
+        ? sessions.messages(targetSessionId, key)
         : historyStore.getRemoteThreadMessages(thread);
-      historyStore.appendMessage({
-        role: 'user',
-        text: clean,
-        channel,
-        thread,
-        requestId: reqId,
-        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-        timestamp: new Date().toISOString(),
-      });
-      if (desktopEntry) emitChat(ctx, { type: 'request_start', status: 'connecting' });
-
-      if (clean.startsWith('/')) {
-        const reply = await runSlashCommand(clean, botTools, scope);
-        historyStore.appendMessage({
-          role: 'assistant',
-          text: reply,
-          channel,
-          thread,
-          requestId: reqId,
-          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-          timestamp: new Date().toISOString(),
+      const session = scope === 'desktop' ? sessions.info(targetSessionId, key) : null;
+      let memoryEntries = [];
+      if (persistent && session && session.mode !== 'temporary') {
+        memoryEntries = memoryService.contextEntries({
+          scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
+          projectId: session.projectId || null, includePersonal: session.mode !== 'projectOnly',
         });
-        finishRequest('completed');
-        return { reply, toolTrace: [], requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
       }
-
       const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
+      const directoryConnection = conns.find(item => item.id === config.connectionId) || null;
       const connection = connectionState(conns);
       const activeConnId = connection.id;
       if (!activeConnId || typeof resolveConnection !== 'function' || typeof generateFn !== 'function') {
         const reply = connection.unavailable
           ? '当前选择的模型连接不可用，请重新选择后再发送。请在 Bot 模型菜单选择可用连接。'
           : '当前尚未配置主控 Bot 模型连接。请在 Bot 面板选择模型，或直接输入 /help 使用内置命令。';
-        historyStore.appendMessage({
-          role: 'assistant',
-          text: reply,
-          channel,
-          thread,
-          requestId: reqId,
-          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-          timestamp: new Date().toISOString(),
-        });
-        finishRequest('completed');
-        return { reply, toolTrace: [], requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
+        if (persistent) {
+          const start = requestStore.beginWithUser({
+            requestId: reqId, scopeId: targetSessionId,
+            userMessage: { text: clean, status: 'complete' },
+          });
+          if (!start.created) {
+            if (desktopEntry) desktopRequests.finish(desktopEntry);
+            return duplicateResult(start.request, targetSessionId);
+          }
+          userMessage = start.userMessage;
+        } else {
+          userMessage = appendDirect('user', clean);
+        }
+        if (scope === 'desktop') {
+          started = true;
+          emitChat(ctx, { type: 'request_start', status: 'connecting' });
+        }
+        const res = finishRequest('completed', '', { text: reply, status: 'complete' });
+        return { reply, toolTrace: [], requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+          assistantMessage: res.assistantMessage?.messageId || null };
       }
 
-      if (desktopEntry) desktopRequests.update(desktopEntry, { status: 'connecting' });
+      const resolved = await resolveConnection(activeConnId, effectiveSignal);
+      ctx.modelHash = digest('bot-model', resolved?.id || activeConnId, resolved?.model || '').slice(0, 12);
+      const rHash = recipientHashOf({ ...resolved, id: resolved?.id || activeConnId });
+      let isolated = false;
+      let implicitGrant = false;
+      if (persistent && session) {
+        const oldMessages = priorMessages.filter(message => message.status === 'complete' && !message.replayBlocked);
+        const hasOldData = oldMessages.length > 0 || memoryEntries.length > 0;
+        const alreadyGranted = requestStore.hasGrant(targetSessionId, rHash);
+        if (hasOldData && !alreadyGranted) {
+          const dataVersion = dataVersionOf(targetSessionId, session, oldMessages, memoryEntries);
+          const binding = {
+            recipientHash: rHash, windowKey: key, sessionId: targetSessionId, requestId: reqId,
+            questionHash: digest('bot-question', clean), dataVersion, generation: Number(session.generation || 0),
+          };
+          const choice = RECIPIENT_CHOICES.has(recipientChoice) ? recipientChoice : null;
+          if (consumeChallenge(recipientChallenge, binding, choice)) {
+            if (choice === 'cancel') {
+              if (desktopEntry) desktopRequests.finish(desktopEntry);
+              return { cancelled: true, requestId: reqId, sessionId: targetSessionId };
+            }
+            if (choice === 'once') isolated = true;
+            else implicitGrant = true;
+          } else {
+            const challenge = issueChallenge(binding);
+            if (desktopEntry) desktopRequests.finish(desktopEntry);
+            return {
+              needsAuthorization: true, requestId: reqId, sessionId: targetSessionId, challenge,
+              recipient: {
+                id: directoryConnection?.id || activeConnId,
+                name: directoryConnection?.name || directoryConnection?.displayName || resolved?.displayName || resolved?.model || '模型连接',
+              },
+              scope: {
+                sessionId: targetSessionId, title: session.title || '新对话', mode: session.mode || 'normal',
+                projectId: session.projectId || null, projectName: session.projectName || null,
+                historyMessages: oldMessages.length, memoryEntries: memoryEntries.length,
+              },
+              options: ['once', 'session', 'cancel'],
+              message: '即将首次向此模型连接发送当前对话的历史或长期记忆。请选择仅发送本次问题、允许本会话使用所列资料，或取消。',
+            };
+          }
+        } else if (hasOldData && alreadyGranted) {
+          implicitGrant = false;
+        } else {
+          implicitGrant = true;
+        }
+      }
+
+      const hintPrefix = buildContextHintPrefix(contextHint);
+      const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
+      const preflight = assembleMessageList({
+        priorMessages: isolated ? [] : priorMessages, currentText: modelInput,
+        memoryEntries: isolated ? [] : memoryEntries, connection: resolved,
+        systemTokens: estimateTokens(SYSTEM_INSTRUCTION), toolsTokens: estimateTokens(temporary ? [] : botTools.getDeclarations(scope)),
+      });
+      const preflightFit = fitContents(preflight.contents, preflight.stats.availableInput);
+      if (preflightFit.overBudget) {
+        if (desktopEntry) desktopRequests.finish(desktopEntry);
+        const error = new Error('本次问题超出模型可用输入上限，已保留草稿。请缩短内容或减少附件后重试。');
+        error.code = 'BOT_CONTEXT_TOO_LARGE';
+        error.details = { estimate: preflightFit.estimate, availableInput: preflight.stats.availableInput };
+        throw error;
+      }
+
+      if (persistent) {
+        const start = requestStore.beginWithUser({
+          requestId: reqId, scopeId: targetSessionId,
+          userMessage: { text: clean, status: 'complete' },
+        });
+        if (!start.created) {
+          if (desktopEntry) desktopRequests.finish(desktopEntry);
+          return duplicateResult(start.request, targetSessionId);
+        }
+        userMessage = start.userMessage;
+        if (!isolated && (implicitGrant || recipientChoice === 'session')) {
+          requestStore.recordGrant(targetSessionId, rHash);
+        }
+      } else {
+        userMessage = appendDirect('user', clean);
+      }
+      if (scope === 'desktop') {
+        started = true;
+        emitChat(ctx, { type: 'request_start', status: 'connecting' });
+        if (desktopEntry) desktopRequests.update(desktopEntry, { status: 'connecting' });
+      }
       const wrappedDelta = chunk => {
         if (effectiveSignal.aborted) return;
         if (typeof onDelta === 'function') { try { onDelta(chunk); } catch { /* ignore */ } }
@@ -519,57 +601,43 @@ function createBotEngine({
           emitChat(ctx, { type: 'stream_delta', delta: chunk }, { persist: false });
         }
       };
-
-      const resolved = await resolveConnection(activeConnId, effectiveSignal);
-      const hintPrefix = buildContextHintPrefix(contextHint);
-      const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
-      let memoryEntries = [];
-      if (scope === 'desktop') {
-        const session = historyStore.sessionInfo(targetSessionId);
-        if (session) {
-          memoryEntries = memoryService.contextEntries({
-            scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
-            projectId: session.projectId || null,
-            includePersonal: session.mode !== 'projectOnly',
-          });
-        }
-      }
-      const result = await runToolRounds(
-        resolved, modelInput, ctx, effectiveSignal, wrappedDelta, priorMessages, contextHint, desktopEntry, memoryEntries,
-      );
-      const trace = compactToolTrace(result.toolTrace);
-      historyStore.appendMessage({
-        role: 'assistant',
-        text: result.reply,
-        channel,
-        thread,
-        requestId: reqId,
-        ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-        timestamp: new Date().toISOString(),
-        ...(trace.length ? { toolTrace: trace } : {}),
+      const cache = cacheFor(resolved, rHash, targetSessionId || thread, isolated);
+      const result = await generation.runToolRounds({
+        connection: resolved, clean: modelInput, ctx, signal: effectiveSignal, onDelta: wrappedDelta,
+        priorMessages, hint: contextHint, memoryEntries, isolated, cache, maxToolRounds: config.maxToolRounds,
+        systemInstruction: SYSTEM_INSTRUCTION,
+        updateRequest: desktopEntry ? patch => desktopRequests.update(desktopEntry, patch) : null,
+        emitChat,
+        recordUsage: persistent ? row => { usageStore.record(row); refreshLastUsage(targetSessionId, row.requestId); } : null,
       });
-      finishRequest(result.aborted ? 'aborted' : 'completed');
-      return { ...result, toolTrace: trace, requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
+      const trace = compactToolTrace(result.toolTrace);
+      const assistantPayload = {
+        text: result.reply, status: result.aborted ? 'aborted' : 'complete',
+        ...(trace.length ? { toolTrace: trace } : {}),
+      };
+      const res = finishRequest(result.aborted ? 'aborted' : 'completed', '', assistantPayload);
+      return { ...result, toolTrace: trace, requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        ...(temporary ? { temporary: true } : {}), ...(isolated ? { isolated: true } : {}),
+        assistantMessage: res.assistantMessage?.messageId || null };
     } catch (error) {
-      if (scope === 'desktop' && isAbortError(error, effectiveSignal)) {
+      if (started && scope === 'desktop' && isAbortError(error, effectiveSignal)) {
         const reply = stoppedReply('');
-        historyStore.appendMessage({
-          role: 'assistant',
-          text: reply,
-          channel,
-          thread,
-          requestId: reqId,
-          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
-          timestamp: new Date().toISOString(),
-        });
-        finishRequest('aborted');
-        return { reply, toolTrace: [], aborted: true, requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}) };
+        const res = finishRequest('aborted', '', { text: reply, status: 'aborted' });
+        return { reply, toolTrace: [], aborted: true, requestId: reqId, sessionId: targetSessionId,
+          assistantMessage: res.assistantMessage?.messageId || null };
       }
       const safeError = sanitizeText(error?.message || String(error), 160) || '执行失败';
-      finishRequest('error', safeError);
+      if (started || (persistent && userMessage)) {
+        try { finishRequest('error', safeError, null, userMessage?.messageId || null); }
+        catch (terminalError) {
+          error.cause = terminalError;
+        }
+      } else if (desktopEntry) {
+        desktopRequests.finish(desktopEntry);
+      }
       throw error;
     } finally {
-      desktopRequests.finish(desktopEntry);
+      if (desktopEntry) desktopRequests.finish(desktopEntry);
     }
   }
 
@@ -584,18 +652,15 @@ function createBotEngine({
       for (const target of (clusters.targets || [])) {
         for (const conv of (target.conversations || [])) {
           if (managed.has(conv.id)) continue;
-          const key = `${target.cloneId}:${conv.id}`;
+          const alertKey = `${target.cloneId}:${conv.id}`;
           const running = conv.runState === 'RUN_STATE_RUNNING' || conv.runState === 'RUN_STATE_CANCELLING';
-          const prev = lastRunStates.get(key);
-          lastRunStates.set(key, conv.runState);
+          const prev = lastRunStates.get(alertKey);
+          lastRunStates.set(alertKey, conv.runState);
           if (!running && conv.runState === 'RUN_STATE_IDLE' &&
               ['RUN_STATE_RUNNING', 'RUN_STATE_CANCELLING'].includes(prev)) {
             emitted.push(emitEvent({
               type: prev === 'RUN_STATE_CANCELLING' ? 'task_cancelled' : 'task_ended',
-              cloneId: target.cloneId,
-              cloneName: target.name,
-              conversationId: conv.id,
-              title: conv.title,
+              cloneId: target.cloneId, cloneName: target.name, conversationId: conv.id, title: conv.title,
             }));
           }
         }
@@ -606,15 +671,12 @@ function createBotEngine({
       for (const acct of (quota.google || [])) {
         if (!acct.leasedBy || acct.remainingFraction === null) continue;
         if (acct.remainingFraction > threshold) continue;
-        const key = acct.email.toLowerCase();
-        if (stamp - (rateAlerts.get(key) || 0) < QUOTA_ALERT_COOLDOWN_MS) continue;
-        rateAlerts.set(key, stamp);
+        const alertKey = acct.email.toLowerCase();
+        if (stamp - (rateAlerts.get(alertKey) || 0) < QUOTA_ALERT_COOLDOWN_MS) continue;
+        rateAlerts.set(alertKey, stamp);
         emitted.push(emitEvent({
-          type: 'quota_alert',
-          email: acct.email,
-          remainingPercent: acct.remainingPercent,
-          cloneId: acct.leasedBy.cloneId,
-          cloneLabel: acct.leasedBy.label,
+          type: 'quota_alert', email: acct.email, remainingPercent: acct.remainingPercent,
+          cloneId: acct.leasedBy.cloneId, cloneLabel: acct.leasedBy.label,
         }));
       }
     } catch (error) { console.warn('[agy-lab] Bot monitor:', error.message); }
@@ -633,45 +695,63 @@ function createBotEngine({
     monitorTimer = null;
   }
 
+  function contextPreview({ sessionId = null, draft = '', connectionId = null, windowKey = undefined } = {}) {
+    const key = normalizeWindowKey(windowKey);
+    const sid = sessionId || sessions.activeSessionId(key);
+    const session = sid ? sessions.info(sid, key) : null;
+    const connections = typeof listConnections === 'function' ? (listConnections() || []) : [];
+    const conn = connections.find(item => item.id === (connectionId || activeConnectionId())) || null;
+    const temporary = Boolean(sid && sessions.isOwnedTemporary(sid, key));
+    const memoryEntries = temporary || !session || session.mode === 'temporary' ? [] : memoryService.contextEntries({
+      scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
+      projectId: session.projectId || null, includePersonal: session.mode !== 'projectOnly',
+    });
+    const budget = inputBudget(conn);
+    const built = assembleMessageList({
+      priorMessages: sid ? sessions.messages(sid, key) : [], currentText: String(draft || ''), memoryEntries, connection: conn,
+      systemTokens: estimateTokens(SYSTEM_INSTRUCTION),
+      toolsTokens: estimateTokens(temporary ? [] : (botTools?.getDeclarations?.('desktop') || [])),
+    });
+    return {
+      sessionId: sid, temporary,
+      scope: { mode: session?.mode || 'normal', projectId: session?.projectId || null, projectName: session?.projectName || null },
+      ...built.stats, memoryEntries: memoryEntries.map(item => ({
+        id: item.id, version: item.version, topicKey: item.topicKey, content: item.content, scopeKind: item.scopeKind,
+      })),
+      budget, lastUsage: sid ? lastUsageBySession.get(sid) || null : null,
+    };
+  }
+
+  function memoryCommit(input) {
+    const result = memoryService.commit(input || {});
+    toolResultStore.clearAll();
+    return result;
+  }
+
+  function memoryForget(input) {
+    const result = memoryService.forgetFromUser(input || {});
+    toolResultStore.clearAll();
+    return result;
+  }
+
   return {
     getState, setConfig, clearHistory, sendMessage, pollEvents, startMonitor, stopMonitor,
     abort, createSession, switchSession, deleteSession, dismissEvents,
-    close: () => historyStore.close(),
-    upgradeHistory: () => {
+    releaseWindow: windowKey => { sessions.releaseWindow(windowKey); toolResultStore.clearAll(); },
+    close: () => { stopMonitor(); tempSessions.close(); historyStore.close(); },
+    upgradeHistory: (windowKey = undefined) => {
       assertIdle();
       const result = historyStore.upgradeHistory();
       if (result.ok) emitStateChanged();
-      return { ...result, state: getState() };
+      return { ...result, state: getState(windowKey) };
     },
-    historyPage: (sessionId, opts) => historyStore.messagesPage(sessionId, opts),
-    searchHistory: opts => historyStore.searchMessages(opts),
+    historyPage: (sessionId, opts, windowKey) => sessions.page(sessionId, opts, windowKey),
+    searchHistory: (opts, windowKey) => sessions.search(opts, windowKey),
     memoryList: opts => memoryService.list(opts || {}),
     memoryPrepare: input => memoryService.prepare(input || {}),
-    memoryCommit: input => memoryService.commit(input || {}),
-    memoryForget: input => memoryService.forgetFromUser(input || {}),
-    contextPreview: ({ sessionId = null, draft = '', connectionId = null } = {}) => {
-      const sid = sessionId || historyStore.getActiveSessionId();
-      const session = historyStore.sessionInfo(sid);
-      const connections = typeof listConnections === 'function' ? (listConnections() || []) : [];
-      const conn = connections.find(item => item.id === (connectionId || activeConnectionId())) || null;
-      const memoryEntries = session ? memoryService.contextEntries({
-        scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
-        projectId: session.projectId || null, includePersonal: session.mode !== 'projectOnly',
-      }) : [];
-      const budget = inputBudget(conn);
-      const built = assembleMessageList({
-        priorMessages: historyStore.getDesktopMessages(sid), currentText: String(draft || ''),
-        memoryEntries, connection: conn,
-        systemTokens: estimateTokens(SYSTEM_INSTRUCTION),
-        toolsTokens: estimateTokens(botTools?.getDeclarations?.('desktop') || []),
-      });
-      return {
-        sessionId: sid, scope: { mode: session?.mode || 'normal', projectId: session?.projectId || null, projectName: session?.projectName || null },
-        ...built.stats, memoryEntries: memoryEntries.map(item => ({
-          id: item.id, version: item.version, topicKey: item.topicKey, content: item.content, scopeKind: item.scopeKind,
-        })), budget,
-      };
-    },
+    memoryCommit, memoryForget,
+    contextPreview,
+    usageOf: requestId => usageStore.list(requestId),
     getRecentEvents: () => events.slice(),
     onEvent: listener => {
       listeners.add(listener);
@@ -680,4 +760,4 @@ function createBotEngine({
   };
 }
 
-module.exports = { createBotEngine, SYSTEM_INSTRUCTION, DEFAULT_CONFIG, compactToolTrace };
+module.exports = { createBotEngine, SYSTEM_INSTRUCTION, DEFAULT_CONFIG, compactToolTrace, recipientHashOf, cacheFor };

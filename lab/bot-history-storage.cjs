@@ -207,18 +207,64 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
     return { ok: true, file, counts: { sessions: snapshot.sessions.length, messages: snapshot.messages.length }, limits: LIMITS, omitted };
   }
 
-  return {
+  function legacySessionInfo(id) {
+    const found = current?.listSessions?.().find(item => item.id === id);
+    if (!found) return null;
+    return {
+      ...found, mode: found.mode || 'normal', projectId: found.projectId || null, projectName: found.projectName || null,
+      generation: Number(found.generation || 0), revision: Number(found.revision || 1),
+    };
+  }
+
+  function legacyMessagesPage(sessionId, { beforeSeq = null, limit = 50 } = {}) {
+    const id = sessionId || current.getActiveSessionId();
+    if (!current.hasSession(id)) throw new Error('未找到该对话。');
+    const all = current.getDesktopMessages(id).map((message, index) => ({
+      ...message,
+      seq: Number.isFinite(Number(message.seq)) ? Number(message.seq) : index + 1,
+      messageId: message.messageId || `legacy-${id}-${index + 1}`,
+    })).reverse();
+    const bounded = Math.max(1, Math.min(50, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 50));
+    const boundary = beforeSeq === null || beforeSeq === undefined ? Infinity : Math.max(1, Math.floor(Number(beforeSeq)));
+    const filtered = all.filter(message => message.seq < boundary);
+    const picked = filtered.slice(0, bounded).reverse();
+    const hasMore = filtered.length > bounded;
+    return {
+      sessionId: id, messages: picked, nextBeforeSeq: hasMore ? (picked[0]?.seq ?? null) : null,
+      hasMore, total: all.length,
+    };
+  }
+
+  function legacySearch({ query, sessionId = null, limit = 8 } = {}) {
+    const terms = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 8);
+    if (!terms.length || !sessionId || !current.hasSession(sessionId)) return [];
+    const size = Math.max(1, Math.min(30, Math.floor(Number(limit) || 8)));
+    return current.getDesktopMessages(sessionId).map((message, index) => ({ message, index }))
+      .filter(({ message }) => terms.every(term => String(message.text || '').toLowerCase().includes(term)))
+      .slice(-size).reverse().map(({ message, index }) => ({
+        messageId: message.messageId || `legacy-${sessionId}-${index + 1}`, sessionId, seq: message.seq ?? index + 1,
+        role: message.role, snippet: String(message.text || '').slice(0, 170), createdAt: message.timestamp || '',
+        replayBlocked: false, projectId: null, projectName: null,
+      }));
+  }
+
+  const facade = {
     getActiveSessionId: () => invoke('getActiveSessionId', []),
     hasSession: id => invoke('hasSession', [id]),
     listSessions: () => invoke('listSessions', []),
-    listSessionsPage: opts => invoke('listSessionsPage', [opts]),
-    sessionMetadata: () => invoke('sessionMetadata', []),
+    listSessionsPage: opts => (typeof current?.listSessionsPage === 'function'
+      ? invoke('listSessionsPage', [opts]) : { sessions: current.listSessions(), hasMore: false }),
+    sessionMetadata: () => (typeof current?.sessionMetadata === 'function'
+      ? invoke('sessionMetadata', []) : current.listSessions().map(item => legacySessionInfo(item.id))),
     getDesktopMessages: id => invoke('getDesktopMessages', [id]),
     getRemoteThreadMessages: thread => invoke('getRemoteThreadMessages', [thread]),
-    messagesPage: (id, opts) => invoke('messagesPage', [id, opts]),
-    searchMessages: opts => invoke('searchMessages', [opts]),
-    sessionInfo: id => invoke('sessionInfo', [id]),
-    findMessage: id => invoke('findMessage', [id]),
+    messagesPage: (id, opts) => (typeof current?.messagesPage === 'function'
+      ? invoke('messagesPage', [id, opts]) : legacyMessagesPage(id, opts)),
+    searchMessages: opts => (typeof current?.searchMessages === 'function'
+      ? invoke('searchMessages', [opts]) : legacySearch(opts)),
+    sessionInfo: id => (typeof current?.sessionInfo === 'function'
+      ? invoke('sessionInfo', [id]) : legacySessionInfo(id)),
+    findMessage: id => (typeof current?.findMessage === 'function' ? invoke('findMessage', [id]) : null),
     appendMessage: message => invoke('appendMessage', [message]),
     createSession: (...args) => invoke('createSession', args),
     switchSession: id => invoke('switchSession', [id]),
@@ -235,6 +281,7 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
       try { current?.close?.(); } catch { /* ignore */ }
     },
   };
+  return facade;
 }
 
 module.exports = { createBotHistoryFacade, degradedStore, LIMITS };

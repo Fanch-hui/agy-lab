@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 function createDesktopRequestTracker() {
   let active = null;
 
-  function begin({ sessionId, requestId, externalSignal = null } = {}) {
+  function begin({ sessionId, requestId, externalSignal = null, windowKey = 'default' } = {}) {
     if (active) throw new Error('当前有生成中的回复，请等待完成或先停止。');
     if (requestId !== undefined && requestId !== null && (typeof requestId !== 'string' || !requestId.trim())) {
       throw new Error('无效的请求标识。');
@@ -17,6 +17,7 @@ function createDesktopRequestTracker() {
       controller,
       requestId: id,
       sessionId,
+      windowKey: String(windowKey || 'default'),
       status: 'connecting',
       partial: '',
       liveStep: null,
@@ -77,6 +78,7 @@ function createDesktopRequestTracker() {
       channel: 'desktop',
       requestId: active.requestId,
       sessionId: active.sessionId,
+      windowKey: active.windowKey,
       status: active.status,
       partial: active.partial,
       liveStep: active.liveStep ? { ...active.liveStep } : null,

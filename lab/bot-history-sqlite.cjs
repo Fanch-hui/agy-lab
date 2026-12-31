@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DB_FILE = 'bot-history.sqlite3';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 const PAGE_LIMIT = 50;
 const DEFAULT_TITLE = '新对话';
 const DEFAULT_SESSION_ID = 'default';
@@ -69,6 +69,13 @@ function openDatabase(file, { create = true } = {}) {
   }
 }
 
+function ensureColumn(database, table, column, definition) {
+  const columns = database.prepare(`PRAGMA table_info(${table})`).all();
+  if (!columns.some(item => item.name === column)) {
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 function schema(database) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
@@ -113,7 +120,57 @@ function schema(database) {
       started_at TEXT NOT NULL,
       ended_at TEXT,
       error TEXT,
+      assistant_message_id TEXT,
       PRIMARY KEY(request_id, scope_kind, scope_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS session_grants (
+      session_id TEXT NOT NULL,
+      recipient_hash TEXT NOT NULL,
+      granted_at TEXT NOT NULL,
+      PRIMARY KEY(session_id, recipient_hash)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS tool_results (
+      result_id TEXT PRIMARY KEY,
+      scope_kind TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      request_id TEXT,
+      payload TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS tool_results_expiry ON tool_results(expires_at);
+
+    CREATE TABLE IF NOT EXISTS usage (
+      request_id TEXT NOT NULL,
+      purpose TEXT NOT NULL DEFAULT 'main',
+      round INTEGER NOT NULL DEFAULT 0,
+      attempt INTEGER NOT NULL DEFAULT 0,
+      model_hash TEXT,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      cached_tokens INTEGER,
+      cache_write_tokens INTEGER,
+      thoughts_tokens INTEGER,
+      estimated INTEGER NOT NULL DEFAULT 1,
+      duration_ms INTEGER,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(request_id, purpose, round, attempt)
+    );
+
+    CREATE TABLE IF NOT EXISTS checkpoints (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      start_seq INTEGER NOT NULL,
+      end_seq INTEGER NOT NULL,
+      source_version TEXT NOT NULL,
+      prev_id TEXT,
+      summary TEXT NOT NULL,
+      method TEXT NOT NULL,
+      invalidated INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS memories (
@@ -196,6 +253,47 @@ function parseTrace(value) {
   } catch { return undefined; }
 }
 
+
+function insertMessageRow(database, message, { activeSessionId, findSession } = {}) {
+  const input = message && typeof message === 'object' ? { ...message } : null;
+  if (!input || typeof input.text !== 'string') throw new Error('消息格式无效。');
+  const desktop = input.channel === 'desktop' || (!input.channel && (input.thread === 'desktop' || !input.thread));
+  const scopeKind = desktop ? 'desktop' : 'remote';
+  let scopeId;
+  let generation = 0;
+  if (desktop) {
+    const chosen = input.sessionId && findSession(input.sessionId) ? input.sessionId : activeSessionId();
+    if (input.sessionId && input.sessionId !== chosen && input.strictSession) throw new Error('未找到该对话。');
+    scopeId = chosen;
+    generation = Number(findSession(scopeId)?.generation || 0);
+  } else {
+    scopeId = String(input.thread ?? input.channel ?? '');
+    if (!scopeId) throw new Error('远程会话标识无效。');
+  }
+  const what = database.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE scope_kind = ? AND scope_id = ?')
+    .get(scopeKind, scopeId);
+  const seq = Number(what?.seq || 0) + 1;
+  const stamp = input.timestamp || new Date().toISOString();
+  const messageId = input.messageId && typeof input.messageId === 'string' ? input.messageId : newId('msg');
+  const trace = Array.isArray(input.toolTrace) && input.toolTrace.length ? JSON.stringify(input.toolTrace) : null;
+  database.prepare(`INSERT OR IGNORE INTO messages(message_id, scope_kind, scope_id, seq, role, text, status, request_id,
+    created_at, generation, channel, thread, tool_trace_json, replay_blocked)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    messageId, scopeKind, scopeId, seq, String(input.role || 'user'), input.text,
+    String(input.status || 'complete'), input.requestId || null, stamp, generation,
+    desktop ? 'desktop' : String(input.channel || 'remote'), input.thread || null, trace,
+    input.replayBlocked ? 1 : 0,
+  );
+  if (desktop) {
+    const session = database.prepare('SELECT * FROM sessions WHERE id = ?').get(scopeId);
+    const nextTitle = input.role === 'user' && (!session.title || session.title === DEFAULT_TITLE)
+      ? titleFromText(input.text) : session.title;
+    database.prepare('UPDATE sessions SET updated_at = ?, title = ?, revision = revision + 1 WHERE id = ?')
+      .run(stamp, nextTitle, scopeId);
+  }
+  return rowToMessage(database.prepare('SELECT * FROM messages WHERE message_id = ?').get(messageId));
+}
+
 function rowToMessage(row) {
   const trace = parseTrace(row.tool_trace_json);
   return {
@@ -218,6 +316,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
   let db = openDatabase(file);
   try {
     schema(db);
+    ensureColumn(db, 'requests', 'assistant_message_id', 'TEXT');
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   } catch (error) {
     try { db.close(); } catch { /* ignore */ }
@@ -273,7 +372,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
     const terms = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 8);
     if (!terms.length) return [];
     const size = Math.max(1, Math.min(30, Math.floor(Number(limit) || 8)));
-    const clauses = ["m.scope_kind = 'desktop'"];
+    const clauses = ["m.scope_kind = 'desktop'", 'm.replay_blocked = 0'];
     const params = [];
     if (sessionId) {
       clauses.push('m.scope_id = ?');
@@ -308,12 +407,6 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
       .map(({ score, ...row }) => row);
   }
 
-  function currentRequest(requestId, scopeKind, scopeId) {
-    if (!requestId) return null;
-    return requireDb().prepare('SELECT * FROM requests WHERE request_id = ? AND scope_kind = ? AND scope_id = ?')
-      .get(String(requestId), scopeKind, scopeId) || null;
-  }
-
   function activeSessionId() {
     const saved = meta('activeSessionId');
     return saved && findSession(saved) ? saved : (requireDb().prepare('SELECT id FROM sessions ORDER BY updated_at DESC, id DESC LIMIT 1').get()?.id || DEFAULT_SESSION_ID);
@@ -338,46 +431,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
   }
 
   function appendMessage(message) {
-    const input = message && typeof message === 'object' ? { ...message } : null;
-    if (!input || typeof input.text !== 'string') throw new Error('消息格式无效。');
-    return transact(requireDb(), () => {
-      const desktop = input.channel === 'desktop' || (!input.channel && (input.thread === 'desktop' || !input.thread));
-      const scopeKind = desktop ? 'desktop' : 'remote';
-      let scopeId;
-      let generation = 0;
-      if (desktop) {
-        const chosen = input.sessionId && findSession(input.sessionId) ? input.sessionId : activeSessionId();
-        if (input.sessionId && input.sessionId !== chosen && input.strictSession) throw new Error('未找到该对话。');
-        scopeId = chosen;
-        const session = findSession(scopeId);
-        generation = Number(session.generation || 0);
-      } else {
-        scopeId = String(input.thread ?? input.channel ?? '');
-        if (!scopeId) throw new Error('远程会话标识无效。');
-      }
-      const what = requireDb().prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE scope_kind = ? AND scope_id = ?')
-        .get(scopeKind, scopeId);
-      const seq = Number(what?.seq || 0) + 1;
-      const stamp = input.timestamp || new Date().toISOString();
-      const messageId = input.messageId && typeof input.messageId === 'string' ? input.messageId : newId('msg');
-      const trace = Array.isArray(input.toolTrace) && input.toolTrace.length ? JSON.stringify(input.toolTrace) : null;
-      requireDb().prepare(`INSERT OR IGNORE INTO messages(message_id, scope_kind, scope_id, seq, role, text, status, request_id,
-        created_at, generation, channel, thread, tool_trace_json, replay_blocked)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        messageId, scopeKind, scopeId, seq, String(input.role || 'user'), input.text,
-        String(input.status || 'complete'), input.requestId || null, stamp, generation,
-        desktop ? 'desktop' : String(input.channel || 'remote'), input.thread || null, trace,
-        input.replayBlocked ? 1 : 0,
-      );
-      if (desktop) {
-        const session = requireDb().prepare('SELECT * FROM sessions WHERE id = ?').get(scopeId);
-        const nextTitle = input.role === 'user' && (!session.title || session.title === DEFAULT_TITLE)
-          ? titleFromText(input.text) : session.title;
-        requireDb().prepare('UPDATE sessions SET updated_at = ?, title = ?, revision = revision + 1 WHERE id = ?')
-          .run(stamp, nextTitle, scopeId);
-      }
-      return rowToMessage(requireDb().prepare('SELECT * FROM messages WHERE message_id = ?').get(messageId));
-    });
+    return transact(requireDb(), () => insertMessageRow(requireDb(), message, { activeSessionId, findSession }));
   }
 
   function createSession(title = '', { projectId = null, projectName = null, mode: sessionMode = mode } = {}) {
@@ -403,37 +457,46 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
     return transact(requireDb(), () => {
       const messageIds = requireDb().prepare("SELECT message_id FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?")
         .all(sessionId).map(row => row.message_id);
-      const sourceMemoryIds = [];
+      const sourceMemoryIds = new Set(requireDb().prepare(`SELECT id FROM memories WHERE source_message_id IN
+        (SELECT message_id FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?)`).all(sessionId).map(row => row.id));
       for (const messageId of messageIds) {
-        for (const row of requireDb().prepare(`SELECT derived_id FROM source_links WHERE derived_kind = 'memory' AND source_id = ?`).all(messageId)) {
-          sourceMemoryIds.push(row.derived_id);
+        for (const row of requireDb().prepare("SELECT derived_id FROM source_links WHERE derived_kind = 'memory' AND source_kind = 'message' AND source_id = ?").all(messageId)) {
+          sourceMemoryIds.add(row.derived_id);
         }
       }
-      if (removeMemories) {
-        for (const id of sourceMemoryIds) {
-          requireDb().prepare("UPDATE memories SET state = 'forgotten', content = '', version = version + 1, updated_at = ? WHERE id = ?")
-            .run(new Date().toISOString(), id);
-        }
-      } else {
-        for (const id of sourceMemoryIds) {
+      const stamp = new Date().toISOString();
+      for (const id of sourceMemoryIds) {
+        if (removeMemories) {
+          requireDb().prepare(`UPDATE memories SET state = 'forgotten', content = '', topic_key = ?, source_message_id = NULL,
+            source_version = 0, version = version + 1, updated_at = ?, expires_at = NULL WHERE id = ?`)
+            .run(`__forgotten__${id}`, stamp, id);
+          requireDb().prepare("DELETE FROM source_links WHERE derived_kind = 'memory' AND derived_id = ?").run(id);
+          requireDb().prepare(`INSERT INTO tombstones(object_kind, object_id, version, reason, created_at)
+            VALUES ('memory', ?, (SELECT version FROM memories WHERE id = ?), 'delete-session', ?)
+            ON CONFLICT(object_kind, object_id) DO UPDATE SET version = excluded.version, created_at = excluded.created_at`)
+            .run(id, id, stamp);
+        } else {
           requireDb().prepare('UPDATE memories SET source_message_id = NULL, source_version = 0, version = version + 1, updated_at = ? WHERE id = ?')
-            .run(new Date().toISOString(), id);
+            .run(stamp, id);
         }
       }
       for (const messageId of messageIds) {
-        requireDb().prepare(`DELETE FROM source_links WHERE source_kind = 'message' AND source_id = ?`).run(messageId);
+        requireDb().prepare("DELETE FROM source_links WHERE source_kind = 'message' AND source_id = ?").run(messageId);
       }
       requireDb().prepare("DELETE FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare('DELETE FROM checkpoints WHERE session_id = ?').run(sessionId);
+      requireDb().prepare("DELETE FROM requests WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare('DELETE FROM session_grants WHERE session_id = ?').run(sessionId);
+      requireDb().prepare("DELETE FROM tool_results WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
       requireDb().prepare("INSERT INTO deleted_scopes(scope_kind, scope_id, deleted_at) VALUES ('desktop', ?, ?) ON CONFLICT(scope_kind, scope_id) DO UPDATE SET deleted_at = excluded.deleted_at")
-        .run(sessionId, new Date().toISOString());
+        .run(sessionId, stamp);
       const remaining = requireDb().prepare('SELECT id FROM sessions ORDER BY updated_at DESC, id DESC LIMIT 1').get();
       if (!remaining) {
-        const stamp = new Date().toISOString();
         requireDb().prepare(`INSERT INTO sessions(id, mode, title, generation, revision, created_at, updated_at)
           VALUES (?, 'normal', ?, 0, 1, ?, ?)`).run(DEFAULT_SESSION_ID, DEFAULT_TITLE, stamp, stamp);
         requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(DEFAULT_SESSION_ID);
-      } else if (activeSessionId() === sessionId) {
+      } else {
         requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(remaining.id);
       }
       return true;
@@ -444,8 +507,18 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
     if (typeof sessionId !== 'string' || !findSession(sessionId)) throw new Error('未找到该对话。');
     return transact(requireDb(), () => {
       const stamp = new Date().toISOString();
-      requireDb().prepare("DELETE FROM source_links WHERE derived_id IN (SELECT message_id FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?)").run(sessionId);
+      const messageIds = requireDb().prepare("SELECT message_id FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?")
+        .all(sessionId).map(row => row.message_id);
+      for (const messageId of messageIds) {
+        requireDb().prepare("DELETE FROM source_links WHERE source_kind = 'message' AND source_id = ?").run(messageId);
+      }
+      requireDb().prepare(`UPDATE memories SET source_message_id = NULL, source_version = 0, version = version + 1, updated_at = ?
+        WHERE source_message_id IN (SELECT message_id FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?)`)
+        .run(stamp, sessionId);
       requireDb().prepare("DELETE FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare('DELETE FROM checkpoints WHERE session_id = ?').run(sessionId);
+      requireDb().prepare("DELETE FROM requests WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare("DELETE FROM tool_results WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare(`UPDATE sessions SET title = ?, updated_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?`)
         .run(DEFAULT_TITLE, stamp, sessionId);
       requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(sessionId);
@@ -519,5 +592,5 @@ function historyDatabasePath(historyFile) {
 module.exports = {
   DB_FILE, SCHEMA_VERSION, PAGE_LIMIT, DEFAULT_TITLE, DEFAULT_SESSION_ID,
   sqliteAvailable, openDatabase, schema, transact, newId, normalizeTitle, titleFromText,
-  rowToSession, rowToMessage, createBotHistorySqlite, historyDatabasePath,
+  rowToSession, rowToMessage, insertMessageRow, createBotHistorySqlite, historyDatabasePath,
 };
