@@ -192,7 +192,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools
 
 ### Context & Usage Side-Panel Extension (`agy-context-speed`)
 
-[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) is a side-panel extension by the same author (not needed in Powertools mode) showing context usage, generation speed (arithmetic mean of per-request speed, output ÷ streaming time excluding TTFT, across up to 20 qualifying streaming samples from the last 40 ordinary requests; when none qualify, the median end-to-end speed of up to 20 recent requests in that window), cache hits, and equivalent third-party API cost estimates (session costs under **All**; period view shows this week and this month only). This repository includes `plugins/agy-context-speed.lab.patch` targeting upstream commit `d4344b1`:
+[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) is a side-panel extension by the same author (not needed in Powertools mode) showing context usage, generation speed (total output divided by total streaming time excluding TTFT, using up to 20 qualifying samples from the last 40 ordinary requests after outlier filtering; each must have at least 50 output tokens and 300 ms of streaming; when none qualify, the median end-to-end speed of up to 20 recent requests in that window), cache hits, and equivalent third-party API cost estimates (session costs under **All**; period view shows this week and this month only). This repository includes `plugins/agy-context-speed.lab.patch` targeting upstream commit `d4344b1`:
 
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git

@@ -192,7 +192,7 @@ python3 scripts/build_app.py --source /Applications/Antigravity.app --powertools
 
 ### 上下文与用量侧边面板（agy-context-speed）
 
-[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 为同一作者的侧边面板插件（Powertools 模式下无需另装），显示上下文占用、生成速度（从最近 40 条普通请求中取至多 20 个合格流式样本，按单次速度（输出 ÷ 流式耗时，不含首字等待）取算术平均；无合格流式样本时回退到窗口内至多 20 次端到端速度的中位数）、缓存命中与第三方等价 API 费用估算（本会话见「全部」，周期区仅示本周/本月）。本仓库提供针对上游提交 `d4344b1` 的补丁 `plugins/agy-context-speed.lab.patch`：
+[agy-context-speed](https://github.com/Fanch-hui/agy-context-speed) 为同一作者的侧边面板插件（Powertools 模式下无需另装），显示上下文占用、生成速度（从最近 40 条普通请求中取至多 20 个合格流式样本，每次至少输出 50 个 Token 且流式耗时至少 300 毫秒，过滤异常值后用总输出量除以总流式耗时（不含首字等待）；无合格流式样本时回退到窗口内至多 20 次端到端速度的中位数）、缓存命中与第三方等价 API 费用估算（本会话见「全部」，周期区仅示本周/本月）。本仓库提供针对上游提交 `d4344b1` 的补丁 `plugins/agy-context-speed.lab.patch`：
 
 ```sh
 git clone https://github.com/Fanch-hui/agy-context-speed.git

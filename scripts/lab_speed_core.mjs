@@ -1,8 +1,8 @@
 // Shared with the standalone Context & Speed patch; keep that embedded copy in sync.
 export const SPEED_SAMPLE = 20;
 export const MIN_STREAM_MS = 500;
-export const MIN_SHORT_STREAM_MS = 100;
-export const MIN_STREAM_OUTPUT = 20;
+export const MIN_SHORT_STREAM_MS = 300;
+export const MIN_STREAM_OUTPUT = 50;
 export const BUFFERED_TAIL_MAX_MS = 1500;
 export const BUFFERED_TAIL_MAX_RATIO = 0.06;
 export const BUFFERED_TAIL_MIN_OUTPUT = 500;
@@ -11,10 +11,13 @@ const RECENT_REQUEST_WINDOW = 40;
 const SUSTAINED_MIN_OUTPUT = 100;
 const MIN_OUTLIER_SAMPLES = 5;
 const TAIL_BURST_RATIO = 0.5;
-const TAIL_BURST_MULT = 3;
+const TAIL_BURST_MULT = 2;
 const TAIL_MAD_FACTOR = 4.5;
-const STREAM_MULT = 4;
+const STREAM_MULT = 2.5;
 const STREAM_MAD_FACTOR = 6;
+// Restoring an outlier requires stronger evidence than using a peer as a baseline.
+const SPEEDUP_MIN_MS = 1500;
+const SPEEDUP_MIN_OUTPUT = 150;
 const SPEEDUP_RUN = 3;
 const SPEEDUP_MAX_RATIO = 1.25;
 
@@ -73,10 +76,6 @@ function median(values) {
   return values.length ? quantile([...values].sort((a, b) => a - b), 0.5) : null;
 }
 
-function mean(values) {
-  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
-}
-
 function isTailBurst(m) {
   return m.effectiveMs > 0 && m.streamMs > 0 && m.streamMs < m.effectiveMs * TAIL_BURST_RATIO;
 }
@@ -119,7 +118,7 @@ function keepSmallGroup(measured, checkBurst, kept) {
 }
 
 function isTrustedSpeedup(m) {
-  return m.tps > 0 && m.streamMs >= MIN_STREAM_MS && m.out >= SUSTAINED_MIN_OUTPUT && !m.buffered
+  return m.tps > 0 && m.streamMs >= SPEEDUP_MIN_MS && m.out >= SPEEDUP_MIN_OUTPUT && !m.buffered
     && !(m.effectiveMs > 0 && m.streamMs / m.effectiveMs < BUFFERED_TAIL_MAX_RATIO);
 }
 
@@ -195,7 +194,7 @@ export function summarizeSpeedPool(items = [], streaming = true) {
   }
   if (!values.length) return { tps: null, peakTps: null, output: 0, duration: 0, count: 0 };
   return {
-    tps: round(streaming ? mean(values) : median(values)),
+    tps: round(streaming ? output * 1000 / duration : median(values)),
     peakTps: round(Math.max(...values)),
     output, duration, count: values.length,
   };
