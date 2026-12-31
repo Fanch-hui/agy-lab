@@ -45,6 +45,11 @@ async function normalizeContextHint({
 } = {}) {
   if (scope !== 'desktop' || temporary || !session) return null;
   const input = rawHint && typeof rawHint === 'object' && !Array.isArray(rawHint) ? rawHint : {};
+  const hasHint = ['targetCloneId', 'projectId', 'workspacePath', 'check', 'autoHandoff', 'dependsOn']
+    .some(key => input[key] !== undefined && input[key] !== null && input[key] !== ''
+      && !(Array.isArray(input[key]) && !input[key].length))
+    || input.useWorktree === true;
+  if (!session.projectId && !hasHint) return null;
   const projects = typeof listProjects === 'function' ? (listProjects()?.projects || []) : [];
 
   let project = null;

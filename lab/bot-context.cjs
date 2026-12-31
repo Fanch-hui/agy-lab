@@ -21,16 +21,44 @@ function estimateTokens(value) {
   return Math.max(1, Math.ceil(tokens));
 }
 
+function positiveTokens(value) {
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.floor(number) : 0;
+}
+
 function inputBudget(connection) {
-  const contextTokens = Number(connection?.contextTokens) || Number(connection?.providerContextTokens) || DEFAULT_CONTEXT_TOKENS;
-  const providerTotal = Number(connection?.providerContextTokens) || 0;
-  const capacity = providerTotal || contextTokens;
-  const output = Number(connection?.providerOutputTokens) || outputTokensFor(connection, capacity);
-  const afterOutput = providerTotal
-    ? Math.min(contextTokens, Math.max(0, providerTotal - output))
-    : Math.max(1024, capacity - (Number(connection?.providerOutputTokens) ? output : 0));
+  const rawConfigured = positiveTokens(connection?.contextTokens);
+  const configuredInput = rawConfigured || DEFAULT_CONTEXT_TOKENS;
+  const configuredKnown = Boolean(rawConfigured);
+  const explicitInput = positiveTokens(connection?.providerInputTokens)
+    || positiveTokens(connection?.inputTokenLimit) || positiveTokens(connection?.providerInputLimit);
+  const providerWindow = positiveTokens(connection?.providerContextTokens);
+  const inputOnlyProtocol = connection?.wireApi === 'gemini' || connection?.wireApi === 'anthropic';
+  const providerInputOnly = explicitInput || (providerWindow && inputOnlyProtocol ? providerWindow : 0);
+  const capacity = providerWindow || configuredInput;
+  const outputReserve = connection
+    ? outputTokensFor(connection, capacity)
+    : Math.min(32768, Math.floor(capacity / 2));
+  let afterOutput;
+  let estimated;
+  if (providerInputOnly) {
+    afterOutput = Math.min(configuredInput, providerInputOnly);
+    estimated = false;
+  } else if (providerWindow) {
+    afterOutput = Math.min(configuredInput, Math.max(0, providerWindow - outputReserve));
+    estimated = false;
+  } else {
+    afterOutput = configuredInput;
+    estimated = true;
+  }
   const reserve = Math.ceil(afterOutput * 0.05);
-  return { availableInput: Math.max(1024, afterOutput - reserve), outputReserve: output, configuredInput: contextTokens, estimated: !providerTotal };
+  const availableInput = Math.max(0, afterOutput - reserve);
+  return {
+    availableInput, outputReserve, configuredInput, configuredKnown, reserve,
+    providerWindow: providerWindow || null, providerInputOnly: providerInputOnly || null,
+    independentInput: Boolean(providerInputOnly), totalWindow: !providerInputOnly && providerWindow ? providerWindow : null,
+    estimated,
+  };
 }
 
 function memoryText(entries) {
@@ -172,13 +200,23 @@ function summarizeToolResponse(response) {
   return slim;
 }
 
+function splitUnits(contents) {
+  const units = [];
+  for (const item of contents) {
+    if (plainUserText(item) !== null || !units.length) units.push([item]);
+    else units[units.length - 1].push(item);
+  }
+  return units;
+}
+
 // Keep tool call/response groups paired. Shrink oldest oversized results when the estimate reaches 70%.
-function shrinkToolResults(contents, budgetTokens, { thresholdRatio = TOOL_SHRINK_RATIO, targetRatio = 0.62, minChars = 1000 } = {}) {
+function shrinkToolResults(contents, budgetTokens, { thresholdRatio = TOOL_SHRINK_RATIO, targetRatio = 0.62, minChars = 1000, fixedTokens = 0 } = {}) {
   if (!Array.isArray(contents)) return { contents, trimmed: 0 };
   const budget = Number(budgetTokens) || 0;
+  const fixed = Math.max(0, Number(fixedTokens) || 0);
   const threshold = Math.floor(budget * thresholdRatio);
-  const target = Math.floor(budget * targetRatio);
-  if (!threshold || estimateTokens(contents) <= threshold) return { contents, trimmed: 0 };
+  if (!budget || fixed + estimateTokens(contents) <= threshold) return { contents, trimmed: 0 };
+  const target = Math.max(fixed, Math.floor(budget * targetRatio));
   const next = cloneContents(contents);
   let trimmed = 0;
   for (const item of next) {
@@ -191,7 +229,7 @@ function shrinkToolResults(contents, budgetTokens, { thresholdRatio = TOOL_SHRIN
       const slim = summarizeToolResponse(response);
       part.functionResponse.response = slim;
       trimmed += 1;
-      if (estimateTokens(next) <= target) return { contents: next, trimmed };
+      if (fixed + estimateTokens(next) <= target) return { contents: next, trimmed };
     }
   }
   return { contents: next, trimmed };
@@ -234,19 +272,19 @@ function digestOldUnits(units, budgetTokens) {
 }
 
 // Local, deterministic compaction for completed older turns. Keeps recent turns and current question intact.
-function compactOldTurns(contents, budgetTokens, { highRatio = COMPACT_RATIO, keepTurns = RECENT_TURNS_KEPT } = {}) {
+function compactOldTurns(contents, budgetTokens, { highRatio = COMPACT_RATIO, keepTurns = RECENT_TURNS_KEPT, fixedTokens = 0 } = {}) {
   if (!Array.isArray(contents)) return { contents, compactedUnits: 0 };
   const budget = Number(budgetTokens) || 0;
-  if (!budget || estimateTokens(contents) <= Math.floor(budget * highRatio)) return { contents, compactedUnits: 0 };
-  const units = [];
-  for (const item of contents) {
-    const start = plainUserText(item) !== null;
-    if (start || !units.length) units.push([item]);
-    else units[units.length - 1].push(item);
-  }
-  if (units.length <= keepTurns) return { contents, compactedUnits: 0 };
-  const oldUnits = units.slice(0, units.length - keepTurns);
-  const kept = cloneContents(units.slice(units.length - keepTurns).flat());
+  const fixed = Math.max(0, Number(fixedTokens) || 0);
+  if (!budget || fixed + estimateTokens(contents) <= Math.floor(budget * highRatio)) return { contents, compactedUnits: 0 };
+  const units = splitUnits(contents);
+  if (units.length <= 1) return { contents, compactedUnits: 0 };
+  const historyUnits = units.slice(0, -1);
+  if (historyUnits.length <= keepTurns) return { contents, compactedUnits: 0 };
+  const oldUnits = historyUnits.slice(0, historyUnits.length - keepTurns);
+  const keptHistory = historyUnits.slice(historyUnits.length - keepTurns);
+  const currentUnit = units[units.length - 1];
+  const kept = cloneContents([...keptHistory.flat(), ...currentUnit]);
   const digest = digestOldUnits(oldUnits, budget);
   const firstText = kept.length ? plainUserText(kept[0]) : null;
   if (firstText !== null) {
@@ -257,17 +295,58 @@ function compactOldTurns(contents, budgetTokens, { highRatio = COMPACT_RATIO, ke
   return { contents: kept, compactedUnits: oldUnits.length, digest };
 }
 
-// Re-budget before every model call. This never persists a rewritten history.
+function reduceOverBudgetHistory(contents, budget, fixedTokens) {
+  const units = splitUnits(cloneContents(contents));
+  if (units.length <= 1) return contents;
+  const currentUnit = units[units.length - 1];
+  let history = units.slice(0, -1);
+  const total = list => fixedTokens + estimateTokens([...list.flat(), ...currentUnit]);
+  // Shorten oversized older replies first while keeping their user question.
+  for (let index = 0; index < history.length && total(history) > budget; index++) {
+    const unit = history[index];
+    for (let itemIndex = unit.length - 1; itemIndex >= 0; itemIndex--) {
+      const item = unit[itemIndex];
+      if (item.role !== 'model') continue;
+      if (!Array.isArray(item.parts)) continue;
+      for (const part of item.parts) {
+        if (typeof part?.text === 'string' && estimateTokens(part.text) > 32) {
+          part.text = '[较早回答已省略；可按消息序号回查原文]';
+        }
+      }
+    }
+  }
+  while (history.length && total(history) > budget) history = history.slice(1);
+  return [...history.flat(), ...currentUnit];
+}
+
 function fitContents(contents, budgetTokens, options = {}) {
   const budget = Number(budgetTokens) || 0;
-  if (!budget) return { contents, trimmedTools: 0, compactedUnits: 0, overBudget: false, estimate: estimateTokens(contents), availableInput: budget };
-  const shrunk = shrinkToolResults(contents, budget, options.shrink || {});
-  const compacted = compactOldTurns(shrunk.contents, budget, options.compact || {});
-  const estimate = estimateTokens(compacted.contents);
+  const fixed = Math.max(0, Number(options.fixedTokens) || 0);
+  const measure = list => fixed + estimateTokens(list);
+  if (budget <= 0) {
+    return { contents, trimmedTools: 0, compactedUnits: 0, overBudget: measure(contents) > 0, estimate: measure(contents), availableInput: 0 };
+  }
+  let working = contents;
+  let trimmedTools = 0;
+  let compactedUnits = 0;
+  if (measure(working) >= Math.floor(budget * TOOL_SHRINK_RATIO)) {
+    const shrunk = shrinkToolResults(working, budget, { ...(options.shrink || {}), fixedTokens: fixed });
+    working = shrunk.contents;
+    trimmedTools = shrunk.trimmed;
+  }
+  if (measure(working) > Math.floor(budget * COMPACT_RATIO)) {
+    const compacted = compactOldTurns(working, budget, { ...(options.compact || {}), fixedTokens: fixed });
+    working = compacted.contents;
+    compactedUnits = compacted.compactedUnits || 0;
+    if (measure(working) > budget) working = reduceOverBudgetHistory(working, budget, fixed);
+  } else if (measure(working) > budget) {
+    working = reduceOverBudgetHistory(working, budget, fixed);
+  }
+  const estimate = measure(working);
   return {
-    contents: compacted.contents,
-    trimmedTools: shrunk.trimmed,
-    compactedUnits: compacted.compactedUnits || 0,
+    contents: working,
+    trimmedTools,
+    compactedUnits,
     overBudget: estimate > budget,
     estimate,
     availableInput: budget,
@@ -276,6 +355,7 @@ function fitContents(contents, budgetTokens, options = {}) {
 
 module.exports = {
   estimateTokens, inputBudget, memoryText, assembleMessageList, shrinkToolResults, compactOldTurns, fitContents,
+  truncateForBudget, splitUnits,
   MEMORY_TOKEN_CAP, MEMORY_RATIO, MEMORY_HEADER, HISTORY_TRUNCATION_NOTE,
   TOOL_SHRINK_RATIO, COMPACT_RATIO, COMPACT_TARGET_RATIO, RECENT_TURNS_KEPT,
 };

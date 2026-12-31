@@ -2,7 +2,8 @@
 
 // Model/tool loop orchestration separated from the Bot engine state facade.
 const { formatArgsSummary, sanitizeText } = require('./bot-history.cjs');
-const { assembleMessageList, fitContents, estimateTokens } = require('./bot-context.cjs');
+const { fitContents } = require('./bot-context.cjs');
+const { createBudgetWire } = require('./bot-context-request.cjs');
 
 function isAbortError(error, signal) {
   return Boolean(signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR');
@@ -13,23 +14,29 @@ function stoppedReply(text) {
   return partial ? `${partial}\n\n（已停止生成）` : '（已停止生成）';
 }
 
+function contextTooLarge(estimate, budget, stage = 'round') {
+  const error = new Error('本轮上下文超出模型可用输入上限，已阻止发送。请缩短当前问题或清理较早历史后重试。');
+  error.code = 'BOT_CONTEXT_TOO_LARGE';
+  error.details = { estimate, availableInput: budget, stage };
+  return error;
+}
+
 function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
   async function runToolRounds({
-    connection, clean, ctx, signal, onDelta, priorMessages, hint, memoryEntries, isolated, cache,
-    maxToolRounds, updateRequest, emitChat, recordUsage, systemInstruction, validateBeforeRound,
+    connection, clean, ctx, signal, onDelta, hint, cache,
+    maxToolRounds, updateRequest, emitChat, recordUsage, validateBeforeRound, contextPlan,
   }) {
-    const declarations = ctx.temporary ? [] : botTools.getDeclarations(ctx.scope);
+    const declarations = contextPlan.toolDeclarations;
+    const systemText = contextPlan.systemText;
+    const generationConfig = contextPlan.generationConfig;
     const allowedTools = new Set(declarations.map(item => item.name));
-    const systemText = `${systemInstruction}${ctx.temporary ? '\n临时对话：仅进行普通问答，不调用工具、不派发持久任务。' : ''}`;
-    const built = assembleMessageList({
-      priorMessages: isolated ? [] : priorMessages, currentText: clean,
-      memoryEntries: isolated ? [] : memoryEntries, connection,
-      systemTokens: estimateTokens(systemText), toolsTokens: estimateTokens(declarations),
-    });
-    let contents = built.contents;
-    const budget = built.stats.availableInput;
+    const budget = contextPlan.budget;
+    const fixedTokens = contextPlan.fixedTokens;
+    if (budget <= 0) {
+      throw contextTooLarge(contextPlan.stats?.totalEstimate || 0, budget, 'preflight');
+    }
+    let contents = JSON.parse(JSON.stringify(contextPlan.contents || []));
     const toolTrace = [];
-    const postsByRound = new Map();
 
     for (let round = 0; round < maxToolRounds; round++) {
       if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
@@ -37,14 +44,9 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
         await validateBeforeRound?.();
         if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
       }
-      const fitted = fitContents(contents, budget);
+      const fitted = fitContents(contents, budget, { fixedTokens });
       contents = fitted.contents;
-      if (fitted.overBudget) {
-        const error = new Error('本轮上下文超出可用输入上限。请缩短当前问题，或清理过早的历史后重试。');
-        error.code = 'BOT_CONTEXT_TOO_LARGE';
-        error.details = { estimate: fitted.estimate, availableInput: budget };
-        throw error;
-      }
+      if (fitted.overBudget) throw contextTooLarge(fitted.estimate, budget, 'round');
       let textOut = '';
       const fnCalls = [];
       if (round > 0 && ctx.scope === 'desktop') {
@@ -55,18 +57,41 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
         systemInstruction: { parts: [{ text: systemText }] },
         contents,
         ...(declarations.length ? { tools: [{ functionDeclarations: declarations }] } : {}),
+        ...(generationConfig ? { generationConfig } : {}),
+      };
+      const wire = createBudgetWire({ budget });
+      let posts = 0;
+      const attemptStarted = new Map();
+      const recordSafe = row => {
+        try { recordUsage?.(row); } catch (error) { console.warn('[agy-lab] Bot usage:', error?.message || error); }
       };
       try {
         await generateFn({
-          connection, request, signal,
+          connection, request, signal, wire,
           ...(cache ? { cache } : {}),
-          onPost: () => { postsByRound.set(round, (postsByRound.get(round) || 0) + 1); },
-          onUsage: (counts, cacheWrite) => recordUsage?.({
-            requestId: ctx.requestId, purpose: 'main', round, attempt: postsByRound.get(round) || 1,
-            modelHash: ctx.modelHash, inputTokens: counts?.promptTokenCount, outputTokens: counts?.outputTokenCount,
-            cachedTokens: counts?.cachedContentTokenCount, cacheWriteTokens: cacheWrite,
-            thoughtsTokens: counts?.thoughtsTokenCount, estimated: false,
-          }),
+          onPost: () => {
+            posts += 1;
+            attemptStarted.set(posts, Date.now());
+            recordSafe({
+              event: 'post', requestId: ctx.requestId, purpose: 'main', round, attempt: posts,
+              modelHash: ctx.modelHash,
+            });
+          },
+          onUsage: (counts, cacheWrite) => {
+            const attempt = Math.max(1, posts || 1);
+            const startedAt = attemptStarted.get(attempt);
+            recordSafe({
+              event: 'usage', requestId: ctx.requestId, purpose: 'main', round, attempt,
+              modelHash: ctx.modelHash,
+              inputTokens: counts?.promptTokenCount,
+              outputTokens: counts?.outputTokenCount ?? counts?.candidatesTokenCount,
+              cachedTokens: counts?.cachedContentTokenCount,
+              cacheWriteTokens: cacheWrite ?? counts?.cacheWriteTokens,
+              thoughtsTokens: counts?.thoughtsTokenCount,
+              durationMs: startedAt ? Date.now() - startedAt : undefined,
+              estimated: false,
+            });
+          },
           onChunk: chunk => {
             if (signal?.aborted) return;
             for (const candidate of (chunk?.candidates || [])) {

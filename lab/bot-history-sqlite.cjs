@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DB_FILE = 'bot-history.sqlite3';
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 const PAGE_LIMIT = 50;
 const DEFAULT_TITLE = '新对话';
 const DEFAULT_SESSION_ID = 'default';
@@ -144,6 +144,7 @@ function schema(database) {
     CREATE INDEX IF NOT EXISTS tool_results_expiry ON tool_results(expires_at);
 
     CREATE TABLE IF NOT EXISTS usage (
+      session_id TEXT NOT NULL DEFAULT '',
       request_id TEXT NOT NULL,
       purpose TEXT NOT NULL DEFAULT 'main',
       round INTEGER NOT NULL DEFAULT 0,
@@ -154,10 +155,11 @@ function schema(database) {
       cached_tokens INTEGER,
       cache_write_tokens INTEGER,
       thoughts_tokens INTEGER,
-      estimated INTEGER NOT NULL DEFAULT 1,
+      estimated INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'unknown',
       duration_ms INTEGER,
       created_at TEXT NOT NULL,
-      PRIMARY KEY(request_id, purpose, round, attempt)
+      PRIMARY KEY(session_id, request_id, purpose, round, attempt)
     );
 
     CREATE TABLE IF NOT EXISTS checkpoints (
@@ -311,6 +313,60 @@ function rowToMessage(row) {
   };
 }
 
+function migrateUsageSchema(database) {
+  const columns = database.prepare('PRAGMA table_info(usage)').all();
+  if (!columns.length) return;
+  if (!columns.some(column => column.name === 'session_id')) {
+    transact(database, () => {
+      database.exec(`
+        ALTER TABLE usage RENAME TO usage_v2;
+        CREATE TABLE usage (
+          session_id TEXT NOT NULL DEFAULT '',
+          request_id TEXT NOT NULL,
+          purpose TEXT NOT NULL DEFAULT 'main',
+          round INTEGER NOT NULL DEFAULT 0,
+          attempt INTEGER NOT NULL DEFAULT 0,
+          model_hash TEXT,
+          input_tokens INTEGER,
+          output_tokens INTEGER,
+          cached_tokens INTEGER,
+          cache_write_tokens INTEGER,
+          thoughts_tokens INTEGER,
+          estimated INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'unknown',
+          duration_ms INTEGER,
+          created_at TEXT NOT NULL,
+          PRIMARY KEY(session_id, request_id, purpose, round, attempt)
+        );
+        INSERT OR REPLACE INTO usage(session_id, request_id, purpose, round, attempt, model_hash,
+          input_tokens, output_tokens, cached_tokens, cache_write_tokens, thoughts_tokens,
+          estimated, status, duration_ms, created_at)
+        SELECT
+          COALESCE((
+            SELECT CASE WHEN COUNT(DISTINCT scope_id) = 1 THEN MAX(scope_id) ELSE '' END
+            FROM requests r
+            WHERE r.request_id = old.request_id AND r.scope_kind = 'desktop'
+          ), ''),
+          old.request_id, old.purpose, old.round, old.attempt, old.model_hash,
+          old.input_tokens, old.output_tokens, old.cached_tokens, old.cache_write_tokens, old.thoughts_tokens,
+          old.estimated,
+          CASE
+            WHEN old.input_tokens IS NOT NULL AND old.output_tokens IS NOT NULL THEN 'reported'
+            WHEN old.input_tokens IS NOT NULL OR old.output_tokens IS NOT NULL THEN 'partial'
+            ELSE 'unknown'
+          END,
+          old.duration_ms, old.created_at
+        FROM usage_v2 old;
+        DROP TABLE usage_v2;
+      `);
+    });
+  } else {
+    ensureColumn(database, 'usage', 'status', "TEXT NOT NULL DEFAULT 'reported'");
+  }
+  database.exec('CREATE INDEX IF NOT EXISTS usage_request ON usage(request_id)');
+  database.exec('CREATE INDEX IF NOT EXISTS usage_session_created ON usage(session_id, created_at DESC)');
+}
+
 function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false } = {}) {
   if (!file) throw new Error('缺少 Bot 历史库位置。');
   let db = openDatabase(file);
@@ -321,6 +377,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
     }
     schema(db);
     ensureColumn(db, 'requests', 'assistant_message_id', 'TEXT');
+    migrateUsageSchema(db);
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
   } catch (error) {
     try { db.close(); } catch { /* ignore */ }
@@ -490,6 +547,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
       requireDb().prepare("DELETE FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare('DELETE FROM checkpoints WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM requests WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare('DELETE FROM usage WHERE session_id = ?').run(sessionId);
       requireDb().prepare('DELETE FROM session_grants WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM tool_results WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
@@ -522,6 +580,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
       requireDb().prepare("DELETE FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare('DELETE FROM checkpoints WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM requests WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare('DELETE FROM usage WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM tool_results WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare(`UPDATE sessions SET updated_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?`)
         .run(stamp, sessionId);

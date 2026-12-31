@@ -19,7 +19,7 @@ const { createUsageStore } = require('./bot-usage.cjs');
 const { createSessionRegistry, normalizeWindowKey } = require('./bot-sessions.cjs');
 const { createBotGeneration, isAbortError, stoppedReply } = require('./bot-generation.cjs');
 const { isMemoryCommand, runMemoryCommand } = require('./bot-memory-commands.cjs');
-const { assembleMessageList, fitContents, inputBudget, estimateTokens } = require('./bot-context.cjs');
+const { buildRequestContext } = require('./bot-context-request.cjs');
 const {
   RECIPIENT_CHOICES, digest, recipientHashOf, cacheFor, dataVersionOf,
   createRecipientChallenges,
@@ -149,7 +149,7 @@ function createBotEngine({
       sessions: sessions.list(key),
       messages: activeSessionId ? sessions.messages(activeSessionId, key) : [],
       activeRequest, desktopBusy: desktopRequests.isBusy(),
-      lastUsage: lastUsageBySession.get(activeSessionId) || null,
+      lastUsage: activeSessionId ? lastUsageForSession(activeSessionId) : null,
       events: events.slice(),
     };
   }
@@ -185,6 +185,7 @@ function createBotEngine({
     assertIdle();
     const key = normalizeWindowKey(windowKey);
     const target = sessions.clear(sessionId, key);
+    lastUsageBySession.delete(target);
     toolResultStore.clearAll();
     requestStore.clearLegacySession(target);
     emitStateChanged();
@@ -215,6 +216,7 @@ function createBotEngine({
     assertIdle();
     const key = normalizeWindowKey(windowKey);
     sessions.remove(sessionId, options || {}, key);
+    lastUsageBySession.delete(sessionId);
     clearLocalMarkers((_markerKey, marker) => marker?.sessionId === sessionId);
     toolResultStore.clearAll();
     requestStore.clearLegacySession(sessionId);
@@ -239,20 +241,27 @@ function createBotEngine({
 
   function abort(target = undefined, windowKey = undefined) { return desktopRequests.abort(target, windowKey); }
 
+  function lastUsageForSession(sessionId) {
+    if (!sessionId) return null;
+    if (lastUsageBySession.has(sessionId)) return lastUsageBySession.get(sessionId);
+    try {
+      const summary = usageStore.latestSessionSummary(sessionId);
+      if (summary) lastUsageBySession.set(sessionId, summary);
+      return summary || null;
+    } catch (error) {
+      console.warn('[agy-lab] Bot usage summary:', error?.message || error);
+      return null;
+    }
+  }
+
   function refreshLastUsage(sessionId, requestId) {
     if (!sessionId || !requestId) return;
-    const rows = usageStore.list(requestId).filter(row => row.purpose === 'main');
-    if (!rows.length) return;
-    const sum = field => {
-      const values = rows.map(row => row[field]).filter(value => value !== null && value !== undefined);
-      return values.length ? values.reduce((a, b) => a + b, 0) : null;
-    };
-    lastUsageBySession.set(sessionId, {
-      requestId, calls: rows.length, rounds: new Set(rows.map(row => row.round)).size,
-      inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'),
-      cachedTokens: sum('cachedTokens'), cacheWriteTokens: sum('cacheWriteTokens'),
-      thoughtsTokens: sum('thoughtsTokens'), estimated: false, updatedAt: new Date().toISOString(),
-    });
+    try {
+      const summary = usageStore.latestSessionSummary(sessionId);
+      if (summary) lastUsageBySession.set(sessionId, summary);
+    } catch (error) {
+      console.warn('[agy-lab] Bot usage summary:', error?.message || error);
+    }
   }
 
   function ownerKeyFor(key, scope, targetSessionId, temporary, thread) {
@@ -422,6 +431,8 @@ function createBotEngine({
         listJobs: () => botTools?.scheduler?.list?.() || [],
       });
       let memoryEntries = [];
+      const startMemoryRevision = memoryService.getRevision();
+      const startGeneration = session?.generation || 0;
       if (persistent && session && session.mode !== 'temporary') {
         memoryEntries = memoryService.contextEntries({
           scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
@@ -458,7 +469,37 @@ function createBotEngine({
           assistantMessage: res.assistantMessage?.messageId || null };
       }
 
-      const resolved = await resolveConnection(activeConnId, effectiveSignal);
+      let resolved;
+      try {
+        resolved = await resolveConnection(activeConnId, effectiveSignal);
+      } catch (error) {
+        if (isAbortError(error, effectiveSignal)) {
+          return {
+            reply: stoppedReply(''), toolTrace: [], aborted: true, requestId: reqId,
+            ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+          };
+        }
+        throw error;
+      }
+      if (effectiveSignal.aborted) {
+        return {
+          reply: stoppedReply(''), toolTrace: [], aborted: true, requestId: reqId,
+          ...(targetSessionId ? { sessionId: targetSessionId } : {}),
+        };
+      }
+      if (persistent && memoryService.getRevision() !== startMemoryRevision) {
+        const error = new Error('长期记忆已变更，本请求已停止发送，请重新提问。');
+        error.code = 'BOT_CONTEXT_STALE';
+        throw error;
+      }
+      if (persistent) {
+        const latest = historyStore.sessionInfo(targetSessionId);
+        if (!latest || Number(latest.generation || 0) !== Number(startGeneration)) {
+          const error = new Error('当前对话已变更或清空，本请求已停止。');
+          error.code = 'BOT_CONTEXT_STALE';
+          throw error;
+        }
+      }
       ctx.modelHash = digest('bot-model', resolved?.id || activeConnId, resolved?.model || '').slice(0, 12);
       const rHash = recipientHashOf({ ...resolved, id: resolved?.id || activeConnId });
       let isolated = false;
@@ -506,19 +547,23 @@ function createBotEngine({
         }
       }
 
-      const hintPrefix = buildContextHintPrefix(sanitizedHint);
+      const hintPrefix = isolated ? '' : buildContextHintPrefix(sanitizedHint);
       const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
-      const preflight = assembleMessageList({
-        priorMessages: isolated ? [] : priorMessages, currentText: modelInput,
-        memoryEntries: isolated ? [] : memoryEntries, connection: resolved,
-        systemTokens: estimateTokens(SYSTEM_INSTRUCTION), toolsTokens: estimateTokens(temporary ? [] : botTools.getDeclarations(scope)),
+      const toolDeclarations = temporary ? [] : (botTools.getDeclarations(scope) || []);
+      const contextPlan = buildRequestContext({
+        priorMessages: isolated ? [] : priorMessages,
+        currentText: modelInput,
+        memoryEntries: isolated ? [] : memoryEntries,
+        connection: resolved,
+        systemInstruction: SYSTEM_INSTRUCTION,
+        temporary,
+        toolDeclarations,
       });
-      const preflightFit = fitContents(preflight.contents, preflight.stats.availableInput);
-      if (preflightFit.overBudget) {
+      if (contextPlan.stats.overBudget) {
         if (desktopEntry) desktopRequests.finish(desktopEntry);
         const error = new Error('本次问题超出模型可用输入上限，已保留草稿。请缩短内容或减少附件后重试。');
         error.code = 'BOT_CONTEXT_TOO_LARGE';
-        error.details = { estimate: preflightFit.estimate, availableInput: preflight.stats.availableInput };
+        error.details = { estimate: contextPlan.stats.totalEstimate, availableInput: contextPlan.budget };
         throw error;
       }
 
@@ -553,8 +598,6 @@ function createBotEngine({
         }
       };
       const cache = cacheFor(resolved, rHash, targetSessionId || thread, isolated);
-      const startMemoryRevision = memoryService.getRevision();
-      const startGeneration = session?.generation || 0;
       const validateBeforeRound = async () => {
         if (effectiveSignal.aborted) return;
         if (persistent && memoryService.getRevision() !== startMemoryRevision) {
@@ -598,11 +641,17 @@ function createBotEngine({
       };
       const result = await generation.runToolRounds({
         connection: resolved, clean: modelInput, ctx, signal: effectiveSignal, onDelta: wrappedDelta,
-        priorMessages, hint: sanitizedHint, memoryEntries, isolated, cache, maxToolRounds: config.maxToolRounds,
-        systemInstruction: SYSTEM_INSTRUCTION,
+        hint: sanitizedHint, cache, maxToolRounds: config.maxToolRounds, contextPlan,
         updateRequest: desktopEntry ? patch => desktopRequests.update(desktopEntry, patch) : null,
         emitChat, validateBeforeRound,
-        recordUsage: persistent ? row => { usageStore.record(row); refreshLastUsage(targetSessionId, row.requestId); } : null,
+        recordUsage: persistent ? row => {
+          try {
+            usageStore.record({ sessionId: targetSessionId, ...row });
+            refreshLastUsage(targetSessionId, row.requestId);
+          } catch (error) {
+            console.warn('[agy-lab] Bot usage:', error?.message || error);
+          }
+        } : null,
       });
       if (scope !== 'desktop' && result.aborted) {
         return { ...result, toolTrace: [], requestId: reqId };
@@ -703,19 +752,23 @@ function createBotEngine({
       scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
       projectId: session.projectId || null, includePersonal: session.mode !== 'projectOnly',
     });
-    const budget = inputBudget(conn);
-    const built = assembleMessageList({
-      priorMessages: sid ? sessions.messages(sid, key) : [], currentText: String(draft || ''), memoryEntries, connection: conn,
-      systemTokens: estimateTokens(SYSTEM_INSTRUCTION),
-      toolsTokens: estimateTokens(temporary ? [] : (botTools?.getDeclarations?.('desktop') || [])),
+    const built = buildRequestContext({
+      priorMessages: sid ? sessions.messages(sid, key) : [],
+      currentText: String(draft || ''),
+      memoryEntries,
+      connection: conn,
+      systemInstruction: SYSTEM_INSTRUCTION,
+      temporary,
+      toolDeclarations: temporary ? [] : (botTools?.getDeclarations?.('desktop') || []),
     });
+    const budget = built.budgetInfo;
     return {
       sessionId: sid, temporary,
       scope: { mode: session?.mode || 'normal', projectId: session?.projectId || null, projectName: session?.projectName || null },
       ...built.stats, memoryEntries: memoryEntries.map(item => ({
         id: item.id, version: item.version, topicKey: item.topicKey, content: item.content, scopeKind: item.scopeKind,
       })),
-      budget, lastUsage: sid ? lastUsageBySession.get(sid) || null : null,
+      budget, lastUsage: sid ? lastUsageForSession(sid) : null,
     };
   }
 
@@ -760,7 +813,7 @@ function createBotEngine({
     memoryPrepare: input => memoryService.prepare(input || {}),
     memoryCommit, memoryForget,
     contextPreview,
-    usageOf: requestId => usageStore.list(requestId),
+    usageOf: (requestId, sessionId = null) => usageStore.list({ requestId, sessionId }),
     getRecentEvents: () => events.slice(),
     onEvent: listener => {
       listeners.add(listener);
