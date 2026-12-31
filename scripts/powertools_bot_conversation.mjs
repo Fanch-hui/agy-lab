@@ -145,7 +145,7 @@ function __LabBotEditor({labBot,dockRef}){
    __agyLabBotPicker:__LabBotEditor,
    triggerAttributes:{"data-agy-lab-bot-picker-trigger":"true"},
    footerExtra:picker.manageLabel?I.createElement(SM,{"data-testid":"model-selector-manage-api-key",onClick:()=>{setPickerOpen(!1);picker.onManage?.();}},I.createElement(cy,{name:"key"}),I.createElement("span",{className:"text-sm flex-1"},picker.manageLabel)):void 0
-  })
+  }),...(picker.effortControl?[picker.effortControl]:[])
  ):null;
  const submit=(items,media,clear)=>{
   if((Array.isArray(media)&&media.length)||!Array.isArray(items)||items.some(it=>!it||!it.chunk||it.chunk.case!=="text")){reject();return;}
@@ -281,6 +281,10 @@ export function injectBotConversation(body) {
   updated = replaceCount(updated, 'messageHistoryConfig:U,isMessageHistoryDisabled:df,', `messageHistoryConfig:(${botOn})?void 0:U,isMessageHistoryDisabled:df,`);
   updated = replaceCount(updated, 'contextMenuPopupFn:tb,', `contextMenuPopupFn:(${botOn})?void 0:tb,`);
   updated = replaceCount(updated, 'cascadeId:Q,enterToSendOnTouch:Xa,sendWithModEnter:ab,', `cascadeId:(${botOn})?void 0:Q,enterToSendOnTouch:Xa,sendWithModEnter:ab,`);
+
+  // Keep the empty Lexical row in flow even when sending temporarily disables editing.
+  updated = replaceCount(updated, 'I.createElement(a2b,{placeholder:dk,ariaLabel:wa,',
+    `I.createElement(a2b,{placeholder:(${botOn})&&__LabBotDisabled?null:dk,contentEditableClassName:(${botOn})?"agy-lab-bot-text-row":void 0,ariaLabel:wa,`);
 
   // Native model picker must never publish Bot connections into the host catalogue.
   updated = replaceCount(updated,

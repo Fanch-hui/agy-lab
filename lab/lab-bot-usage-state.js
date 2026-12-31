@@ -44,6 +44,7 @@
       referenceIds: Array.isArray(value.referenceIds)
         ? value.referenceIds.filter(id => typeof id === 'string' && id) : [],
       memoryRevision: Number.isFinite(Number(value.memoryRevision)) ? Number(value.memoryRevision) : -1,
+      emptyChat: Boolean(value.emptyChat),
       historyKey: String(value.historyKey || ''),
       lastMessageId: String(value.lastMessageId || ''),
       summaryEnabled: Boolean(value.summaryEnabled),
@@ -79,6 +80,7 @@
       storageKind: source.storage?.kind || '',
       referenceIds,
       memoryRevision: source.memoryRevision,
+      emptyChat: !messages.length && !source.history?.total && !draft.trim() && !referenceIds.length,
       historyKey: [
         source.history?.sessionId || sid, source.history?.generation ?? info?.generation ?? 0,
         Number(source.history?.total ?? 0), messages.length,
@@ -230,7 +232,7 @@
     }
 
     async function fetchPreview() {
-      if (disposed || context.mode !== 'ready') return;
+      if (disposed || context.emptyChat || context.mode !== 'ready') return;
       const captured = context;
       const capturedSignature = signature;
       const seq = ++requestSeq;
@@ -281,7 +283,7 @@
     function schedulePreview(delay = debounceMs) {
       clearTimer();
       if (disposed) return;
-      if (context.mode !== 'ready') {
+      if (context.emptyChat || context.mode !== 'ready') {
         loading = false;
         preview = null;
         syncSummaryBinding();
@@ -326,7 +328,7 @@
       context = next;
       signature = nextSignature;
       requestSeq += 1;
-      if (identityChanged) open = false;
+      if (identityChanged || next.emptyChat) open = false;
       if (nonDraftChanged || context.mode !== 'ready') resetForContextChange();
       else syncSummaryBinding();
       schedulePreview(debounceMs);
@@ -341,7 +343,7 @@
     }
 
     function openPopover() {
-      if (disposed || open) return;
+      if (disposed || open || context.emptyChat) return;
       open = true;
       emit();
       if (context.mode === 'ready' && timer !== null) {

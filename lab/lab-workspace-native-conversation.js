@@ -100,7 +100,7 @@
     if (!cap) return null;
 
     function NativeBotConversation({
-      controller, snapshot, api, txt, onManageModels, usageIndicator = null,
+      controller, snapshot, api, txt, onManageModels, usageIndicator = null, effortControl = null,
     }) {
       const [localError, setLocalError] = R.useState('');
       const activeSessionId = snapshot.activeSessionId || '';
@@ -157,7 +157,7 @@
         errorMsg,
         draftText: controller.getDraft(activeSessionId),
         modelPicker: {
-          options: picker.options,
+          effortControl, options: picker.options,
           selected: picker.selected,
           manageLabel: picker.manageLabel,
           onSelect: onSelectModel,

@@ -43,7 +43,7 @@
       createOpen = !createOpen;
       renderCreateForm();
       if (createOpen) createNameInput?.focus?.();
-    }, 'ghost icon', { title: txt('新建分身', 'New clone'), 'aria-label': txt('新建分身', 'New clone'), dataset: { testid: 'agy-lab-clone-add-toggle' } });
+    }, 'ghost icon', { title: txt('新建应用分身', 'New app clone'), 'aria-label': txt('新建应用分身', 'New app clone'), dataset: { testid: 'agy-lab-clone-add-toggle' } });
     const syncBtn = btn(icon(SYNC_ICON, 14), () => {
       void runAction(async () => {
         const res = await api.cloneSyncHistory?.();
@@ -52,7 +52,7 @@
     }, 'ghost icon', { title: txt('同步历史与配置', 'Sync history & config'), 'aria-label': txt('同步', 'Sync') });
 
     const header = el('div', { className: 'agy-lab-rail-head' },
-      el('span', { className: 'agy-lab-rail-title' }, txt('分身', 'Clones')),
+      el('span', { className: 'agy-lab-rail-title' }, txt('应用分身', 'App clones')),
       el('div', { className: 'agy-lab-rail-actions' }, syncBtn, addToggleBtn));
 
     root.append(header, unsupportedEl, statusEl, createHost, listHost);
@@ -117,6 +117,7 @@
     }
 
     function renderCreateForm() {
+      listHost.hidden = !state.clones.length && (createOpen || state.supported === false);
       createHost.hidden = !createOpen || state.supported === false;
       addToggleBtn.setAttribute('aria-expanded', String(createOpen));
       if (!createOpen) return;
@@ -161,7 +162,7 @@
     }
 
     function renderCloneCard(clone) {
-      const dot = el('span', { className: 'agy-lab-clone-dot', style: { background: clone.color || '#3b82f6' } });
+      const dot = el('span', { className: 'agy-lab-clone-dot', style: { background: clone.color || '#3b82f6' } }, Array.from(clone.name || '?')[0]);
       const email = clone.running ? clone.leasedEmail : clone.preferredGoogleEmail;
       const googleMenu = menuSelect({
         value: email || '',
@@ -221,9 +222,11 @@
       unsupportedEl.hidden = state.supported !== false;
       renderCreateForm();
       if (!state.clones.length) {
-        listHost.replaceChildren(el('div', { className: 'agy-lab-rail-empty' }, txt(
-          '暂无分身，点右上角 + 新建。',
-          'No clones yet. Click + to create one.')));
+        listHost.replaceChildren(el('div', { className: 'agy-lab-rail-empty' },
+          el('span', { className: 'agy-lab-clone-windows', 'aria-hidden': 'true' }),
+          el('strong', null, txt('同时处理多个任务', 'Work on tasks in parallel')),
+          el('p', null, txt('在独立窗口中使用另一个账号，随时切回当前对话。', 'Use another account in a separate window and return to this chat anytime.')),
+          btn(txt('新建应用分身', 'New app clone'), () => addToggleBtn.click(), 'secondary')));
         return;
       }
       listHost.replaceChildren(...state.clones.map(renderCloneCard));

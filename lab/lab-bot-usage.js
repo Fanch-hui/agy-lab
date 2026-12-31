@@ -376,6 +376,7 @@
       const classes = ['agy-lab-bot-usage-trigger'];
       if (display.tone === 'warning') classes.push('is-warning');
       if (display.mode === 'commands' || display.mode === 'unavailable') classes.push('is-muted');
+      trigger.hidden = Boolean(snapshot.context?.emptyChat) || display.mode === 'unavailable';
       trigger.className = classes.join(' ');
       trigger.dataset.mode = display.mode;
       trigger.dataset.tone = display.tone;

@@ -86,6 +86,19 @@
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
 
     // Chat view
+    async function updateModel(patch) {
+      if (sending) { renderModelMenu(); return; }
+      try {
+        state = { ...state, ...(await api.botConfig(patch)) };
+        syncUsage();
+      } catch (error) { statusEl.textContent = cleanError(error); }
+      renderModelMenu();
+    }
+    const effortMenu = menuSelect({
+      placement: 'top', ariaLabel: txt('推理强度', 'Reasoning effort'), title: txt('推理强度', 'Reasoning effort'),
+      onChange: value => void updateModel({ connectionId: state.config.connectionId, reasoningEffort: value || null }),
+    });
+    effortMenu.element.hidden = true;
     const modelMenu = menuSelect({
       value: '',
       options: [{ value: '', label: txt('仅命令模式', 'Commands only') }],
@@ -93,12 +106,7 @@
       ariaLabel: txt('Bot 模型', 'Bot model'),
       title: txt('选择主控 Bot 使用的模型', 'Select model for Master Bot'),
       placement: 'top',
-      onChange: value => {
-        void api.botConfig({ connectionId: value || null }).then(next => {
-          state = { ...state, ...next };
-          syncUsage();
-        }).catch(error => { statusEl.textContent = cleanError(error); });
-      },
+      onChange: value => void updateModel({ connectionId: value || null }),
     });
     modelMenu.element.dataset.testid = 'agy-lab-bot-model-menu';
 
@@ -243,7 +251,7 @@
     const composerCard = el('div', { className: 'pt-subws-composer' },
       inputEl,
       el('div', { className: 'pt-subws-composer-bar' },
-        el('div', { className: 'pt-subws-composer-meta' }, modelMenu.element, usageSlot),
+        el('div', { className: 'pt-subws-composer-meta' }, modelMenu.element, effortMenu.element, usageSlot),
         el('div', { className: 'pt-subws-composer-actions' }, clearBtn, sendBtn)));
 
     function syncUsage() {
@@ -289,15 +297,9 @@
       options: [{ value: '0.1', label: '10%' }, { value: '0.2', label: '20%' }, { value: '0.3', label: '30%' }],
       onChange: value => void saveBotConfig({ quotaAlertThreshold: Number(value) }),
     });
-    const roundsMenu = menuSelect({
-      value: '6',
-      options: ['4', '6', '8', '12'].map(n => ({ value: n, label: n })),
-      onChange: value => void saveBotConfig({ maxToolRounds: Number(value) }),
-    });
     const autoCard = el('div', { className: 'agy-lab-card' },
       el('div', { className: 'agy-lab-setting-row' }, el('span', null, txt('任务完成通知', 'Task completed alerts')), autoBox),
-      el('div', { className: 'agy-lab-setting-row' }, el('span', null, txt('低额度预警阈值', 'Low quota alert')), thresholdMenu.element),
-      el('div', { className: 'agy-lab-setting-row' }, el('span', null, txt('最大工具轮次', 'Max tool rounds')), roundsMenu.element));
+      el('div', { className: 'agy-lab-setting-row' }, el('span', null, txt('低额度预警阈值', 'Low quota alert')), thresholdMenu.element));
     const channelsWrap = el('div', { className: 'agy-lab-channels-card', dataset: { testid: 'agy-lab-bot-channels-wrap' } });
     const memoryHost = el('div', { dataset: { testid: 'agy-lab-bot-memory-host' } });
     const settingsStatus = el('div', { className: 'agy-lab-status', role: 'status' });
@@ -363,6 +365,10 @@
     }
 
     function renderModelMenu() {
+      const levels = ui.botEffortOptions(state, txt);
+      effortMenu.element.hidden = !levels.length;
+      effortMenu.setOptions(levels);
+      effortMenu.setValue(state.config?.reasoningEffort || '');
       modelMenu.setValue(state.config?.connectionId || '');
       modelMenu.setOptions([
         { value: '', label: txt('仅命令模式', 'Commands only') },
@@ -919,7 +925,6 @@
         const cfg = state.config || {};
         autoBox.checked = cfg.autoNotifyEvents !== false;
         thresholdMenu.setValue(String(cfg.quotaAlertThreshold ?? 0.1));
-        roundsMenu.setValue(String(cfg.maxToolRounds ?? 6));
         renderViews();
       } catch (error) {
         statusEl.textContent = cleanError(error);
@@ -990,10 +995,10 @@
         try { document.removeEventListener?.('keydown', onHistoryKey); } catch { /* ignore */ }
         try { offChannels?.(); } catch { /* ignore */ }
         try { historyHosts?.earlier.dispose?.(); historyHosts?.references.dispose?.(); historyHosts?.overlay.dispose?.(); } catch { /* ignore */ }
+        effortMenu.destroy();
         try { modelMenu.destroy?.(); } catch { /* ignore */ }
         try { sessionMenu.destroy?.(); } catch { /* ignore */ }
         try { thresholdMenu.destroy?.(); } catch { /* ignore */ }
-        try { roundsMenu.destroy?.(); } catch { /* ignore */ }
         root.remove();
       },
       refresh,

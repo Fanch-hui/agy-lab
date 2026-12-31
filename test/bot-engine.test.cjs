@@ -156,9 +156,10 @@ test('bot engine handles slash commands without LLM and runs multi-turn tool loo
   const engine = createBotEngine({
     masterDir: env.dir,
     botTools: tools,
-    listConnections: () => [{ id: 'mock-conn', displayName: 'Mock Model', model: 'mock-1' }],
+    listConnections: () => [{ id: 'mock-conn', displayName: 'Mock Model', model: 'mock-1', efforts: ['low', 'high'] }],
     resolveConnection: async id => ({ id, model: 'mock-1', baseUrl: 'https://example.test', apiKey: 'test' }),
-    generateFn: async ({ request, onChunk }) => {
+    generateFn: async ({ request, onChunk, reasoningEffort }) => {
+      assert.equal(reasoningEffort, 'high');
       const last = request.contents.at(-1);
       if (last.role === 'user' && last.parts[0].functionResponse) {
         onChunk({ candidates: [{ content: { parts: [{ text: `已完成派发：${last.parts[0].functionResponse.response.cloneId}` }] } }] });
@@ -185,11 +186,14 @@ test('bot engine handles slash commands without LLM and runs multi-turn tool loo
   assert.match(sync.reply, /归档 1/);
 
   // Configure connection and exercise multi-turn tool loop.
-  engine.setConfig({ connectionId: 'mock-conn' });
+  assert.deepEqual(engine.getState().connections[0].efforts, ['low', 'high']);
+  assert.throws(() => engine.setConfig({ connectionId: 'mock-conn', reasoningEffort: 'max' }), /推理强度/);
+  engine.setConfig({ connectionId: 'mock-conn', reasoningEffort: 'high' });
   const res = await engine.sendMessage({ text: '帮我派一个构建检查任务' });
   assert.match(res.reply, /已完成派发：clone-2/);
   assert.equal(res.toolTrace.length, 1);
   assert.equal(res.toolTrace[0].name, 'dispatch_task');
+  assert.equal(engine.setConfig({ connectionId: '' }).config.reasoningEffort, null);
 });
 
 test('proactive monitor emits task_ended and deduplicated quota_alert events', async t => {

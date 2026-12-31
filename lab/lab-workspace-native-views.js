@@ -318,7 +318,7 @@
 
       return h('aside', { className: 'agy-lab-rail', 'data-testid': 'agy-lab-clones-section' },
         h('div', { className: 'agy-lab-rail-head' },
-          h('span', { className: 'agy-lab-rail-title' }, txt('分身', 'Clones')),
+          h('span', { className: 'agy-lab-rail-title' }, txt('应用分身', 'App clones')),
           h('div', { className: 'agy-lab-rail-actions' },
             h(Uy, {
               variant: 'ghost',
@@ -335,8 +335,8 @@
               variant: 'ghost',
               size: 'icon',
               type: 'button',
-              tooltip: txt('新建分身', 'New clone'),
-              'aria-label': txt('新建分身', 'New clone'),
+              tooltip: txt('新建应用分身', 'New app clone'),
+              'aria-label': txt('新建应用分身', 'New app clone'),
               'aria-expanded': createOpen,
               'data-testid': 'agy-lab-clone-add-toggle',
               disabled: supported === false,
@@ -370,7 +370,12 @@
             h(Uy, { variant: 'primary', size: 'sm', type: 'button', disabled: busy || !name.trim(), onClick: () => void handleCreate() }, txt('创建', 'Create')),
             h(Uy, { variant: 'ghost', size: 'sm', type: 'button', onClick: () => setCreateOpen(false) }, txt('取消', 'Cancel')))) : null,
         !clones.length
-          ? h('div', { className: 'agy-lab-rail-empty' }, txt('暂无分身，点右上角 + 新建。', 'No clones yet. Click + to create one.'))
+          ? !createOpen && supported !== false && h('div', { className: 'agy-lab-rail-empty' },
+              h('span', { className: 'agy-lab-clone-windows', 'aria-hidden': true }),
+              h('strong', null, txt('同时处理多个任务', 'Work on tasks in parallel')),
+              h('p', null, txt('在独立窗口中使用另一个账号，随时切回当前对话。', 'Use another account in a separate window and return to this chat anytime.')),
+              h(Uy, { variant: 'secondary', size: 'sm', type: 'button', onClick: () => setCreateOpen(true) },
+                txt('新建应用分身', 'New app clone')))
           : h('div', { className: 'agy-lab-rail-list' },
               ...clones.map(clone => {
                 const email = clone.running ? clone.leasedEmail : clone.preferredGoogleEmail;
@@ -378,7 +383,7 @@
                 return h('div', { key: clone.id, className: 'agy-lab-clone-card', 'data-clone-id': clone.id },
                   h('div', { className: 'agy-lab-clone-head' },
                     h('div', { className: 'agy-lab-clone-id' },
-                      h('span', { className: 'agy-lab-clone-dot', style: { background: clone.color || '#3b82f6' } }),
+                      h('span', { className: 'agy-lab-clone-dot', style: { background: clone.color || '#3b82f6' } }, Array.from(clone.name || '?')[0]),
                       h('span', { className: 'agy-lab-clone-name', title: clone.name }, clone.name),
                       h('span', { className: 'agy-lab-clone-status-dot', 'data-running': String(Boolean(clone.running)) })),
                     h('div', { className: 'agy-lab-clone-acts' },
@@ -522,7 +527,6 @@
       const cfg = botState?.config || {};
       const autoNotify = cfg.autoNotifyEvents !== false;
       const threshold = String(cfg.quotaAlertThreshold ?? 0.1);
-      const maxRounds = String(cfg.maxToolRounds ?? 6);
 
       async function refreshChannels() {
         try {
@@ -588,23 +592,6 @@
                 value: threshold,
                 options: [{ value: '0.1', label: '10%' }, { value: '0.2', label: '20%' }, { value: '0.3', label: '30%' }],
                 onChange: val => void saveConfig({ quotaAlertThreshold: Number(val) }),
-              })),
-        isComp(UP)
-          ? h(UP, {
-              key: 'rounds',
-              label: txt('最大工具轮次', 'Max tool rounds'),
-              rightElement: h(NativeMenuSelect, {
-                value: maxRounds,
-                options: ['4', '6', '8', '12'].map(n => ({ value: n, label: n })),
-                onChange: val => void saveConfig({ maxToolRounds: Number(val) }),
-              }),
-            })
-          : h('div', { key: 'rounds', className: 'agy-lab-setting-row' },
-              h('span', null, txt('最大工具轮次', 'Max tool rounds')),
-              h(NativeMenuSelect, {
-                value: maxRounds,
-                options: ['4', '6', '8', '12'].map(n => ({ value: n, label: n })),
-                onChange: val => void saveConfig({ maxToolRounds: Number(val) }),
               })),
       ];
       const autoCardBody = isComp(TP)

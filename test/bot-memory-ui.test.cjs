@@ -130,11 +130,13 @@ test('memory panel confirms drafts, handles conflicts, updates scope/session and
   t.after(() => panel.destroy());
   await tick(); await tick();
 
-  byTest(host, 'agy-lab-memory-topic').listeners.get('input')({ target: { value: 'regression.target' } });
+  assert.equal(byTest(host, 'agy-lab-memory-form').hidden, true);
+  byTest(host, 'agy-lab-memory-add').listeners.get('click')();
+  assert.equal(byTest(host, 'agy-lab-memory-form').hidden, false);
   byTest(host, 'agy-lab-memory-content').listeners.get('input')({ target: { value: '分身三' } });
   byTest(host, 'agy-lab-memory-save').listeners.get('click')();
   for (let i = 0; i < 4; i++) await tick();
-  assert.equal(prepared.at(-1).topicKey, 'regression.target');
+  assert.equal(prepared.at(-1).topicKey, '分身三');
   assert.equal(committed.length, 0, 'draft must not be saved before confirmation');
   assert.ok(byTest(host, 'agy-lab-memory-confirm'));
   assert.match(byTest(host, 'agy-lab-memory-confirm').textContent, /分身三/);
@@ -145,6 +147,7 @@ test('memory panel confirms drafts, handles conflicts, updates scope/session and
   assert.equal(shifted >= 1, true);
 
   // Existing topic conflict requires showing old vs new and explicit replace; still draft-only after prepare.
+  byTest(host, 'agy-lab-memory-add').listeners.get('click')();
   byTest(host, 'agy-lab-memory-topic').listeners.get('input')({ target: { value: 'reply.language' } });
   byTest(host, 'agy-lab-memory-content').listeners.get('input')({ target: { value: '中文 updated' } });
   byTest(host, 'agy-lab-memory-save').listeners.get('click')();

@@ -26,7 +26,7 @@ function contextTooLarge(estimate, budget, stage = 'round') {
 
 function createBotGeneration({ botTools, generateFn, toolResultStore, botCache } = {}) {
   async function runToolRounds({
-    connection, clean, ctx, signal, onDelta, hint, cache,
+    connection, reasoningEffort, clean, ctx, signal, onDelta, hint, cache,
     maxToolRounds, updateRequest, emitChat, recordUsage, validateBeforeRound, contextPlan,
   }) {
     const declarations = contextPlan.toolDeclarations;
@@ -71,7 +71,7 @@ function createBotGeneration({ botTools, generateFn, toolResultStore, botCache }
       });
       try {
         await generateFn({
-          connection, request, signal, wire,
+          connection, reasoningEffort, request, signal, wire,
           ...(cache ? { cache } : {}),
           onPost: () => usageCallbacks.onPost(),
           onUsage: usageCallbacks.onUsage,

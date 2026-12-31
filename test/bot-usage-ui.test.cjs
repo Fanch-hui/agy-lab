@@ -263,7 +263,7 @@ test('Bot usage controller debounces latest draft/references and discards stale 
     activeSessionId: 's2', sessions: [{ id: 's2', mode: 'normal', generation: 1 }],
     messages: [], history: { sessionId: 's2', generation: 1, total: 0 },
   });
-  controller.setContext(ui.botUsageContext(s2, '', []));
+  controller.setContext(ui.botUsageContext(s2, 'draft two', []));
   t.mock.timers.tick(300);
   await tick();
   assert.equal(calls.length, 4);
@@ -271,7 +271,7 @@ test('Bot usage controller debounces latest draft/references and discards stale 
     activeSessionId: 's3', sessions: [{ id: 's3', mode: 'normal', generation: 1 }],
     messages: [], history: { sessionId: 's3', generation: 1, total: 0 },
   });
-  controller.setContext(ui.botUsageContext(s3, '', []));
+  controller.setContext(ui.botUsageContext(s3, 'draft three', []));
   assert.equal(controller.getSnapshot().open, false);
   deferreds[3].resolve({ sessionId: 's2', ratio: 0.3 });
   await tick(); await tick();
@@ -712,4 +712,30 @@ test('workspace controller re-estimates on authoritative revision changes with u
   await tick(); await tick();
   assert.equal(previewCalls.length, before + 1, 'authoritative revision triggers fresh estimate');
   assert.equal(usage.getSnapshot().preview.checkpoint.id, 'cp1');
+});
+
+test('blank chats hide the context trigger and skip preview until there is input', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { doc, ui } = fixture();
+  const host = makeNode('div', doc);
+  let calls = 0;
+  const controller = ui.createBotUsageController({
+    api: { botContextPreview: async () => { calls++; return richPreview(); } }, debounceMs: 0,
+  });
+  const empty = baseState({ messages: [], history: { total: 0 } });
+  controller.setContext(ui.botUsageContext(empty));
+  const mount = ui.mountBotUsage(host, { controller, txt: zh => zh });
+  const trigger = byTest(host, 'agy-lab-bot-usage-trigger');
+  t.mock.timers.tick(1);
+  assert.equal(trigger.hidden, true);
+  assert.equal(calls, 0);
+  controller.setContext(ui.botUsageContext(empty, 'Hello'));
+  t.mock.timers.tick(1);
+  await tick();
+  assert.equal(trigger.hidden, false);
+  assert.equal(calls, 1);
+  controller.setContext(ui.botUsageContext({ ...empty, temporary: true }));
+  assert.equal(trigger.hidden, true);
+  mount.dispose();
+  controller.dispose();
 });

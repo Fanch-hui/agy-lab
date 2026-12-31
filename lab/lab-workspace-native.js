@@ -280,7 +280,7 @@
           onClick: () => setView(v => (v === 'tasks' ? 'chat' : 'tasks')),
         },
         ...(clonesOn ? [{
-          key: 'rail', icon: 'dock_to_right', label: txt('分身与额度', 'Clones & quota'),
+          key: 'rail', icon: 'dock_to_right', label: txt('应用分身', 'App clones'),
           pressed: railOpen, testId: 'agy-lab-ws-rail-toggle', dot: runningCount > 0,
           onClick: () => { railPinnedRef.current = true; setRailOpen(v => !v); },
         }] : []),
@@ -372,6 +372,15 @@
                 ? sessionSnapshot.errorMsg : '';
               const restoreNonce = sessionSnapshot.restoreDraft?.nonce || 0;
               const usageIndicator = h(UsageHost, { controller, txt });
+              const effortOptions = ui.botEffortOptions(botState, txt);
+              const effortControl = effortOptions.length ? h(NativeMenuSelect, {
+                value: botState.config.reasoningEffort || '', options: effortOptions,
+                ariaLabel: txt('推理强度', 'Reasoning effort'), title: txt('推理强度', 'Reasoning effort'),
+                disabled: sending, placement: 'top-start', testId: 'agy-lab-bot-effort',
+                onChange: value => void controller.updateConfig({
+                  connectionId: botState.config.connectionId, reasoningEffort: value || null,
+                }),
+              }) : null;
               const chatNode = h(ChatView, {
                 key: `${activeSessionId || 'default'}:${restoreNonce}`,
                 api,
@@ -394,7 +403,7 @@
                 historyEarlier: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'earlier' }),
                 historyReferences: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'references' }),
                 historyOverlay: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'overlay' }),
-                usageIndicator,
+                usageIndicator, effortControl,
               });
               if (!nativeAvailable) return chatNode;
               return h(ErrorBoundary, {
@@ -411,7 +420,7 @@
                     snapshot: sessionSnapshot,
                     api,
                     txt,
-                    usageIndicator,
+                    usageIndicator, effortControl,
                     onManageModels: () => {
                       if (typeof window === 'undefined') return;
                       queueMicrotask(() => window.dispatchEvent(new CustomEvent('agy-lab-bot-manage-models')));

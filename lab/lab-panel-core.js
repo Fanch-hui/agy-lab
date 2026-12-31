@@ -487,7 +487,20 @@
     return txt('正在整理较早对话…', 'Summarizing earlier context…');
   }
 
+  function botEffortOptions(state, txt) {
+    const row = state.connections?.find(c => c.id === state.config?.connectionId);
+    if (!row?.efforts?.length) return [];
+    const names = { none: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高' };
+    return [
+      { value: '', label: txt('默认强度', 'Default effort') },
+      ...row.efforts.map(value => ({
+        value, label: txt(names[value] || value, value[0].toUpperCase() + value.slice(1)),
+      })),
+    ];
+  }
+
   Object.assign(ui, {
+    botEffortOptions,
     botSummaryProgressLabel,
     createLabApi,
     createGoogleImportPreview,

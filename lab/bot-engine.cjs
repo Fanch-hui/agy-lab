@@ -106,6 +106,7 @@ function createBotEngine({
     const saved = readJson(configFile, {});
     return {
       connectionId: typeof saved.connectionId === 'string' && saved.connectionId ? saved.connectionId : null,
+      reasoningEffort: typeof saved.reasoningEffort === 'string' ? saved.reasoningEffort : null,
       commandsOnly: Boolean(saved.commandsOnly),
       maxToolRounds: Number.isInteger(saved.maxToolRounds) && saved.maxToolRounds >= 1 && saved.maxToolRounds <= 12
         ? saved.maxToolRounds : DEFAULT_CONFIG.maxToolRounds,
@@ -118,6 +119,12 @@ function createBotEngine({
     };
   }
   let config = loadConfig();
+
+  function selectedEffort(conns, id) {
+    if (!id || id !== config.connectionId || !config.reasoningEffort) return null;
+    const row = conns.find(item => item.id === id);
+    return row?.efforts?.includes(config.reasoningEffort) ? config.reasoningEffort : null;
+  }
 
   function connectionState(conns) {
     const list = Array.isArray(conns) ? conns : [];
@@ -181,6 +188,7 @@ function createBotEngine({
         ...config,
         summaryConnections: config.summaryConnections.slice(),
         summaryEnabled: Boolean(connection.id && config.summaryConnections.includes(connection.id)),
+        reasoningEffort: selectedEffort(conns, connection.id),
         connectionId: connection.id, connectionUnavailable: connection.unavailable,
       },
       storage: historyStore.getStorageStatus?.() || null,
@@ -191,6 +199,7 @@ function createBotEngine({
         const iconDetails = iconDetailsFor(c);
         return {
           id: c.id, name: c.displayName || c.name || c.model || c.id, model: c.model || '', baseUrl: c.baseUrl || '',
+          efforts: Array.isArray(c.efforts) ? c.efforts.slice() : [],
           ...(c.authType === 'siwc' ? { authType: 'siwc' } : {}),
           ...(iconDetails ? { iconDetails: { ...iconDetails } } : {}),
         };
@@ -220,6 +229,15 @@ function createBotEngine({
     if (Object.hasOwn(patch, 'commandsOnly')) {
       next.commandsOnly = Boolean(patch.commandsOnly);
       if (next.commandsOnly) next.connectionId = null;
+    }
+    if (next.connectionId !== config.connectionId) next.reasoningEffort = null;
+    if (Object.hasOwn(patch, 'reasoningEffort')) {
+      const effort = patch.reasoningEffort;
+      const row = listConnections?.()?.find(item => item.id === next.connectionId);
+      if (effort !== null && (typeof effort !== 'string' || !row?.efforts?.includes(effort))) {
+        throw new Error('当前模型不支持这个推理强度，请重新选择。');
+      }
+      next.reasoningEffort = effort;
     }
     if (Object.hasOwn(patch, 'autoNotifyEvents')) next.autoNotifyEvents = Boolean(patch.autoNotifyEvents);
     if (Object.hasOwn(patch, 'maxToolRounds')) {
@@ -538,6 +556,7 @@ function createBotEngine({
       const directoryConnection = conns.find(item => item.id === config.connectionId) || null;
       const connection = connectionState(conns);
       const activeConnId = connection.id;
+      const reasoningEffort = selectedEffort(conns, activeConnId) ?? undefined;
       if (!activeConnId || typeof resolveConnection !== 'function' || typeof generateFn !== 'function') {
         const reply = connection.unavailable
           ? '当前选择的模型连接不可用，请重新选择后再发送。请在 Bot 模型菜单选择可用连接。'
@@ -782,7 +801,7 @@ function createBotEngine({
         }
       }
       const result = await generation.runToolRounds({
-        connection: resolved, clean: modelInput, ctx, signal: effectiveSignal, onDelta: wrappedDelta,
+        connection: resolved, reasoningEffort, clean: modelInput, ctx, signal: effectiveSignal, onDelta: wrappedDelta,
         hint: isolated ? null : sanitizedHint, cache, maxToolRounds: config.maxToolRounds, contextPlan,
         updateRequest: desktopEntry ? patch => desktopRequests.update(desktopEntry, patch) : null,
         emitChat, validateBeforeRound, recordUsage,

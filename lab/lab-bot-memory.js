@@ -19,6 +19,7 @@
     let filter = 'all';
     let form = { scopeKind: 'personal', projectId: '', topicKey: '', content: '', expiresAt: '' };
     let formTouched = false;
+    let adding = false;
     let editing = null;
     let pending = null;
     let conflict = null;
@@ -36,7 +37,9 @@
     }
 
     function projectLabel(id) {
-      return projects.find(p => p.id === id)?.name || id || '';
+      const name = projects.find(p => p.id === id)?.name;
+      if (!name) return id || '';
+      return projects.some(p => p.id !== id && p.name === name) ? `${name} · ${id.slice(0, 6)}` : name;
     }
 
     function scopeLabel(memory) {
@@ -63,8 +66,9 @@
           if (session?.projectId) {
             form.scopeKind = 'project';
             form.projectId = session.projectId;
-          } else if (!form.projectId) {
+          } else {
             form.scopeKind = 'personal';
+            form.projectId = '';
           }
         }
         if (!newSessionProject && projects.length) newSessionProject = session?.projectId || projects[0].id;
@@ -105,7 +109,7 @@
       const result = await api.botHistoryUpgrade?.();
       if (!result?.ok) throw new Error(result?.error || '本地记忆库升级失败。');
       if (result.state) state = result.state;
-      setStatus(txt('已备份旧历史并切换为本地记忆库。', 'Old history was backed up and migrated to local storage.'));
+      setStatus(txt('升级完成，原聊天记录已备份。', 'Old history was backed up and migrated to local storage.'));
       formTouched = false;
       await load();
       onChanged?.();
@@ -126,7 +130,7 @@
       if (!newSessionProject) throw new Error(txt('请先选择项目。', 'Select a project first.'));
       const next = await api.botNewSession?.({ mode: newSessionMode, projectId: newSessionProject });
       if (next) state = next;
-      editing = null; pending = null; conflict = null; formTouched = false;
+      editing = null; pending = null; conflict = null; formTouched = false; adding = false;
       form = { ...form, content: '', topicKey: '', expiresAt: '', scopeKind: 'project', projectId: newSessionProject };
       setStatus(txt('已新建项目对话，后续消息绑定此项目。', 'Created a project conversation bound to this project.'));
       await load();
@@ -138,7 +142,7 @@
       const base = {
         scopeKind: form.scopeKind,
         ...(form.scopeKind === 'project' ? { projectId: form.projectId } : {}),
-        topicKey: form.topicKey,
+        topicKey: form.topicKey.trim() || Array.from(form.content.replace(/[^\p{L}\p{N}]+/gu, ' ').trim()).slice(0, 24).join(''),
         content: form.content,
         expiresAt: form.expiresAt || null,
         ...(editing ? { id: editing.id, action: 'update', expectedVersion: editing.version } : {}),
@@ -172,7 +176,7 @@
       return run(async () => {
         const result = await api.botMemoryCommit?.({ draftId: pending.draftId, operationId: `ui-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` });
         if (!result?.ok) throw new Error(result?.error || '保存记忆失败。');
-        pending = null; editing = null; conflict = null; formTouched = false;
+        pending = null; editing = null; conflict = null; formTouched = false; adding = false;
         form = { ...form, topicKey: '', content: '', expiresAt: '' };
         setStatus(txt('记忆已保存，下一轮请求生效。', 'Memory saved; it takes effect on the next request.'));
         await load();
@@ -201,6 +205,7 @@
     }
 
     function beginEdit(memory) {
+      adding = true;
       editing = { id: memory.id, version: memory.version };
       pending = null; conflict = null; formTouched = true;
       form = {
@@ -245,7 +250,7 @@
             })));
         } else if (storage.backupPath) {
           notices.push(el('div', { className: 'agy-lab-memory-banner', role: 'status', 'data-testid': 'agy-lab-memory-backup' },
-            el('span', null, txt('仍保留升级前的历史迁移备份。可手动确认清理，不影响当前 SQLite 数据。', 'A pre-migration history backup is still present. You can clear it explicitly without affecting current SQLite data.')),
+            el('span', null, txt('旧版聊天记录已备份。清理备份不会删除当前对话。', 'Clearing the old backup keeps your current chats intact.')),
             btn(txt('清理迁移备份', 'Clear backup'), () => { backupConfirm = true; render(); }, 'ghost', {
               disabled: busy, 'data-testid': 'agy-lab-memory-backup-clear',
             })));
@@ -271,12 +276,13 @@
       const modeLabel = session?.projectId
         ? `${session.mode === 'projectOnly' ? txt('项目专属', 'Project only') : txt('项目对话', 'Project')} · ${projectLabel(session.projectId)}`
         : txt('全局对话', 'Global chat');
-      const projectOptions = projects.map(project => el('option', { value: project.id, selected: project.id === newSessionProject }, `${project.name} (${project.id})`));
+      const projectOptions = projects.map(project => el('option', { value: project.id, selected: project.id === newSessionProject }, projectLabel(project.id)));
       const modeSelect = el('select', { className: 'agy-lab-select', 'aria-label': txt('对话范围', 'Conversation scope'), disabled: busy, onChange: event => { newSessionMode = event.target?.value || 'project'; } },
-        el('option', { value: 'project', selected: newSessionMode === 'project' }, txt('普通项目', 'Project')),
+        el('option', { value: 'project', selected: newSessionMode === 'project' }, txt('包含个人偏好', 'Include personal preferences')),
         el('option', { value: 'projectOnly', selected: newSessionMode === 'projectOnly' }, txt('项目专属（不读个人记忆）', 'Project only (no personal memory)')));
       const projectSelect = el('select', { className: 'agy-lab-select', 'aria-label': txt('新对话项目', 'Project for new chat'), disabled: busy || !projects.length, onChange: event => { newSessionProject = event.target?.value || ''; } }, ...projectOptions);
-      return el('div', { className: 'agy-lab-memory-session' },
+      return el('details', { className: 'agy-lab-memory-session' },
+        el('summary', null, txt('项目对话与上下文', 'Project chats and context')),
         el('div', { className: 'agy-lab-memory-line' },
           el('span', { className: 'agy-lab-memory-current', 'data-testid': 'agy-lab-memory-session-scope' }, `${txt('当前对话', 'Current chat')}：${session?.title || txt('新对话', 'New chat')} · ${modeLabel}`)),
         preview ? el('div', { className: 'agy-lab-memory-preview', 'data-testid': 'agy-lab-bot-context-preview' },
@@ -291,8 +297,8 @@
     function renderForm(storage) {
       if (storage?.kind !== 'sqlite') return null;
       const scopeOptions = [
-        { value: 'personal', label: txt('个人偏好（所有允许的对话）', 'Personal (all allowed chats)') },
-        ...projects.map(project => ({ value: `project:${project.id}`, label: `${txt('项目', 'Project')} · ${project.name}` })),
+        { value: 'personal', label: txt('个人偏好', 'Personal preferences') },
+        ...projects.map(project => ({ value: `project:${project.id}`, label: `${txt('项目', 'Project')} · ${projectLabel(project.id)}` })),
       ];
       const currentScope = form.scopeKind === 'project' ? `project:${form.projectId}` : 'personal';
       const scopeSelect = el('select', {
@@ -307,12 +313,12 @@
       }, ...scopeOptions.map(option => el('option', { value: option.value, selected: option.value === currentScope }, option.label)));
       const topicInput = el('input', {
         type: 'text', className: 'agy-lab-input', 'data-testid': 'agy-lab-memory-topic', maxLength: 80,
-        placeholder: txt('例如 regression.target', 'e.g. regression.target'), value: form.topicKey, disabled: busy,
+        placeholder: txt('例如，回复风格', 'e.g. Writing style'), value: form.topicKey, disabled: busy,
         onInput: event => { formTouched = true; form.topicKey = event.target?.value || ''; },
       });
       const contentInput = el('textarea', {
         className: 'agy-lab-input agy-lab-memory-content', 'data-testid': 'agy-lab-memory-content',
-        rows: 3, maxLength: 512, placeholder: txt('仅保存你确认的稳定偏好或决定', 'Only confirmed, durable preferences or decisions'),
+        rows: 3, maxLength: 512, placeholder: txt('例如，先用中文给出结论，再列出具体步骤。', 'For example, start with the answer, then list the steps.'),
         disabled: busy, onInput: event => { formTouched = true; form.content = event.target?.value || ''; },
       });
       contentInput.value = form.content;
@@ -322,23 +328,24 @@
       });
       expiryInput.value = form.expiresAt;
       const actions = [
-        btn(editing ? txt('准备更新', 'Review update') : txt('准备保存', 'Review memory'), () => void prepareSave(), 'primary', {
+        btn(editing ? txt('核对修改', 'Review changes') : txt('下一步', 'Review'), () => void prepareSave(), 'primary', {
           disabled: busy, 'data-testid': 'agy-lab-memory-save',
         }),
       ];
-      if (editing) {
-        actions.push(btn(txt('取消编辑', 'Cancel edit'), () => {
-          editing = null; form = { ...form, topicKey: '', content: '', expiresAt: '' }; formTouched = false; render();
-        }, 'ghost', { disabled: busy, 'data-testid': 'agy-lab-memory-edit-cancel' }));
-      }
-      return el('div', { className: 'agy-lab-card agy-lab-memory-form', 'data-testid': 'agy-lab-memory-form' },
+      actions.unshift(btn(txt('取消', 'Cancel'), () => {
+        editing = null; adding = false; formTouched = false;
+        form = { ...form, topicKey: '', content: '', expiresAt: '' };
+        setStatus('');
+        render();
+      }, 'ghost', { disabled: busy, 'data-testid': 'agy-lab-memory-edit-cancel' }));
+      return el('div', { className: 'agy-lab-memory-form', 'data-testid': 'agy-lab-memory-form', hidden: !adding },
+        el('label', { className: 'agy-lab-memory-field' }, el('span', null, txt('希望 Bot 记住什么？', 'What should Bot remember?')), contentInput),
         el('div', { className: 'agy-lab-memory-grid' },
           el('label', { className: 'agy-lab-memory-field' }, el('span', null, txt('适用范围', 'Scope')), scopeSelect),
-          el('label', { className: 'agy-lab-memory-field' }, el('span', null, txt('主题', 'Topic')), topicInput)),
-        el('label', { className: 'agy-lab-memory-field' }, el('span', null, txt('内容', 'Content')), contentInput),
-        el('div', { className: 'agy-lab-memory-line' },
-          el('label', { className: 'agy-lab-memory-field' }, el('span', null, txt('可选到期日', 'Optional expiry')), expiryInput),
-          ...actions));
+          el('label', { className: 'agy-lab-memory-field' }, el('span', null, txt('标题（可选）', 'Title (optional)')), topicInput)),
+        el('div', { className: 'agy-lab-memory-line agy-lab-memory-footer' },
+          el('label', { className: 'agy-lab-memory-field' }, el('span', null, txt('到期日（可选）', 'Expires (optional)')), expiryInput),
+          el('div', { className: 'agy-lab-memory-line' }, ...actions)));
     }
 
     function renderPending() {
@@ -349,10 +356,11 @@
           el('span', null, `${txt('范围', 'Scope')}：${pending.scopeKind === 'personal' ? txt('个人偏好', 'Personal') : projectLabel(pending.projectId)}`),
           el('span', null, `${txt('主题', 'Topic')}：${pending.topicKey}`),
           el('span', null, `${txt('内容', 'Content')}：${pending.content}`),
+          pending.expiresAt ? el('span', null, txt('到期日', 'Expires') + ' · ' + String(pending.expiresAt).slice(0, 10)) : null,
           pending.sourceMessageId ? el('span', null, `${txt('来源', 'Source')}：${pending.sourceMessageId}`) : null),
         el('div', { className: 'agy-lab-memory-line' },
           btn(txt('确认保存', 'Confirm save'), () => void commitDraft(), 'primary', { disabled: busy, 'data-testid': 'agy-lab-memory-confirm-save' }),
-          btn(txt('取消', 'Cancel'), () => { pending = null; conflict = null; render(); }, 'ghost', { disabled: busy })));
+          btn(txt('取消', 'Cancel'), () => { pending = null; conflict = null; setStatus(''); render(); }, 'ghost', { disabled: busy })));
     }
 
     function renderConflict() {
@@ -404,10 +412,9 @@
         el('div', { className: 'agy-lab-memory-item-head' },
           el('strong', null, memory.topicKey),
           el('span', { className: 'agy-lab-memory-scope' }, scopeLabel(memory)),
-          el('span', { className: 'agy-lab-memory-state' }, memory.state === 'active' ? txt('生效中', 'Active') : memory.state === 'expired' ? txt('已到期', 'Expired') : memory.state)),
+          el('span', { className: 'agy-lab-memory-state' }, memory.state === 'active' ? txt('生效中', 'Active') : memory.state === 'expired' ? txt('已到期', 'Expired') : txt('已停用', 'Disabled'))),
         el('div', { className: 'agy-lab-memory-item-content' }, memory.content),
-        el('div', { className: 'agy-lab-memory-item-meta' },
-          el('span', null, `${txt('版本', 'Version')} ${memory.version} · ${memory.updatedAt || ''}${memory.sourceMessageId ? ` · ${txt('有来源', 'Source linked')}` : ` · ${txt('无来源', 'No source')}`}`)),
+        memory.expiresAt ? el('div', { className: 'agy-lab-memory-item-meta' }, txt('到期日', 'Expires') + ' · ' + String(memory.expiresAt).slice(0, 10)) : null,
         el('div', { className: 'agy-lab-memory-line' }, ...actionButtons));
     }
 
@@ -416,25 +423,37 @@
       const storage = state?.storage || null;
       const children = [
         el('div', { className: 'agy-lab-memory-head' },
-          el('h3', { className: 'agy-lab-memory-title' }, txt('记忆', 'Memory')),
-          el('span', { className: 'agy-lab-memory-subtitle' }, txt('只保存你明确确认的内容', 'Only user-confirmed content'))),
-        el('div', { className: 'agy-lab-status', role: 'status', 'data-testid': 'agy-lab-memory-status' }, status),
-        storageBanner(storage),
-        renderSessionArea(),
+          el('h3', { className: 'agy-lab-memory-title' }, txt('长期记忆', 'Long-term memory')),
+          storage?.kind === 'sqlite' && !adding && btn(txt('添加记忆', 'Add memory'), () => {
+            adding = true;
+            setStatus('');
+            render();
+            root.querySelector?.('textarea')?.focus();
+          }, 'secondary', { disabled: busy, 'data-testid': 'agy-lab-memory-add' })),
+        el('p', { className: 'agy-lab-memory-subtitle' }, txt(
+          '让 Bot 在以后的对话里沿用你的偏好，例如“先说结论”。项目记忆只在对应项目中使用。确认保存后，下次提问生效。',
+          'Remember preferences such as “Lead with the answer” across chats. Project memories apply only in that project. Confirm to use a memory from your next question.')),
+        el('div', { className: 'agy-lab-status', role: 'status', hidden: !status, 'data-testid': 'agy-lab-memory-status' }, status),
       ];
       if (storage?.kind === 'sqlite') {
-        children.push(renderForm(storage), renderPending(), renderConflict());
+        children.push(renderPending() || renderConflict() || renderForm(storage));
         const filterSelect = el('select', { className: 'agy-lab-select', 'aria-label': txt('筛选记忆', 'Filter memory'), disabled: busy, onChange: event => { filter = event.target?.value || 'all'; render(); } },
           el('option', { value: 'all', selected: filter === 'all' }, txt('全部', 'All')),
           el('option', { value: 'personal', selected: filter === 'personal' }, txt('个人', 'Personal')),
           el('option', { value: 'project', selected: filter === 'project' }, txt('当前项目', 'Current project')));
         const items = visibleMemories();
-        children.push(el('div', { className: 'agy-lab-memory-list-head' }, el('span', null, `${txt('已保存的记忆', 'Saved memories')} · ${items.length}`), filterSelect));
-        children.push(items.length
+        if (memories.length) children.push(el('div', { className: 'agy-lab-memory-list-head' }, el('span', null, `${txt('已保存的记忆', 'Saved memories')} · ${items.length}`), filterSelect));
+        if (memories.length) children.push(items.length
           ? el('ul', { className: 'agy-lab-memory-list', 'data-testid': 'agy-lab-memory-list' }, ...items.map(renderMemory))
-          : el('div', { className: 'agy-lab-empty', 'data-testid': 'agy-lab-memory-empty' }, txt('还没有长期记忆。可以在上方填写，确认后保存。', 'No long-term memories yet. Fill in the form above and confirm to save.')));
+          : el('div', { className: 'agy-lab-empty', 'data-testid': 'agy-lab-memory-empty' }, txt('暂无匹配的记忆', 'No matching memories')));
       }
-      root.replaceChildren(...children);
+      const banner = storageBanner(storage);
+      if (storage?.kind === 'sqlite') children.push(renderSessionArea());
+      if (banner && storage?.kind === 'sqlite' && !backupConfirm && !storage.backupWarning && !storage.sizeWarning) {
+        children.push(el('details', { className: 'agy-lab-memory-session' },
+          el('summary', null, txt('旧版聊天备份', 'Previous chat backup')), banner));
+      } else if (banner) children.push(banner);
+      root.replaceChildren(...children.filter(Boolean));
     }
 
     render();
