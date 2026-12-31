@@ -26,6 +26,20 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
   let polling;
   const save = () => writeJsonAtomic(file, { jobs });
   const find = id => jobs.find(j => j.id === id);
+  function attachOperation(job, operationId) {
+    if (typeof operationId !== 'string' || !operationId) return false;
+    if (!job.operationId) { job.operationId = operationId; return true; }
+    if (job.operationId === operationId) return false;
+    const list = Array.isArray(job.operationIds) ? job.operationIds : [];
+    if (list.includes(operationId)) return false;
+    job.operationIds = [...list, operationId];
+    return true;
+  }
+  function findByOperation(operationId) {
+    if (typeof operationId !== 'string' || !operationId) return null;
+    const job = jobs.find(item => item?.operationId === operationId || item?.operationIds?.includes(operationId));
+    return job ? { ...response(job), id: job.id } : null;
+  }
   function serial(fn) {
     const result = chain.then(() => {
       if (readError) throw readError;
@@ -150,8 +164,11 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
     catch (error) { change(job, 'failed', error.message); }
   }
 
-  function submit(args) {
+  function submit(args, meta = {}) {
     return serial(async () => {
+      const operationId = typeof meta?.operationId === 'string' ? meta.operationId : null;
+      const existingOperation = operationId ? findByOperation(operationId) : null;
+      if (existingOperation) return existingOperation;
       const { prompt, cloneId = 'auto', projectId, workspacePath, model, useWorktree, title,
         dependsOn = [], check, requiresImages, autoHandoff } = args;
       if (!prompt?.trim() || prompt.length > 32000) throw new Error('任务描述须为 1–32000 字符。');
@@ -163,7 +180,10 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
       const same = jobs.find(j => ['queued', ...ACTIVE].includes(j.status) && j.prompt === prompt && j.target === cloneId &&
         j.source === (projectId || workspacePath) && j.model === model && j.check === check && !!j.useWorktree === !!useWorktree &&
         JSON.stringify(j.dependsOn) === JSON.stringify(dependsOn));
-      if (same) return response(same);
+      if (same) {
+        if (attachOperation(same, operationId)) save();
+        return response(same);
+      }
       if (jobs.length >= 200) {
         const i = jobs.findIndex(j => !dependsOn.includes(j.id) && ['completed', 'cancelled'].includes(j.status) && !jobs.some(x => x.dependsOn.includes(j.id)));
         if (i < 0) throw new Error('任务已达上限，请处理积压任务。');
@@ -172,6 +192,7 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
       const j = { id: randomUUID(), prompt, original: prompt, title: (title || prompt).slice(0, 80), target: cloneId,
         source: projectId || workspacePath, projectId, workspacePath, model, useWorktree, requiresImages, autoHandoff,
         check: check?.trim(), dependsOn, status: 'queued', updated: Date.now() };
+      attachOperation(j, operationId);
       jobs.push(j);
       save();
       await attempt(j, await inventory());
@@ -210,7 +231,8 @@ function createScheduler({ masterDir, manager, native, guard, quota, create, pro
 
   return {
     submit,
-    list: () => jobs.map(({ prompt, original, account, ...j }) => ({ ...j })),
+    findByOperation,
+    list: () => jobs.map(({ prompt, original, account, operationId, operationIds, ...j }) => ({ ...j })),
     poll: () => (enabled() ? (polling ??= serial(tick).finally(() => { polling = null; })) : Promise.resolve([])),
     act: args => serial(() => lifecycle.act(args)),
     handoff: args => serial(() => lifecycle.handoff(args)),

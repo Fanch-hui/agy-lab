@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DB_FILE = 'bot-history.sqlite3';
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 const PAGE_LIMIT = 50;
 const DEFAULT_TITLE = '新对话';
 const DEFAULT_SESSION_ID = 'default';
@@ -161,6 +161,31 @@ function schema(database) {
       created_at TEXT NOT NULL,
       PRIMARY KEY(session_id, request_id, purpose, round, attempt)
     );
+
+    CREATE TABLE IF NOT EXISTS task_links (
+      operation_id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 0,
+      request_id TEXT NOT NULL,
+      tool_seq INTEGER NOT NULL DEFAULT 0,
+      source_message_id TEXT,
+      state TEXT NOT NULL DEFAULT 'pending',
+      job_id TEXT,
+      project_id TEXT,
+      target_clone_id TEXT,
+      actual_clone_id TEXT,
+      conversation_id TEXT,
+      title TEXT,
+      reason TEXT,
+      error TEXT,
+      result_summary TEXT,
+      evidence_json TEXT,
+      verified_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS task_links_session ON task_links(session_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS task_links_job ON task_links(job_id);
 
     CREATE TABLE IF NOT EXISTS checkpoints (
       id TEXT PRIMARY KEY,
@@ -548,6 +573,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
       requireDb().prepare('DELETE FROM checkpoints WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM requests WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare('DELETE FROM usage WHERE session_id = ?').run(sessionId);
+      requireDb().prepare('DELETE FROM task_links WHERE session_id = ?').run(sessionId);
       requireDb().prepare('DELETE FROM session_grants WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM tool_results WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
@@ -581,6 +607,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
       requireDb().prepare('DELETE FROM checkpoints WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM requests WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare('DELETE FROM usage WHERE session_id = ?').run(sessionId);
+      requireDb().prepare('DELETE FROM task_links WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM tool_results WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare(`UPDATE sessions SET updated_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?`)
         .run(stamp, sessionId);

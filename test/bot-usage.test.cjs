@@ -111,7 +111,7 @@ test('SQLite v2 usage migrates into session-scoped schema, keeps ambiguous rows 
   const migrated = reopened.getCurrentStore().getDatabase();
   const rows = migrated.prepare('SELECT session_id, request_id, input_tokens, output_tokens, status FROM usage ORDER BY request_id').all();
   const byRequest = new Map(rows.map(row => [row.request_id, row]));
-  assert.equal(Number(migrated.prepare('PRAGMA user_version').get().user_version), 3);
+  assert.equal(Number(migrated.prepare('PRAGMA user_version').get().user_version), 4);
   assert.equal(byRequest.get('rq-unique').session_id, defaultId);
   assert.equal(byRequest.get('rq-unique').status, 'reported');
   assert.equal(byRequest.get('rq-mixed').session_id, '', 'ambiguous desktop request keeps blank owner');

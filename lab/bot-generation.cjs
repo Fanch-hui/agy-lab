@@ -1,6 +1,7 @@
 'use strict';
 
 // Model/tool loop orchestration separated from the Bot engine state facade.
+const { randomUUID } = require('node:crypto');
 const { formatArgsSummary, sanitizeText } = require('./bot-history.cjs');
 const { fitContents } = require('./bot-context.cjs');
 const { createBudgetWire } = require('./bot-context-request.cjs');
@@ -152,16 +153,49 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
         emitChat?.(ctx, { type: 'tool_call', name: call.name, toolCallId, ...(argsSummary ? { argsSummary } : {}) });
         let result;
         let ok = true;
+        let dispatchOperationId = null;
         try {
           if (!allowedTools.has(call.name)) {
             throw new Error(`该工具在当前请求中未声明或不可用：${call.name}`);
           }
+          if (call.name === 'dispatch_task' && ctx.tasks) {
+            if (ctx.dispatchBlockReason) throw new Error(ctx.dispatchBlockReason);
+            dispatchOperationId = `op-${randomUUID()}`;
+            ctx.tasks.beginDispatch({
+              operationId: dispatchOperationId,
+              sessionId: ctx.sessionId, generation: Number(ctx.generation || 0),
+              requestId: ctx.requestId, toolSeq: toolCallId,
+              sourceMessageId: ctx.sourceMessageId || null,
+              projectId: call.args.projectId || null,
+              targetCloneId: call.args.cloneId || null,
+              sourceText: ctx.sourceText || '',
+            });
+          }
           if (call.name === 'read_tool_result') {
             result = toolResultStore.read(call.args, { ownerKey: ctx.ownerKey, requestId: ctx.requestId });
           } else {
-            result = await botTools.execute(call.name, call.args, { scope: ctx.scope });
+            result = await botTools.execute(call.name, call.args, {
+              scope: ctx.scope,
+              ...(dispatchOperationId ? { operationId: dispatchOperationId } : {}),
+            });
           }
-        } catch (error) { ok = false; result = { ok: false, error: error.message }; }
+          if (dispatchOperationId) {
+            try { ctx.tasks.finishDispatch({ operationId: dispatchOperationId, result }); }
+            catch (error) { console.warn('[agy-lab] Bot task link update:', error?.message || error); }
+          }
+        } catch (error) {
+          ok = false;
+          result = { ok: false, error: error.message };
+          if (dispatchOperationId) {
+            try {
+              const verified = ctx.tasks.reconcileOne?.(dispatchOperationId) || null;
+              if (verified) ctx.tasks.finishDispatch({ operationId: dispatchOperationId, result: verified, error });
+              else ctx.tasks.markUncertain?.({ operationId: dispatchOperationId, reason: error?.message || '派发结果待确认' });
+            } catch (linkError) {
+              console.warn('[agy-lab] Bot task link recovery:', linkError?.message || linkError);
+            }
+          }
+        }
         if (result?.ok === false) ok = false;
         const okSummary = ok
           ? (result?.message || result?.testResult || (result?.count != null ? `${result.count} 项` : 'ok'))
@@ -180,7 +214,6 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
         resultParts.push({
           functionResponse: { ...(call.id ? { id: call.id } : {}), name: call.name, response: captured.result },
         });
-        if (result?.jobId) ctx.jobRefs?.add(result.jobId);
       }
       if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
       contents.push({ role: 'user', parts: resultParts });

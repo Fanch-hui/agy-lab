@@ -265,7 +265,7 @@ function createBotTools({
     run_lab_action: async (args = {}) => requireLabAdmin('runLabAction')(args),
   };
 
-  async function execute(name, args = {}, { scope = 'desktop' } = {}) {
+  async function execute(name, args = {}, { scope = 'desktop', operationId = null } = {}) {
     if (CLONE_ONLY_TOOLS.has(name) && !clonesActive()) {
       throw new Error('多窗口分身已关闭，请先在设置中开启分身功能。');
     }
@@ -274,6 +274,9 @@ function createBotTools({
     }
     const handler = Object.hasOwn(handlers, name) && handlers[name];
     if (!handler) throw new Error(`未知工具：${name}`);
+    if (name === 'dispatch_task') {
+      return scheduler.submit(args || {}, { operationId: typeof operationId === 'string' ? operationId : null });
+    }
     return handler(args || {});
   }
 

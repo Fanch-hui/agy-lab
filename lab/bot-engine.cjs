@@ -27,6 +27,8 @@ const {
 const {
   normalizeSessionOptions, normalizeContextHint, buildContextHintPrefix,
 } = require('./bot-request-context.cjs');
+const { createBotTaskLinks } = require('./bot-task-links.cjs');
+const { buildTaskContext } = require('./bot-task-context.cjs');
 
 const CONFIG_FILE = 'bot-config.json';
 const MAX_EVENTS = 50;
@@ -42,6 +44,8 @@ function createBotEngine({
   const toolResultStore = createToolResultStore();
   const requestStore = createBotRequestStore({ historyStore });
   const usageStore = createUsageStore({ historyStore });
+  const taskLinks = createBotTaskLinks({ historyStore });
+  reconcileTaskLinks();
   const sessions = createSessionRegistry({ historyStore, tempSessions });
   const generation = createBotGeneration({ botTools, generateFn, toolResultStore });
 
@@ -65,6 +69,23 @@ function createBotEngine({
   });
 
   function nextRevision() { revision += 1; return revision; }
+
+  function reconcileTaskLinks() {
+    const scheduler = botTools?.scheduler;
+    if (!scheduler || typeof taskLinks.reconcile !== 'function') return;
+    try {
+      const jobs = scheduler.list?.() || [];
+      const byId = new Map(jobs.map(job => [job.id, job]));
+      taskLinks.reconcile(link => {
+        const byOperation = scheduler.findByOperation?.(link.operationId);
+        if (byOperation) return byOperation;
+        if (link.jobId && byId.has(link.jobId)) return { ...byId.get(link.jobId), jobId: link.jobId };
+        return null;
+      });
+    } catch (error) {
+      console.warn('[agy-lab] Bot task link reconcile:', error?.message || error);
+    }
+  }
   function assertIdle() { if (desktopRequests.isBusy()) throw new Error('当前有生成中的回复，请等待完成或先停止。'); }
 
   function loadConfig() {
@@ -137,6 +158,7 @@ function createBotEngine({
       storage: historyStore.getStorageStatus?.() || null,
       memoryRevision: memoryService.getRevision(),
       jobs: botTools.scheduler?.list().map(({ id, title, status }) => ({ id, title, status })) || [],
+      taskLinks: activeSessionId && !temporary ? taskLinks.listForSession(activeSessionId, { limit: 50 }) : [],
       connections: conns.map(c => {
         const iconDetails = iconDetailsFor(c);
         return {
@@ -186,6 +208,7 @@ function createBotEngine({
     const key = normalizeWindowKey(windowKey);
     const target = sessions.clear(sessionId, key);
     lastUsageBySession.delete(target);
+    taskLinks.deleteForSession(target);
     toolResultStore.clearAll();
     requestStore.clearLegacySession(target);
     emitStateChanged();
@@ -217,6 +240,7 @@ function createBotEngine({
     const key = normalizeWindowKey(windowKey);
     sessions.remove(sessionId, options || {}, key);
     lastUsageBySession.delete(sessionId);
+    taskLinks.deleteForSession(sessionId);
     clearLocalMarkers((_markerKey, marker) => marker?.sessionId === sessionId);
     toolResultStore.clearAll();
     requestStore.clearLegacySession(sessionId);
@@ -379,6 +403,13 @@ function createBotEngine({
       channel, scope, sessionId: targetSessionId, requestId: reqId, toolSeq: 0, windowKey: key,
       storageScopeKind: scope === 'desktop' ? 'desktop' : 'remote', storageScopeId: scope === 'desktop' ? targetSessionId : thread,
       persistent, temporary, ownerKey: ownerKeyFor(key, scope, targetSessionId, temporary, thread), modelHash: '',
+      sourceMessageId: null, sourceText: clean, generation: 0, dispatchBlockReason: '',
+      tasks: persistent ? {
+        beginDispatch: input => taskLinks.begin(input),
+        finishDispatch: input => taskLinks.finish(input),
+        reconcileOne: operationId => botTools?.scheduler?.findByOperation?.(operationId) || null,
+        markUncertain: input => taskLinks.markUncertain(input),
+      } : null,
     };
     const effectiveSignal = desktopEntry ? desktopEntry.controller.signal : (signal || new AbortController().signal);
     let terminal = false;
@@ -433,6 +464,12 @@ function createBotEngine({
       let memoryEntries = [];
       const startMemoryRevision = memoryService.getRevision();
       const startGeneration = session?.generation || 0;
+      ctx.generation = Number(startGeneration || 0);
+      const taskInfo = persistent && session
+        ? buildTaskContext({
+            taskLinks, jobs: botTools?.scheduler?.list?.() || [], session, clean,
+          })
+        : { text: '', candidates: [], unresolved: [], dispatchBlockReason: '' };
       if (persistent && session && session.mode !== 'temporary') {
         memoryEntries = memoryService.contextEntries({
           scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
@@ -506,7 +543,7 @@ function createBotEngine({
       let implicitGrant = false;
       if (persistent && session) {
         const oldMessages = priorMessages.filter(message => (!message.status || message.status === 'complete') && !message.replayBlocked);
-        const hasOldData = oldMessages.length > 0 || memoryEntries.length > 0;
+        const hasOldData = oldMessages.length > 0 || memoryEntries.length > 0 || taskInfo.candidates.length > 0;
         const alreadyGranted = requestStore.hasGrant(targetSessionId, rHash);
         if (hasOldData && !alreadyGranted) {
           const dataVersion = dataVersionOf(targetSessionId, session, oldMessages, memoryEntries);
@@ -535,6 +572,7 @@ function createBotEngine({
                 sessionId: targetSessionId, title: session.title || '新对话', mode: session.mode || 'normal',
                 projectId: session.projectId || null, projectName: session.projectName || null,
                 historyMessages: oldMessages.length, memoryEntries: memoryEntries.length,
+                taskCount: taskInfo.candidates.length,
               },
               options: ['once', 'session', 'cancel'],
               message: '即将首次向此模型连接发送当前对话的历史或长期记忆。请选择仅发送本次问题、允许本会话使用所列资料，或取消。',
@@ -549,11 +587,13 @@ function createBotEngine({
 
       const hintPrefix = isolated ? '' : buildContextHintPrefix(sanitizedHint);
       const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
+      ctx.dispatchBlockReason = !isolated && taskInfo.dispatchBlockReason ? taskInfo.dispatchBlockReason : '';
       const toolDeclarations = temporary ? [] : (botTools.getDeclarations(scope) || []);
       const contextPlan = buildRequestContext({
         priorMessages: isolated ? [] : priorMessages,
         currentText: modelInput,
         memoryEntries: isolated ? [] : memoryEntries,
+        taskContext: isolated || temporary ? '' : taskInfo.text,
         connection: resolved,
         systemInstruction: SYSTEM_INSTRUCTION,
         temporary,
@@ -583,6 +623,8 @@ function createBotEngine({
       } else {
         userMessage = appendDirect('user', clean);
       }
+      ctx.sourceMessageId = userMessage?.messageId || null;
+      ctx.sourceText = clean;
       if (scope === 'desktop') {
         started = true;
         emitChat(ctx, { type: 'request_start', status: 'connecting' });
@@ -752,10 +794,16 @@ function createBotEngine({
       scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
       projectId: session.projectId || null, includePersonal: session.mode !== 'projectOnly',
     });
+    const previewTaskInfo = !temporary && sid && session
+      ? buildTaskContext({
+          taskLinks, jobs: botTools?.scheduler?.list?.() || [], session, clean: String(draft || ''),
+        })
+      : { text: '' };
     const built = buildRequestContext({
       priorMessages: sid ? sessions.messages(sid, key) : [],
       currentText: String(draft || ''),
       memoryEntries,
+      taskContext: temporary ? '' : previewTaskInfo.text,
       connection: conn,
       systemInstruction: SYSTEM_INSTRUCTION,
       temporary,
