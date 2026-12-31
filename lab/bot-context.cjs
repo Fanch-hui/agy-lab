@@ -33,7 +33,7 @@ function inputBudget(connection) {
   const explicitInput = positiveTokens(connection?.providerInputTokens)
     || positiveTokens(connection?.inputTokenLimit) || positiveTokens(connection?.providerInputLimit);
   const providerWindow = positiveTokens(connection?.providerContextTokens);
-  const inputOnlyProtocol = connection?.wireApi === 'gemini' || connection?.wireApi === 'anthropic';
+  const inputOnlyProtocol = connection?.wireApi === 'gemini';
   const providerInputOnly = explicitInput || (providerWindow && inputOnlyProtocol ? providerWindow : 0);
   const capacity = providerWindow || configuredInput;
   const outputReserve = connection
@@ -61,98 +61,24 @@ function inputBudget(connection) {
   };
 }
 
-function memoryText(entries) {
-  if (!entries?.length) return '';
-  return `${MEMORY_HEADER}\n${entries.map(entry => `- [${entry.scopeKind === 'project' ? '项目' : '个人'} · ${entry.id} v${entry.version}] ${entry.topicKey}: ${entry.content}`).join('\n')}`;
-}
-
-function truncateForBudget(text, maxTokens) {
-  if (estimateTokens(text) <= maxTokens) return { text, truncated: false };
-  if (maxTokens <= 16) return { text: '', truncated: true };
-  const chars = Array.from(text);
-  const keep = Math.max(32, Math.floor(chars.length * (maxTokens / estimateTokens(text)) * 0.88) - 4);
-  return { text: `${chars.slice(0, keep).join('')}${HISTORY_TRUNCATION_NOTE}`, truncated: true };
-}
-
-function assembleMessageList({ priorMessages = [], currentText = '', memoryEntries = [], connection = null, systemTokens = 0, toolsTokens = 0 } = {}) {
-  const budgetInfo = inputBudget(connection);
-  const fixed = Math.max(0, Number(systemTokens) || 0) + Math.max(0, Number(toolsTokens) || 0);
-  const currentTokens = estimateTokens(currentText);
-  const remaining = Math.max(0, budgetInfo.availableInput - fixed - currentTokens);
-  const inlineMemory = suffix => `- [${suffix.scopeKind === 'project' ? '项目' : '个人'} · ${suffix.id} v${suffix.version}] ${suffix.topicKey}: ${suffix.content}`;
-  const memoryHeaderTokens = estimateTokens(MEMORY_HEADER) + 2;
-  const memoryLimit = Math.min(MEMORY_TOKEN_CAP, Math.floor(budgetInfo.availableInput * MEMORY_RATIO), remaining);
-  const includedMemory = [];
-  const excludedMemory = [];
-  let memoryUsed = 0;
-  let memory = '';
-  if (memoryEntries.length) {
-    const usableLines = Math.max(0, memoryLimit - memoryHeaderTokens);
-    for (const entry of memoryEntries) {
-      const lineTokens = estimateTokens(inlineMemory(entry)) + 1;
-      if (usableLines > 0 && memoryUsed + lineTokens <= usableLines) {
-        includedMemory.push(entry);
-        memoryUsed += lineTokens;
-      } else excludedMemory.push(entry.id);
-    }
-    memory = includedMemory.length ? `${MEMORY_HEADER}\n${includedMemory.map(inlineMemory).join('\n')}` : '';
-    memoryUsed = memory ? estimateTokens(memory) : 0;
-    if (memoryUsed > memoryLimit) {
-      memory = '';
-      memoryUsed = 0;
-      for (const entry of includedMemory.splice(0)) excludedMemory.push(entry.id);
-    }
+function truncateForBudget(text, maxTokens, note = HISTORY_TRUNCATION_NOTE) {
+  const raw = typeof text === 'string' ? text : JSON.stringify(text ?? '');
+  if (estimateTokens(raw) <= maxTokens) return { text: raw, truncated: false };
+  if (!raw || maxTokens <= 0) return { text: '', truncated: true };
+  const suffix = typeof note === 'string' ? note : HISTORY_TRUNCATION_NOTE;
+  const suffixTokens = suffix ? estimateTokens(suffix) : 0;
+  if (suffixTokens >= maxTokens) return { text: '', truncated: true };
+  const chars = Array.from(raw);
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = `${chars.slice(0, mid).join('')}${suffix}`;
+    if (estimateTokens(candidate) <= maxTokens) lo = mid;
+    else hi = mid - 1;
   }
-  const historyLimit = Math.max(0, remaining - memoryUsed);
-  const selected = [];
-  let historyUsed = 0;
-  let truncatedHistory = false;
-  let skippedBlocked = 0;
-  for (let i = priorMessages.length - 1; i >= 0; i--) {
-    const msg = priorMessages[i];
-    if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) continue;
-    if (msg.status && msg.status !== 'complete') continue;
-    if (msg.replayBlocked) { skippedBlocked += 1; continue; }
-    const raw = String(msg.text || '').trim();
-    if (!raw) continue;
-    const role = msg.role === 'assistant' ? 'model' : 'user';
-    const room = historyLimit - historyUsed;
-    if (room <= 8) break;
-    const cap = Math.max(8, Math.min(room, Math.max(96, Math.floor(historyLimit * 0.4))));
-    const fitted = truncateForBudget(raw, cap);
-    if (!fitted.text) break;
-    const used = estimateTokens(fitted.text) + 4;
-    selected.push({ role, text: fitted.text });
-    historyUsed += used;
-    if (fitted.truncated) truncatedHistory = true;
-  }
-  selected.reverse();
-  while (selected.length && selected[0].role === 'model') selected.shift();
-  const merged = [];
-  for (const item of selected) {
-    const last = merged.at(-1);
-    if (last && last.role === item.role) last.text += `\n\n${item.text}`;
-    else merged.push({ ...item });
-  }
-  const current = memory ? `${memory}\n\n用户当前问题：\n${currentText}` : currentText;
-  merged.push({ role: 'user', text: current });
-  const contents = merged.map(item => ({ role: item.role, parts: [{ text: item.text }] }));
-  return {
-    contents,
-    stats: {
-      ...budgetInfo,
-      systemAndTools: fixed,
-      currentInput: currentTokens,
-      history: historyUsed,
-      memory: memoryUsed,
-      totalEstimate: fixed + currentTokens + historyUsed + memoryUsed,
-      memoryIncluded: includedMemory.map(entry => ({ id: entry.id, version: entry.version, topicKey: entry.topicKey, scopeKind: entry.scopeKind })),
-      memoryExcluded: excludedMemory,
-      historyMessages: selected.length,
-      historyTruncated: truncatedHistory,
-      blockedHistorySkipped: skippedBlocked,
-    },
-  };
+  if (lo <= 0) return { text: '', truncated: true };
+  return { text: `${chars.slice(0, lo).join('')}${suffix}`, truncated: true };
 }
 
 const TOOL_SHRINK_RATIO = 0.7;
@@ -272,7 +198,9 @@ function digestOldUnits(units, budgetTokens) {
 }
 
 // Local, deterministic compaction for completed older turns. Keeps recent turns and current question intact.
-function compactOldTurns(contents, budgetTokens, { highRatio = COMPACT_RATIO, keepTurns = RECENT_TURNS_KEPT, fixedTokens = 0 } = {}) {
+function compactOldTurns(contents, budgetTokens, {
+  highRatio = COMPACT_RATIO, targetRatio = COMPACT_TARGET_RATIO, keepTurns = RECENT_TURNS_KEPT, fixedTokens = 0,
+} = {}) {
   if (!Array.isArray(contents)) return { contents, compactedUnits: 0 };
   const budget = Number(budgetTokens) || 0;
   const fixed = Math.max(0, Number(fixedTokens) || 0);
@@ -281,18 +209,29 @@ function compactOldTurns(contents, budgetTokens, { highRatio = COMPACT_RATIO, ke
   if (units.length <= 1) return { contents, compactedUnits: 0 };
   const historyUnits = units.slice(0, -1);
   if (historyUnits.length <= keepTurns) return { contents, compactedUnits: 0 };
-  const oldUnits = historyUnits.slice(0, historyUnits.length - keepTurns);
-  const keptHistory = historyUnits.slice(historyUnits.length - keepTurns);
   const currentUnit = units[units.length - 1];
-  const kept = cloneContents([...keptHistory.flat(), ...currentUnit]);
-  const digest = digestOldUnits(oldUnits, budget);
-  const firstText = kept.length ? plainUserText(kept[0]) : null;
-  if (firstText !== null) {
-    kept[0] = { ...kept[0], parts: [{ text: `${digest}\n\n${firstText}` }] };
-  } else {
-    kept.unshift({ role: 'user', parts: [{ text: digest }] });
+  const maxPrefix = historyUnits.length - keepTurns;
+  const target = Math.floor(budget * targetRatio);
+  const build = prefixLen => {
+    const oldUnits = historyUnits.slice(0, prefixLen);
+    const keptHistory = historyUnits.slice(prefixLen);
+    const kept = cloneContents([...keptHistory.flat(), ...currentUnit]);
+    const digest = digestOldUnits(oldUnits, budget);
+    const firstText = kept.length ? plainUserText(kept[0]) : null;
+    if (firstText !== null) {
+      kept[0] = { ...kept[0], parts: [{ text: `${digest}\n\n${firstText}` }] };
+    } else {
+      kept.unshift({ role: 'user', parts: [{ text: digest }] });
+    }
+    return { kept, digest, compactedUnits: prefixLen, cost: fixed + estimateTokens(kept) };
+  };
+  let chosen = null;
+  for (let prefixLen = 1; prefixLen <= maxPrefix; prefixLen++) {
+    chosen = build(prefixLen);
+    if (chosen.cost <= target) break;
   }
-  return { contents: kept, compactedUnits: oldUnits.length, digest };
+  if (!chosen) return { contents, compactedUnits: 0 };
+  return { contents: chosen.kept, compactedUnits: chosen.compactedUnits, digest: chosen.digest };
 }
 
 function reduceOverBudgetHistory(contents, budget, fixedTokens) {
@@ -354,7 +293,7 @@ function fitContents(contents, budgetTokens, options = {}) {
 }
 
 module.exports = {
-  estimateTokens, inputBudget, memoryText, assembleMessageList, shrinkToolResults, compactOldTurns, fitContents,
+  estimateTokens, inputBudget, shrinkToolResults, compactOldTurns, fitContents,
   truncateForBudget, splitUnits,
   MEMORY_TOKEN_CAP, MEMORY_RATIO, MEMORY_HEADER, HISTORY_TRUNCATION_NOTE,
   TOOL_SHRINK_RATIO, COMPACT_RATIO, COMPACT_TARGET_RATIO, RECENT_TURNS_KEPT,

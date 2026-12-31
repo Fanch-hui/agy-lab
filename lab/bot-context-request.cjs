@@ -4,7 +4,7 @@
 const {
   estimateTokens, inputBudget, fitContents, truncateForBudget,
   MEMORY_TOKEN_CAP, MEMORY_RATIO, MEMORY_HEADER,
-  HISTORY_TRUNCATION_NOTE,
+  HISTORY_TRUNCATION_NOTE, COMPACT_RATIO, COMPACT_TARGET_RATIO, RECENT_TURNS_KEPT,
 } = require('./bot-context.cjs');
 const { outputTokensFor } = require('./output-tokens.cjs');
 
@@ -49,19 +49,7 @@ function wrapperTokens({ systemText, toolDeclarations = [], generationConfig = n
 function clipText(text, maxTokens, note = HISTORY_TRUNCATION_NOTE) {
   const raw = String(text || '').trim();
   if (!raw || maxTokens <= 0) return '';
-  const first = truncateForBudget(raw, maxTokens);
-  if (estimateTokens(first.text) <= maxTokens) return first.text;
-  let limit = maxTokens;
-  for (let guard = 0; guard < 5 && limit > 4; guard++) {
-    const textValue = first.text;
-    const estimate = estimateTokens(textValue);
-    if (estimate <= maxTokens) return textValue;
-    const scaled = Math.max(4, Math.floor(Array.from(textValue).length * (maxTokens / estimate) * 0.85));
-    const candidate = `${Array.from(raw).slice(0, scaled).join('')}${note}`;
-    if (estimateTokens(candidate) <= maxTokens) return candidate;
-    limit = Math.floor(limit * 0.7);
-  }
-  return '';
+  return truncateForBudget(raw, maxTokens, note).text;
 }
 
 function selectMemory(entries, maxTokens) {
@@ -90,7 +78,14 @@ function selectMemory(entries, maxTokens) {
 }
 
 function selectReferences(references, maxTokens) {
-  const list = Array.isArray(references) ? references.filter(item => item && item.messageId && String(item.text || '').trim()).slice(0, MAX_REFERENCES) : [];
+  const seen = new Set();
+  const list = [];
+  for (const item of Array.isArray(references) ? references : []) {
+    if (!item || !item.messageId || !String(item.text || '').trim() || seen.has(item.messageId)) continue;
+    seen.add(item.messageId);
+    list.push(item);
+    if (list.length >= MAX_REFERENCES) break;
+  }
   const included = [];
   const excluded = [];
   if (!list.length || maxTokens <= 0) return { text: '', used: 0, included, excluded: list.map(item => item.messageId) };
@@ -132,6 +127,16 @@ function selectSummary(summary, maxTokens) {
   const text = `${SUMMARY_HEADER}\n${body}`;
   if (estimateTokens(text) > maxTokens) return { text: '', used: 0, truncated: true };
   return { text, used: estimateTokens(text), truncated: body !== raw };
+}
+
+function selectCheckpoint(checkpoint, maxTokens) {
+  const raw = String(checkpoint?.summary || '').trim();
+  if (!raw || maxTokens <= 0) return { text: '', used: 0, truncated: Boolean(raw), included: false };
+  const headerTokens = estimateTokens(SUMMARY_HEADER) + 2;
+  if (maxTokens <= headerTokens + 1) return { text: '', used: 0, truncated: true, included: false };
+  const text = `${SUMMARY_HEADER}\n${raw}`;
+  if (estimateTokens(text) > maxTokens) return { text: '', used: 0, truncated: true, included: false };
+  return { text, used: estimateTokens(text), truncated: false, included: true };
 }
 
 function formatHardConstraints(constraints) {
@@ -256,8 +261,8 @@ function buildCurrentBlocks({ memoryText, summaryText, referenceText, taskText, 
 
 function buildRequestContext({
   priorMessages = [], currentText = '', memoryEntries = [], references = [], summary = null,
-  hardConstraints = [], taskContext = '', connection = null, systemInstruction = '', temporary = false,
-  toolDeclarations = [], generationConfig = undefined,
+  checkpoint = null, hardConstraints = [], taskContext = '', connection = null,
+  systemInstruction = '', temporary = false, toolDeclarations = [], generationConfig = undefined,
 } = {}) {
   const declarations = temporary ? [] : (Array.isArray(toolDeclarations) ? toolDeclarations : []);
   const systemText = composeSystemText(systemInstruction, { temporary });
@@ -287,7 +292,16 @@ function buildRequestContext({
     };
     optionalRoom = Math.max(0, optionalRoom - refs.used);
     const summaryLimit = Math.min(SUMMARY_TOKEN_CAP, Math.floor(budget * SUMMARY_RATIO), optionalRoom);
-    const summarySel = selectSummary(summary, summaryLimit);
+    const summarySel = checkpoint ? selectCheckpoint(checkpoint, summaryLimit) : selectSummary(summary, summaryLimit);
+    const coveredEnd = checkpoint && summarySel.included ? Number(checkpoint.endSeq || 0) : 0;
+    const activeUnits = coveredEnd > 0
+      ? units.filter(unit => {
+          const userSeq = Number(unit.user?.seq || 0);
+          const assistantSeq = Number(unit.assistant?.seq || 0);
+          const maxSeq = Math.max(userSeq, assistantSeq);
+          return !(maxSeq > 0 && maxSeq <= coveredEnd);
+        })
+      : units;
     const currentUserText = buildCurrentBlocks({
       memoryText: memory.text, summaryText: summarySel.text, referenceText: refs.text,
       taskText: task.text, hardText: hard.text,
@@ -295,12 +309,38 @@ function buildRequestContext({
     const currentMessage = { role: 'user', parts: [{ text: currentUserText }] };
     const currentFrameTokens = estimateTokens(currentMessage) + 2;
     const historyLimit = Math.max(0, budget - fixedTokens - currentFrameTokens);
-    const history = selectHistory(units, historyLimit);
+    const toRaw = unit => [
+      { role: 'user', parts: [{ text: String(unit.user?.text || '') }] },
+      { role: 'model', parts: [{ text: String(unit.assistant?.text || '') }] },
+    ];
+    const fullEstimate = envelope([...activeUnits.flatMap(toRaw), currentMessage]);
+    const threshold = Math.floor(budget * COMPACT_RATIO);
+    const compactTarget = Math.floor(budget * COMPACT_TARGET_RATIO);
+    const overThreshold = fullEstimate > threshold;
+    let prefixUnits = 0;
+    let prefixEndSeq = null;
+    if (overThreshold) {
+      const maxPrefix = Math.max(0, activeUnits.length - RECENT_TURNS_KEPT);
+      const summaryReserve = summarySel.included ? 0 : Math.min(SUMMARY_TOKEN_CAP, Math.floor(budget * SUMMARY_RATIO));
+      for (let count = 1; count <= maxPrefix; count++) {
+        prefixUnits = count;
+        const candidate = activeUnits[count - 1];
+        prefixEndSeq = Number(candidate?.assistant?.seq ?? candidate?.user?.seq ?? 0) || null;
+        const remaining = activeUnits.slice(count).flatMap(toRaw);
+        if (envelope([...remaining, currentMessage]) + summaryReserve <= compactTarget) break;
+      }
+    }
+    const compactionPlan = {
+      overThreshold, fullEstimate, threshold, target: compactTarget,
+      prefixUnits, prefixEndSeq, preserveRecent: RECENT_TURNS_KEPT,
+      budget, activeUnits: activeUnits.length, coveredEnd: coveredEnd || null,
+    };
+    const history = selectHistory(activeUnits, historyLimit);
     const contents = [...history.messages, currentMessage];
     const fitted = fitContents(contents, budget, { fixedTokens });
     return {
       contents: fitted.contents, fitted, memory, refs, summary: summarySel, currentUserText,
-      history, currentFrameTokens, historyLimit,
+      history, currentFrameTokens, historyLimit, compactionPlan,
     };
   }
 
@@ -343,6 +383,8 @@ function buildRequestContext({
     memoryExcluded: assembled.memory.excluded,
     summaryIncluded: Boolean(assembled.summary.text),
     summaryTruncated: assembled.summary.truncated,
+    summaryKind: assembled.summary.text ? (checkpoint && assembled.summary.included ? 'checkpoint' : 'summary') : '',
+    checkpointIncluded: Boolean(checkpoint && assembled.summary.included),
     referencesIncluded: assembled.refs.included,
     referencesExcluded: assembled.refs.excluded,
     historyMessages: historyMessages,
@@ -355,11 +397,17 @@ function buildRequestContext({
   return {
     contents: finalContents, stats, budgetInfo, budget,
     fixedTokens, systemText, toolDeclarations: declarations, generationConfig: resolvedGenerationConfig,
+    plan: assembled.compactionPlan,
+    checkpoint: checkpoint && assembled.summary.included ? {
+      id: checkpoint.id, endSeq: checkpoint.endSeq, sourceVersion: checkpoint.sourceVersion,
+    } : null,
   };
 }
 
 function createBudgetWire({ budget, estimateTokens: estimate = estimateTokens } = {}) {
   const limit = Number(budget) || 0;
+  let terminalEvent = null;
+  let lastUsage = null;
   return {
     prepare(payload) {
       const estimateValue = estimate(payload);
@@ -370,7 +418,11 @@ function createBudgetWire({ budget, estimateTokens: estimate = estimateTokens } 
         throw error;
       }
     },
-    post() {}, finish() {}, usage() {}, terminal() {}, headers() {}, responseUsage() {}, chunk() {},
+    responseUsage(usage) { lastUsage = usage || null; },
+    terminal(reason, evidence = {}) {
+      terminalEvent = { reason: String(reason || ''), evidence: evidence && typeof evidence === 'object' ? { ...evidence } : {} };
+    },
+    getTerminal() { return { terminal: terminalEvent, usage: lastUsage }; },
   };
 }
 
@@ -378,5 +430,5 @@ module.exports = {
   buildRequestContext, composeSystemText, generationConfigFor, createBudgetWire,
   completeTurnUnits, selectMemory, selectReferences, selectSummary,
   REFERENCE_TOKEN_CAP, REFERENCE_RATIO, SUMMARY_TOKEN_CAP, SUMMARY_RATIO, MAX_REFERENCES,
-  SUMMARY_HEADER, REFERENCE_HEADER, HARD_HEADER, TASK_HEADER,
+  SUMMARY_HEADER, REFERENCE_HEADER, HARD_HEADER, TASK_HEADER, selectCheckpoint,
 };
