@@ -66,9 +66,7 @@
     } = views;
 
     const ChatView = ui.createNativeChat({ R, B, Icon, ErrorBoundary, isReactComponent, NativeMenuSelect, ToolTraceBlock });
-    const NativeBotConversation = ui.createNativeBotConversation?.({
-      R, h, B, Icon, isReactComponent, ErrorBoundary, NativeMenuSelect, ToolTraceBlock,
-    }) || null;
+    const NativeBotConversation = ui.createNativeBotConversation?.({ R, h, ToolTraceBlock }) || null;
 
     function normalizeView(v) {
       if (v === 'tasks') return 'tasks';
@@ -282,7 +280,10 @@
                   snapshot: sessionSnapshot,
                   api,
                   txt,
-                  onOpenSettings: () => setView('settings'),
+                  onManageModels: () => {
+                    if (typeof window === 'undefined') return;
+                    queueMicrotask(() => window.dispatchEvent(new CustomEvent('agy-lab-bot-manage-models')));
+                  },
                 })));
             })() : null,
             view === 'tasks' && TasksBridgeView ? h(TasksBridgeView, {

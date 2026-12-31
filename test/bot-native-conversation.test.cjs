@@ -275,6 +275,11 @@ function hasTargetRenderer() {
 test('native Bot conversation transform fails safely when anchors are absent', async () => {
   const mod = await import('../scripts/powertools_bot_conversation.mjs');
   assert.throws(() => mod.injectBotConversation('(function(){"use strict";var x=1;})'), /anchor/);
+  const pickerOnly = mod.BOT_PICKER_ANCHORS.join('\n');
+  assert.equal(mod.validateBotPickerSource(pickerOnly), true);
+  assert.throws(() => mod.validateBotPickerSource(pickerOnly.replace('var zCd=', 'var xd=')), /anchor count 0/);
+  assert.throws(() => mod.validateBotPickerSource(`${pickerOnly}\n${mod.BOT_PICKER_ANCHORS[0]}`), /anchor count 2/);
+  assert.throws(() => mod.validateBotPickerSource(''), /anchor count 0/);
 });
 
 test('real 2.43.1 Jve/Fve/Ive/ohe reuse and isolation (local binary available)', {
@@ -295,6 +300,7 @@ import subprocess
 chk=subprocess.run(['node','--check'],input=out,text=True,capture_output=True)
 assert chk.returncode==0, chk.stderr[:1200]
 assert '__LabBotPortalHost' in out and out.index('function __LabBotCreateCapability') < out.rindex('}).call(this)')
+assert '2.43.1-bot-2' in out and 'data-agy-lab-bot-picker' in out and 'locked:!!labBot.sending' in out
 i=out.index('var Jve=({cascadeId:a,disableFocusOnBgClick:b,isBestOfNMode:c,errorCard:d,__agyLabBot:__bot')
 j=out.index(',Gve={paddingLeft:',i)
 jve=out[i:j]
@@ -309,7 +315,20 @@ j=out.index('var __LabBotPortalState=',i)
 k=out.index('};',j)+2
 core=out[i:k]
 assert 'labBot:__bot' in fve and '__LabBotProp===__LabBotEditor' in out
-print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core}))
+assert out.count('fCd=a=>{var {setSelectedModel:')==1
+assert out.count('function wCd(a){return[{name:"Recommended",groups:[{groupName:"",options:a}]}]}')==1
+assert out.count('var zCd=async()=>{};')==1
+i=out.index('fCd=a=>{var {setSelectedModel:')
+j=out.index(';var gCd=',i)
+fcd='var '+out[i:j]+';'
+i=out.index('function wCd(a){return[{name:"Recommended",groups:[{groupName:"",options:a}]}]}')
+j=out.index('function xCd(',i)
+wcd=out[i:j]
+zcd='var zCd=async()=>{};'
+i=out.index('modelOptions:(a.__agyLabBotPicker===__LabBotEditor||agyLabSetLiveModels(a.modelOptions),a.modelOptions),selectedModel:a.selectedModel')
+j=out.index(',a.modelOptions),selectedModel:',i)
+tpc_guard=out[i+len('modelOptions:('):j]
+print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core,'fcd':fcd,'wcd':wcd,'zcd':zcd,'tpcGuard':tpc_guard}))
 `;
   const pyres = spawnSync('python3', ['-c', py], { cwd: path.join(__dirname, '..'), encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
   assert.equal(pyres.status, 0, pyres.stderr || 'python renderer extraction failed');
@@ -367,7 +386,7 @@ print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core}))
     Yue: throwProbe('Yue'), lue: throwProbe('lue'), Hve: throwProbe('Hve'), fve: throwProbe('fve'), wve: throwProbe('wve'),
     tce: throwProbe('tce'), Xue: throwProbe('Xue'), fue: throwProbe('fue'), Kve: throwProbe('Kve'), nId: throwProbe('nId'),
     mte: throwProbe('mte'), bue: throwProbe('bue'), cue: throwProbe('cue'), window: { open: url => openedUrls.push(url) },
-    URL, globalThis: null, console,
+    SM: 'NativeMenuButton', cy: 'NativeIcon', URL, globalThis: null, console,
   };
   ctx.globalThis = ctx;
   vm.createContext(ctx);
@@ -382,27 +401,64 @@ print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core}))
   // React useState setter should re-render? Not needed for single capability injection.
   vm.runInContext('__LabBotPortalHost()', ctx);
   const cap = ctx.__agyLabBotConversation;
-  assert.equal(cap.version, '2.43.1-bot-1');
+  assert.equal(cap.version, '2.43.1-bot-2');
   const cleanupPortal = cap.mountPortal({ id: 'target' }, { element: 'workspace' });
   vm.runInContext('__LabBotPortalHost()', ctx);
   assert.ok(portalTargets.some(t => t && t.id === 'target'), 'host renders portal into target');
   cleanupPortal();
 
-  const calls = { sent: [], stopped: 0, cleared: 0, drafts: [] };
-  const labBot = {
-    sessionKey: 's1', activeSessionId: 's1', editorKey: 's1:0',
-    messages: [
-      { role: 'user', text: '问题', requestId: 'r1' },
-      { role: 'assistant', text: '答案', requestId: 'r1', toolTrace: [{ name: 'get_quota_overview', ok: true }] },
-    ],
-    pendingUserText: '', streamingText: '', liveToolTrace: [], liveStep: null, sending: false,
-    draftText: '草稿', errorMsg: '',
-    modelSelector: 'ModelMenu',
-    onSend: text => { calls.sent.push(text); return { ok: true }; },
-    onStop: () => { calls.stopped += 1; },
-    onDraftChange: text => calls.drafts.push(text),
-    renderToolTrace: trace => ({ type: 'ToolTrace', props: { trace } }),
+  const calls = { sent: [], stopped: 0, cleared: 0, drafts: [], updates: [], managed: 0 };
+  ctx.__agyLabUi = {};
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'lab', 'lab-workspace-native-conversation.js'), 'utf8'), ctx);
+  const NativeBotConversation = ctx.__agyLabUi.createNativeBotConversation({ R: React, h: fakeNode, ToolTraceBlock: 'ToolTrace' });
+  assert.equal(typeof NativeBotConversation, 'function');
+  const controller = {
+    getDraft: id => (id === 's1' ? '草稿' : ''),
+    setDraft: (_id, text) => calls.drafts.push(text),
+    updateConfig: async patch => { calls.updates.push(patch); return { ok: true }; },
+    send: text => { calls.sent.push(text); return { ok: true }; },
+    stop: () => { calls.stopped += 1; },
   };
+  const connectionList = [
+    { id: 'c1', name: 'deepseek-v4.1-flash', baseUrl: 'https://api.deepseek.com/v1' },
+    {
+      id: 'c2', name: 'deepseek-v4.1-flash', baseUrl: 'https://openrouter.ai/api/v1',
+      iconDetails: { uri: 'data:image/svg+xml;base64,AA==', darkUri: 'data:image/svg+xml;base64,AA==' },
+    },
+  ];
+  const outerNode = NativeBotConversation({
+    controller,
+    snapshot: {
+      activeSessionId: 's1',
+      messages: [
+        { role: 'user', text: '问题', requestId: 'r1' },
+        { role: 'assistant', text: '答案', requestId: 'r1', toolTrace: [{ name: 'get_quota_overview', ok: true }] },
+      ],
+      pendingUserText: '', streamingText: '', liveToolTrace: [], liveStep: null, sending: false,
+      connections: connectionList, config: { connectionId: 'c2' }, restoreDraft: null,
+    },
+    api: {},
+    txt: zh => zh,
+    onManageModels: () => { calls.managed += 1; },
+  });
+  const labBot = outerNode.props.labBot;
+  assert.equal(labBot.modelSelector, undefined, 'adapter must pass picker data, not a generic menu');
+  const pickerOptions = labBot.modelPicker.options;
+  assert.deepEqual(Array.from(pickerOptions, option => option.label), [
+    '仅命令模式',
+    'deepseek-v4.1-flash · api.deepseek.com',
+    'deepseek-v4.1-flash · openrouter.ai',
+  ]);
+  assert.equal(labBot.modelPicker.selected, pickerOptions[2]);
+  const root = outerNode.type(outerNode.props);
+  vm.runInContext(parts.fcd, ctx);
+  vm.runInContext(parts.wcd, ctx);
+  vm.runInContext(parts.zcd, ctx);
+  const busyEditor = ctx.__LabBotEditor({ labBot: { ...labBot, sending: true }, dockRef: { current: null } });
+  const busyOhe = busyEditor.props.children;
+  assert.equal(busyOhe.type, ctx.ohe);
+  assert.equal(busyOhe.props.modelSelector.props.children.props.locked, true);
+  assert.equal(busyOhe.props.modelSelector.props.children.props.__agyLabBotPicker, ctx.__LabBotEditor);
   const seen = { Jve: 0, Fve: 0, Ive: 0, qve: 0, aBd: 0, ohe: 0 };
   function visit(node, depth = 0) {
     if (node == null || typeof node !== 'object' || depth > 80) return;
@@ -432,7 +488,6 @@ print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core}))
       return visit(node.props.children, depth + 1);
     }
   }
-  const root = cap.renderConversation(labBot);
   visit(root);
   assert.deepEqual(seen, { Jve: 1, Fve: 1, Ive: 1, qve: 1, aBd: 1, ohe: 1 }, 'must execute actual patched native components');
   assert.equal(oheProps.__agyLabBotEditor, ctx.__LabBotEditor);
@@ -443,6 +498,79 @@ print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core}))
   assert.equal(oheProps.initialContent, '草稿');
   assert.equal(oheProps.isSignedIn, undefined, 'must not fake AGY sign-in');
   assert.equal(oheProps.hasQuotaOrCredits, false);
+  const selectorNode = oheProps.modelSelector;
+  assert.equal(selectorNode.type, 'div');
+  assert.equal(selectorNode.props.className, 'min-w-0 no-focus-agent-input');
+  assert.equal(selectorNode.props['data-agy-lab-bot-picker'], 'true');
+  assert.equal(selectorNode.props['data-open'], 'false');
+  const pickerElement = selectorNode.props.children;
+  assert.equal(pickerElement.type, ctx.fCd, 'composer must render the actual native fCd picker');
+  assert.equal(pickerElement.props.modelOptions, pickerOptions);
+  assert.equal(pickerElement.props.selectedModel, pickerOptions[2]);
+  assert.equal(pickerElement.props.registerShortcut, false);
+  assert.equal(pickerElement.props.enableVeLogging, false);
+  assert.equal(pickerElement.props.hidePlanAndUsage, true);
+  assert.equal(pickerElement.props.disableModePresets, true);
+  assert.equal(pickerElement.props.locked, false);
+  assert.equal(pickerElement.props.__agyLabBotPicker, ctx.__LabBotEditor);
+  assert.equal(pickerElement.props.triggerVariant, undefined);
+  assert.equal(pickerElement.props.orchestratorPick, undefined);
+
+  let shortcutCalls = [];
+  ctx.jN = (...args) => shortcutCalls.push(args);
+  ctx.TPc = 'NativeTPc'; ctx.PM = 'NativePopover'; ctx.QM = 'NativeSlot';
+  ctx.qBd = 'NativeTrigger'; ctx.eCd = 'NativePanel';
+  ctx.dCd = placement => (placement === 'top-start' ? { side: 'top', align: 'start' } : { side: 'bottom', align: 'start' });
+  let pickerClosed = false;
+  const pickerTree = ctx.fCd({ ...pickerElement.props, open: true, setIsOpen: value => { pickerClosed = value === false; } });
+  const findTree = (node, predicate, found = []) => {
+    if (!node || typeof node !== 'object') return found;
+    if (Array.isArray(node)) { node.forEach(child => findTree(child, predicate, found)); return found; }
+    if (predicate(node)) found.push(node);
+    if (node.props?.children) findTree(node.props.children, predicate, found);
+    return found;
+  };
+  assert.equal(pickerTree.type, 'NativeTPc', 'native fCd must render its TPc provider');
+  assert.equal(pickerTree.props.modelOptions, pickerOptions);
+  assert.equal(pickerTree.props.refreshModels, ctx.zCd);
+  assert.equal(pickerTree.props.placement, 'top-start');
+  assert.equal(pickerTree.props.modelSorts[0].name, 'Recommended');
+  assert.equal(pickerTree.props.modelSorts[0].groups[0].options, pickerOptions);
+  assert.equal(findTree(pickerTree, node => node.type === 'NativePopover').length, 1);
+  const trigger = findTree(pickerTree, node => node.type === 'NativeTrigger');
+  assert.equal(trigger.length, 1, 'native fCd must render the native qBd trigger');
+  assert.equal(trigger[0].props['data-agy-lab-bot-picker-trigger'], 'true');
+  assert.equal(trigger[0].props.testId, undefined, 'must keep native default composer trigger test id');
+  assert.equal(findTree(pickerTree, node => node.type === 'NativePanel').length, 1, 'native fCd must render eCd menu');
+  assert.ok(shortcutCalls.length > 0);
+  assert.ok(shortcutCalls.every(args => args[0] === undefined), 'Bot must not register native shortcut on ordinary path');
+  const footer = pickerElement.props.footerExtra;
+  assert.equal(footer.type, 'NativeMenuButton');
+  assert.equal(footer.props['data-testid'], 'model-selector-manage-api-key');
+  footer.props.onClick();
+  assert.equal(calls.managed, 1);
+  assert.equal(calls.updates.length, 0);
+
+  let lockedClosed = false;
+  const lockedTree = ctx.fCd({
+    ...pickerElement.props, open: true, locked: true,
+    setIsOpen: value => { if (value === false) lockedClosed = true; },
+  });
+  assert.equal(lockedClosed, true, 'native fCd closes an open menu when Bot is busy');
+  assert.equal(findTree(lockedTree, node => node.type === 'NativeTrigger')[0].props.locked, true);
+  lockedTree.props.setSelectedModel(pickerOptions[1]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.updates)), [], 'locked native picker must not submit a Bot choice');
+  assert.equal(pickerClosed, false);
+
+  pickerTree.props.setSelectedModel(pickerOptions[1]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.updates)), [{ connectionId: 'c1' }]);
+  assert.equal(pickerClosed, true, 'native fCd must close after selecting a Bot connection');
+  assert.equal(parts.tpcGuard, 'a.__agyLabBotPicker===__LabBotEditor||agyLabSetLiveModels(a.modelOptions)');
+  const guard = vm.runInNewContext(`(()=>{let calls=0;const agyLabSetLiveModels=()=>{calls++};const __LabBotEditor=function(){};const check=a=>(${parts.tpcGuard});const bot={__agyLabBotPicker:__LabBotEditor,modelOptions:['bot']};const ordinary={modelOptions:['ordinary']};return [check(bot),calls,check(ordinary),calls];})()`);
+  assert.equal(guard[0], true);
+  assert.equal(guard[1], 0, 'Bot must skip global model-catalogue publication');
+  assert.equal(guard[2], undefined);
+  assert.equal(guard[3], 1, 'ordinary publication remains active when not using the Bot picker');
   const clearSpy = () => { calls.cleared += 1; };
   oheProps.handleSubmit([{ chunk: { case: 'text', value: ' 你好 ' } }], [], clearSpy);
   assert.deepEqual(calls.sent, ['你好']);

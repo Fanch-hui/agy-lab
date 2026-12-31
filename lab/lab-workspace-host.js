@@ -456,10 +456,13 @@
     if (clonesEnabled) void refreshCloneState();
   }
 
+  const isOpenBotModelPicker = () => Boolean(document.querySelector('[data-agy-lab-bot-picker="true"][data-open="true"]'));
+
   document.addEventListener('click', event => {
     if (!open) return;
     const target = event.target;
     if (!target || pageEl?.contains(target) || navWrap?.contains(target)) return;
+    if (isOpenBotModelPicker() && target.closest?.('[data-testid="model-selector-panel"]')) return;
     if (target.closest?.('a[href], button, [role="button"], [data-testid="sidebar-navigation-items"]')) {
       closePage();
     }
@@ -469,6 +472,8 @@
     if (!open || event.key !== 'Escape') return;
     const tag = event.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.defaultPrevented || event.target?.closest?.('[data-testid="model-selector-panel"]')) return;
+    if (isOpenBotModelPicker()) return;
     closePage();
   });
 

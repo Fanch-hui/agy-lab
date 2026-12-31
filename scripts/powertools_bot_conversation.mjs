@@ -11,6 +11,7 @@ function replaceCount(source, needle, replacement) {
     from = at + needle.length;
   }
   if (count !== 1) throw new Error(`anchor count ${count}: ${needle.slice(0, 48)}`);
+  if (replacement === needle) return source;
   const at = source.indexOf(needle);
   return source.slice(0, at) + replacement + source.slice(at + needle.length);
 }
@@ -26,7 +27,7 @@ function sliceBetween(source, start, end) {
 export const BOT_CORE = `
 function __LabBotCreateCapability(){
  return {
-  version:"2.43.1-bot-1",
+  version:"2.43.1-bot-2",
   mountPortal(target,element){
    if(!__LabBotPortalState.cap)return ()=>{};
    __LabBotPortalState.target=target;__LabBotPortalState.element=element;
@@ -119,6 +120,7 @@ function __LabBotReadonly({labBot,children}){
 const __LabBotDisabledCaps={fork:false,conversationMentions:false,pluginMentions:false,sideQuestion:false,subagentMessaging:false,revealInFileManager:false,extensions:false,connectors:false,terminal:false,browserSubagent:false,localPaths:false,voice:false,orchestratorModels:false,queuedMessageReordering:false,agentSelection:false,fileAttachments:false};
 function __LabBotEditor({labBot,dockRef}){
  const [localError,setLocalError]=I.useState("");
+ const [pickerOpen,setPickerOpen]=I.useState(!1);
  const wrapRef=I.useRef(null);
  const labRef=I.useRef(labBot);labRef.current=labBot;
  const reject=()=>{const msg="AGY Bot 输入框仅支持纯文本，未发送附件或文件。";setLocalError(msg);try{labRef.current.onInputError?.(msg)}catch{/* ignore */}};
@@ -131,6 +133,20 @@ function __LabBotEditor({labBot,dockRef}){
   return()=>{el.removeEventListener("paste",onPaste,true);el.removeEventListener("drop",onDrop,true);};
  },[]);
  const initial=I.useMemo(()=>labBot.draftText||void 0,[labBot.editorKey]);
+ const picker=labBot.modelPicker;
+ const modelSelector=picker?I.createElement("div",{className:"min-w-0 no-focus-agent-input","data-agy-lab-bot-picker":"true","data-open":pickerOpen?"true":"false"},
+  I.createElement(fCd,{
+   placement:"top-start",selectedModel:picker.selected,setSelectedModel:picker.onSelect,
+   modelSorts:wCd(picker.options),modelOptions:picker.options,
+   open:pickerOpen,setIsOpen:setPickerOpen,
+   locked:!!labBot.sending,refreshModels:zCd,
+   registerShortcut:!1,enableVeLogging:!1,
+   hidePlanAndUsage:!0,hideHeaderRefresh:!0,disableModePresets:!0,
+   __agyLabBotPicker:__LabBotEditor,
+   triggerAttributes:{"data-agy-lab-bot-picker-trigger":"true"},
+   footerExtra:picker.manageLabel?I.createElement(SM,{"data-testid":"model-selector-manage-api-key",onClick:()=>{setPickerOpen(!1);picker.onManage?.();}},I.createElement(cy,{name:"key"}),I.createElement("span",{className:"text-sm flex-1"},picker.manageLabel)):void 0
+  })
+ ):null;
  const submit=(items,media,clear)=>{
   if((Array.isArray(media)&&media.length)||!Array.isArray(items)||items.some(it=>!it||!it.chunk||it.chunk.case!=="text")){reject();return;}
   const text=items.map(it=>String(it.chunk.value||"")).join("").trim();
@@ -148,7 +164,7 @@ function __LabBotEditor({labBot,dockRef}){
    cancelInvocation:()=>{void labRef.current.onStop?.();},
    isRunning:Boolean(labBot.sending),
    canQueue:false,canSendWithoutText:false,isConvoLoading:false,
-   modelSelector:labBot.modelSelector||null,
+   modelSelector,
    toolbarPlacement:"bottom",showBottomToolbar:true,dropdownPlacement:"top-start",
    initialContent:initial,draftScopeKey:"agy-lab-bot:"+String(labBot.activeSessionId||"default"),
    inExistingConversation:true,
@@ -180,9 +196,28 @@ function __LabBotConversation({labBot}){
 var __LabBotPortalState={cap:null,target:null,element:null,rerender:null};
 `;
 
+export const BOT_PICKER_ANCHORS = [
+  'I.createElement(fCd,{placement:a,selectedModel:k,setSelectedModel:W,modelSorts:u,modelOptions:v,',
+  'I.createElement(TPc,{...a,open:p,setSelectedModel:u}',
+  'I.createElement(qBd,{suppressShortcutTooltip:p',
+  'I.createElement(eCd,{side:y,align:A,finalFocus:a.finalFocus',
+  'function wCd(a){return[{name:"Recommended",groups:[{groupName:"",options:a}]}]}',
+  'var zCd=async()=>{};',
+  'I.createElement(SM,{"data-testid":"model-selector-manage-api-key"',
+  'modelOptions:(agyLabSetLiveModels(a.modelOptions),a.modelOptions),selectedModel:a.selectedModel',
+];
+
+export function validateBotPickerSource(source) {
+  for (const anchor of BOT_PICKER_ANCHORS) replaceCount(source, anchor, anchor);
+  return true;
+}
+
 export function injectBotConversation(body) {
   const botOn = '__LabBotProp===__LabBotEditor';
   let updated = body;
+
+  // Validate the real controlled model picker before touching any ordinary path.
+  validateBotPickerSource(updated);
 
   // --- Real Jve: share its returned layout/tree, isolate all ordinary-side hooks. ---
   const jveMarker = 'var Jve=({cascadeId:a,disableFocusOnBgClick:b,isBestOfNMode:c,errorCard:d})=>{';
@@ -246,6 +281,11 @@ export function injectBotConversation(body) {
   updated = replaceCount(updated, 'messageHistoryConfig:U,isMessageHistoryDisabled:df,', `messageHistoryConfig:(${botOn})?void 0:U,isMessageHistoryDisabled:df,`);
   updated = replaceCount(updated, 'contextMenuPopupFn:tb,', `contextMenuPopupFn:(${botOn})?void 0:tb,`);
   updated = replaceCount(updated, 'cascadeId:Q,enterToSendOnTouch:Xa,sendWithModEnter:ab,', `cascadeId:(${botOn})?void 0:Q,enterToSendOnTouch:Xa,sendWithModEnter:ab,`);
+
+  // Native model picker must never publish Bot connections into the host catalogue.
+  updated = replaceCount(updated,
+    'modelOptions:(agyLabSetLiveModels(a.modelOptions),a.modelOptions),selectedModel:a.selectedModel',
+    'modelOptions:(a.__agyLabBotPicker===__LabBotEditor||agyLabSetLiveModels(a.modelOptions),a.modelOptions),selectedModel:a.selectedModel');
 
   // Host portal is appended as the final sibling of the verified root provider list.
   updated = replaceCount(updated, 'I.createElement(B_d,null),I.createElement(eXd,null))', 'I.createElement(B_d,null),I.createElement(eXd,null),I.createElement(__LabBotPortalHost,null))');

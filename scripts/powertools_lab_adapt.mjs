@@ -19,13 +19,20 @@ function patchUi(src, replaceOnce) {
         const tab=(target==='env'||target==='lab')?'lab':(target==='settings'?'settings':'quota');
         openManagementTab(tab);
       }):null;
+    const botManageListener=globalThis.__agyLabManaged&&typeof window!=='undefined'
+      ?()=>{
+        if(disposed||globalThis.__agyLabBotConversation?.version!=='2.43.1-bot-2')return;
+        try{globalThis.__agyLabWorkspace?.closePage?.();}catch{}
+        openManagementTab('quota');
+      }:null;
+    if(botManageListener)window.addEventListener('agy-lab-bot-manage-models',botManageListener);
 ${consumeRequestedTab}`,
     'native-ui.js Lab open-panel listener',
   );
   src = replaceOnce(
     src,
     '        disposed = true;',
-    '        disposed = true; try { offLabOpenPanel?.(); } catch {}',
+    '        disposed = true; try { offLabOpenPanel?.(); } catch {} try { if(botManageListener)window.removeEventListener("agy-lab-bot-manage-models",botManageListener); } catch {}',
     'native-ui.js Lab open-panel cleanup',
   );
   return replaceOnce(

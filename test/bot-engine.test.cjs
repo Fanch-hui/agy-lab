@@ -847,3 +847,32 @@ test('get_recent_errors and run_lab_action enforce allowlist, remote scope, and 
     /不允许/,
   );
 });
+
+test('connection snapshots expose trusted display metadata and icons without credentials', async t => {
+  const env = makeFakeCloud(t);
+  const tools = createBotTools({
+    masterDir: env.dir, cloneManager: env.cloneManager, googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient, workspaceGuard: createWorkspaceGuard(), enabled: () => false,
+  });
+  const engine = createBotEngine({
+    masterDir: env.dir, botTools: tools,
+    listConnections: () => [
+      {
+        id: 'c-api', displayName: 'DS', model: 'deepseek-v4.1-flash',
+        baseUrl: 'https://api.deepseek.com', apiKey: 'secret-key', authType: 'api',
+      },
+      {
+        id: 'c-sub', name: 'GPT', model: 'gpt-5.2',
+        baseUrl: 'https://api.openai.com/v1', token: 'secret-token', authType: 'siwc',
+      },
+    ],
+  });
+  const [api, subscription] = engine.getState().connections;
+  assert.equal(api.name, 'DS');
+  assert.equal(api.authType, undefined);
+  assert.equal(api.iconDetails.uri.startsWith('data:image/svg+xml;base64,'), true);
+  assert.equal(api.iconDetails.darkUri.startsWith('data:image/svg+xml;base64,'), true);
+  assert.equal(subscription.authType, 'siwc');
+  assert.equal(subscription.iconDetails.uri.startsWith('data:image/svg+xml;base64,'), true);
+  assert.equal(JSON.stringify([api, subscription]).includes('secret'), false);
+});

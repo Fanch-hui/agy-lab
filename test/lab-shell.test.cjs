@@ -143,6 +143,7 @@ function rendererFixture() {
     append(...nodes) { nodes.forEach(node => { node.parentElement = this; this.children.push(node); }); },
     appendChild(node) { this.append(node); },
     replaceChildren(...nodes) { this.children = []; this.append(...nodes); },
+    contains(node) { return node === this || descendants(this).includes(node); },
     remove() { this.parentElement.children = this.parentElement.children.filter(node => node !== this); },
     setAttribute(key, value) { this.attrs[key] = value; },
     addEventListener(type, fn) { this.listeners.set(type, fn); },
@@ -233,8 +234,11 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   };
   sidebar.children = [navAnchor];
   document.body.appendChild(sidebar);
+  let botPickerOpen = false;
+  const pickerMarker = {};
   document.querySelector = selector => {
     if (selector === 'a[href="/customizations"]') return navAnchor;
+    if (selector === '[data-agy-lab-bot-picker="true"][data-open="true"]') return botPickerOpen ? pickerMarker : null;
     return null;
   };
   sandbox.__agyLabStandalone = { closePage: () => { closeStandaloneCalls++; }, isOpen: () => false };
@@ -315,7 +319,26 @@ test('workspace host mounts sidebar trigger only when clone feature is enabled a
   assert.equal(sidebar.children.some(c => c.dataset?.agyLabRoot === 'workspace-nav'), true, 'AGY Bot sidebar trigger must remain when clones are disabled');
   const closedPage = findNode(document.body, n => n.dataset?.testid === 'agy-lab-workspace-page');
   assert.equal(findNode(closedPage, n => n.dataset?.testid === 'agy-lab-ws-rail-toggle'), undefined);
-  sandbox.__agyLabWorkspace.closePage();
+  const onDocumentClick = document.listeners.get('click');
+  const onDocumentKeydown = document.listeners.get('keydown');
+  const pickerPanelTarget = { closest: selector => (selector === '[data-testid="model-selector-panel"]' || selector.includes('button') ? {} : null) };
+  const outsideButton = { closest: selector => (selector.includes('button') ? {} : null) };
+  botPickerOpen = true;
+  onDocumentClick({ target: pickerPanelTarget });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), true, 'clicking a portalled native model row must not close Bot');
+  onDocumentKeydown({ key: 'Escape', target: { tagName: 'DIV' } });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), true, 'Escape in the open native model menu is left to the menu');
+  botPickerOpen = false;
+  onDocumentKeydown({ key: 'Escape', target: pickerPanelTarget });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), true, 'Escape from the native panel stays with the native menu after it closes');
+  onDocumentKeydown({ key: 'Escape', target: { tagName: 'DIV' }, defaultPrevented: true });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), true, 'an Escape already handled by the native menu must not close Bot');
+  onDocumentClick({ target: outsideButton });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), false, 'outside clicks still close Bot when its picker is closed');
+  openPanelCb({ tab: 'bot' });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), true);
+  onDocumentKeydown({ key: 'Escape', target: { tagName: 'DIV' } });
+  assert.equal(sandbox.__agyLabWorkspace.isOpen(), false, 'Escape still closes Bot when its picker is closed');
 });
 
 test('AGY Bot sidebar trigger never mounts in Clone windows', async () => {

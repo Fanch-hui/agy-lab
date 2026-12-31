@@ -582,6 +582,11 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.match(uiSrc, /const showQuota = Boolean\(!globalThis\.__agyLabManaged && options\.composerQuota && resolvedQuotaItems\.length\);/);
   assert.match(uiSrc, /__agyLabBridge\?\.on==='function'/);
   assert.match(uiSrc, /offLabOpenPanel\?\.\(\)/);
+  assert.match(uiSrc, /botManageListener=globalThis\.__agyLabManaged/);
+  assert.match(uiSrc, /version!=='2\.43\.1-bot-2'/);
+  assert.match(uiSrc, /window\.addEventListener\('agy-lab-bot-manage-models',botManageListener\)/);
+  assert.match(uiSrc, /window\.removeEventListener\("agy-lab-bot-manage-models",botManageListener\)/);
+  assert.match(uiSrc, /openManagementTab\('quota'\)/);
   assert.match(uiSrc, /if\(target==='workspace'\|\|target==='clones'\|\|target==='bot'\)return;/);
   assert.match(uiSrc, /const tab=\(target==='env'\|\|target==='lab'\)\?'lab':\(target==='settings'\?'settings':'quota'\);\s+openManagementTab\(tab\)/);
   // Syntax-verify all patched renderer scripts.

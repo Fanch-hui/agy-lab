@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { DEFAULT_CONFIG, SYSTEM_INSTRUCTION, runSlashCommand } = require('./bot-commands.cjs');
 const { createDesktopRequestTracker } = require('./bot-request.cjs');
+const { iconDetailsFor } = require('./native-model-icons.cjs');
 const {
   HISTORY_FILE,
   writeJsonAtomic,
@@ -156,12 +157,17 @@ function createBotEngine({
       revision,
       config: { ...config, connectionId: connection.id, connectionUnavailable: connection.unavailable },
       jobs: botTools.scheduler?.list().map(({ id, title, status }) => ({ id, title, status })) || [],
-      connections: conns.map(c => ({
-        id: c.id,
-        name: c.displayName || c.name || c.model || c.id,
-        model: c.model || '',
-        baseUrl: c.baseUrl || '',
-      })),
+      connections: conns.map(c => {
+        const iconDetails = iconDetailsFor(c);
+        return {
+          id: c.id,
+          name: c.displayName || c.name || c.model || c.id,
+          model: c.model || '',
+          baseUrl: c.baseUrl || '',
+          ...(c.authType === 'siwc' ? { authType: 'siwc' } : {}),
+          ...(iconDetails ? { iconDetails: { ...iconDetails } } : {}),
+        };
+      }),
       activeSessionId: historyStore.getActiveSessionId(),
       sessions: historyStore.listSessions(),
       messages: historyStore.getDesktopMessages(),
