@@ -32,6 +32,7 @@ const SOURCE = { uri: 'https://example.invalid/source', title: 'Fixture source' 
 async function loopback(t, reply) {
   const calls = [];
   const server = http.createServer(async (request, response) => {
+    if (request.headers.upgrade === 'websocket') return response.writeHead(426).end();
     calls.push({ method: request.method, url: request.url, headers: request.headers, body: await buffer(request) });
     reply(calls.at(-1), response, calls.length);
   });

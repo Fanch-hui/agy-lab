@@ -305,6 +305,16 @@ with open(path,'rb') as f:
  src=zlib.decompress(b[o:o+n],-15).decode()
 out=p.patch_source(src,powertools_scope_bridge=True,compact_model_labels=True,bot_preview=True)
 import subprocess
+# The release gate must win even when the preview environment is set.
+assert '__LabBotPortalHost' not in out
+# Exercise the isolated transform on the in-memory fixture, not the release bundle.
+transform="""import {readFileSync} from 'node:fs';
+import {injectBotConversation} from './scripts/powertools_bot_conversation.mjs';
+const source=readFileSync(0,'utf8');
+const end=source.lastIndexOf('}).call(this);');
+if(end<0) throw new Error('missing renderer suffix');
+process.stdout.write(injectBotConversation(source.slice(0,end))+source.slice(end));"""
+out=subprocess.run(['node','--input-type=module','-e',transform],input=out,text=True,capture_output=True,check=True).stdout
 chk=subprocess.run(['node','--check'],input=out,text=True,capture_output=True)
 assert chk.returncode==0, chk.stderr[:1200]
 assert '__LabBotPortalHost' in out and out.index('function __LabBotCreateCapability') < out.rindex('}).call(this)')

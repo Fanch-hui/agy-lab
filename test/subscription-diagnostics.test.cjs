@@ -74,8 +74,9 @@ test('a recovered subscription tool is screened against live permissions and att
   const { open, read } = files(t);
   const inventory = open();
   const sent = [];
+  let n = 0;
   const post = mockUpstream(t, () => {
-    const n = post.mock.callCount();
+    n++;
     const item = { type: 'function_call', call_id: 'call_' + n, arguments: '{}',
       name: n === 1 ? 'private-revoked' : 'read_file' };
     const frames = [
