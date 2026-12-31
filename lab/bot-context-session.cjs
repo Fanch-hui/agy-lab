@@ -133,13 +133,15 @@ function createSendValidator({
   }
 
   function checkDirectory(currentList) {
+    const hasDirectory = typeof listConnections === 'function';
     const list = Array.isArray(currentList)
       ? currentList
-      : (typeof listConnections === 'function' ? (listConnections() || []) : []);
+      : (hasDirectory ? (listConnections() || []) : []);
     const state = connectionState(list);
     const entry = list.find(item => item.id === activeConnId) || null;
-    if (state.id !== activeConnId || state.unavailable || !entry
-        || !baselineSignature || connectionSignature(entry) !== baselineSignature) {
+    const directoryChanged = hasDirectory
+      && (!entry || !baselineSignature || connectionSignature(entry) !== baselineSignature);
+    if (state.id !== activeConnId || state.unavailable || directoryChanged) {
       throw stale('模型连接或能力已变更，本请求已停止；请重新选择后发送。', 'BOT_CONNECTION_CHANGED');
     }
   }
