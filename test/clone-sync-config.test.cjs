@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readProxyConfig, writeProxyConfig } = require('../lab/proxy-config.cjs');
 const { readCloneFeatureEnabled, writeCloneFeatureEnabled } = require('../lab/clone-feature.cjs');
 const {
   syncMasterConfigToClone,
@@ -39,7 +40,7 @@ test('syncMasterConfigToClone copies non-account configs, sanitizes clone storag
   fs.mkdirSync(path.join(masterDir, 'powertools'), { recursive: true });
   fs.writeFileSync(path.join(masterDir, 'gemini', 'config', 'config.json'), JSON.stringify({ theme: 'dark' }));
   fs.writeFileSync(path.join(masterDir, 'gemini', 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { fs: {} } }));
-  fs.writeFileSync(path.join(masterDir, 'proxy.json'), JSON.stringify({ mode: 'custom', url: 'http://127.0.0.1:7890' }));
+  const proxy = writeProxyConfig(masterDir, { mode: 'custom', url: 'http://127.0.0.1:7890' });
   fs.writeFileSync(path.join(masterDir, 'orchestrator-review.json'), JSON.stringify({ interval: 45 }));
   fs.writeFileSync(path.join(masterDir, 'app_storage.json'), JSON.stringify({
     runInBackground: 'true',
@@ -59,7 +60,7 @@ test('syncMasterConfigToClone copies non-account configs, sanitizes clone storag
 
   assert.equal(JSON.parse(fs.readFileSync(path.join(cloneDir, 'gemini', 'config', 'config.json'), 'utf8')).theme, 'dark');
   assert.ok(fs.existsSync(path.join(cloneDir, 'gemini', 'config', 'mcp_config.json')));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(cloneDir, 'proxy.json'), 'utf8')).mode, 'custom');
+  assert.deepEqual(readProxyConfig(cloneDir), proxy);
   assert.equal(JSON.parse(fs.readFileSync(path.join(cloneDir, 'orchestrator-review.json'), 'utf8')).interval, 45);
 
   const storage = JSON.parse(fs.readFileSync(path.join(cloneDir, 'app_storage.json'), 'utf8'));
@@ -77,10 +78,21 @@ test('syncMasterConfigToClone copies non-account configs, sanitizes clone storag
   assert.equal(fs.existsSync(path.join(cloneDir, 'powertools', 'host.log')), false);
   assert.equal(fs.existsSync(path.join(cloneDir, 'bot-channels.json')), false);
 
+  const themes = path.join(masterDir, 'powertools', 'themes');
+  fs.mkdirSync(themes);
+  const index = JSON.stringify({ version: 1, themes: [{ id: 'ocean', name: 'Ocean' }] });
+  fs.writeFileSync(path.join(themes, 'index.json'), index);
+  fs.writeFileSync(path.join(themes, 'ocean.css'), 'body { color: blue; }');
+  fs.writeFileSync(path.join(themes, 'other.css'), 'unlisted');
+  writeProxyConfig(masterDir, { mode: 'direct' });
   // Pre-existing clone slot file is not overwritten.
   fs.writeFileSync(path.join(masterDir, 'native-model-slots.json'), JSON.stringify({ slots: [999] }));
   fs.writeFileSync(path.join(cloneDir, 'native-model-slots.json'), JSON.stringify({ slots: [801] }));
   syncMasterConfigToClone(masterDir, cloneDir, { log });
+  assert.equal(readProxyConfig(cloneDir).mode, 'direct');
+  const copied = path.join(cloneDir, 'powertools', 'themes');
+  assert.deepEqual(fs.readdirSync(copied).sort(), ['index.json', 'ocean.css']);
+  assert.equal(fs.readFileSync(path.join(copied, 'ocean.css'), 'utf8'), 'body { color: blue; }');
   assert.equal(JSON.parse(fs.readFileSync(path.join(cloneDir, 'native-model-slots.json'), 'utf8')).slots[0], 801);
   assert.equal(JSON.parse(fs.readFileSync(path.join(cloneDir, 'app_storage.json'), 'utf8')).runInBackground, 'false');
 });
@@ -120,9 +132,14 @@ test('syncProjectsResilient works across symlinked Master projects dir, propagat
   fs.writeFileSync(path.join(cloneDir, 'p2.json'), JSON.stringify({ id: 'p2', name: 'Alpha', path: '/work/clone-alpha' }));
 
   const warns = [];
+  fs.writeFileSync(path.join(cloneDir, 'wrong.json'), JSON.stringify({ id: 'p1' }));
+  fs.writeFileSync(path.join(realShared, 'bad.json'), JSON.stringify({ id: 'bad', name: 42 }));
   const res = syncProjectsResilient(masterLink, cloneDir, { log: { warn: m => warns.push(m) } });
   assert.equal(res.ok, true);
   assert.ok(warns.some(w => /broken\.json/.test(w)));
+
+  assert.equal(fs.existsSync(path.join(realShared, 'wrong.json')), false);
+  assert.equal(fs.existsSync(path.join(cloneDir, 'bad.json')), false);
 
   // Newer Master project propagated to clone.
   assert.equal(JSON.parse(fs.readFileSync(path.join(cloneDir, 'p1.json'), 'utf8')).path, '/work/alpha');
@@ -131,4 +148,28 @@ test('syncProjectsResilient works across symlinked Master projects dir, propagat
   assert.equal(merged.id, 'p2');
   assert.notEqual(merged.name, 'Alpha');
   assert.match(merged.name, /^Alpha \d+$/);
+});
+
+test('both sync paths defer clone summary refresh until launch even on project conflict', async t => {
+  const { createCloneHistoryBridge } = require('../lab/clone-history-bridge.cjs');
+  const masterDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-summary-'));
+  t.after(() => fs.rmSync(masterDir, { recursive: true, force: true }));
+  let syncing = true;
+  const bridge = createCloneHistoryBridge({ masterDir, historySync: {
+    commitIdleFromInstance: () => ({ committed: [] }),
+    syncVaultToInstance: ({ instanceId }) => ({ updated: syncing && instanceId !== 'master' ? ['changed'] : [], removed: [] }),
+    syncProjects() { if (syncing) throw new Error('conflict'); },
+  } });
+  for (const sync of [() => bridge.syncHistory({ cloneId: 'a' }), () => bridge.onHistorySync('a')]) {
+    const dir = bridge.cloneAppDir('a');
+    fs.mkdirSync(dir, { recursive: true });
+    const cache = path.join(dir, 'conversation_summaries.db');
+    fs.writeFileSync(cache, 'open');
+    syncing = true;
+    await assert.rejects(sync(), /conflict/);
+    assert.equal(fs.readFileSync(cache, 'utf8'), 'open');
+    syncing = false;
+    await bridge.prepareForLaunch('a');
+    assert.equal(fs.existsSync(cache), false);
+  }
 });

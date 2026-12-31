@@ -14,7 +14,7 @@ const CONFIG_LINK_DIRS = ['plugins', 'rules', 'agents', 'workflows'];
 const CONFIG_COPY_FILES = [
   'gemini/config/config.json',
   'gemini/config/mcp_config.json',
-  'proxy.json',
+  'proxy-config.json',
   'orchestrator-review.json',
 ];
 const POWERTOOLS_ALLOWLIST = ['settings.json', 'pricing-overrides.json', 'custom.css'];
@@ -78,6 +78,29 @@ function linkSharedSubdirs(masterDir, cloneDir, platform, log) {
   }
 }
 
+function syncPowertoolsThemes(masterDir, cloneDir) {
+  const source = path.join(masterDir, 'powertools', 'themes');
+  const target = path.join(cloneDir, 'powertools', 'themes');
+  const stat = fs.lstatSync(source, { throwIfNoEntry: false });
+  if (!stat) return;
+  const dest = fs.lstatSync(target, { throwIfNoEntry: false });
+  if (!stat.isDirectory() || (dest && !dest.isDirectory())) throw new Error('主题目录无效');
+  const index = path.join(source, 'index.json');
+  const info = fs.lstatSync(index, { throwIfNoEntry: false });
+  if (!info) return;
+  if (!info.isFile() || info.size > 64 * 1024) throw new Error('主题索引无效');
+  const data = fs.readFileSync(index, 'utf8');
+  const { themes } = JSON.parse(data);
+  if (!Array.isArray(themes) || themes.length > 50) throw new Error('主题列表无效');
+  for (const theme of themes) {
+    const id = theme?.id;
+    if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) continue;
+    const file = `${id}.css`;
+    copyRegularFileBounded(path.join(source, file), path.join(target, file), 256 * 1024);
+  }
+  writeFileAtomic(path.join(target, 'index.json'), data);
+}
+
 function sanitizeCloneStorage(masterDir, cloneDir) {
   const source = path.join(masterDir, 'app_storage.json');
   const target = path.join(cloneDir, 'app_storage.json');
@@ -114,6 +137,11 @@ function syncMasterConfigToClone(masterDir, cloneDir, { platform = process.platf
     sanitizeCloneStorage(masterDir, cloneDir);
   } catch (error) {
     report.warn(`[agy-lab] clone storage snapshot failed: ${error.message}`);
+  }
+  try {
+    syncPowertoolsThemes(masterDir, cloneDir);
+  } catch (error) {
+    log?.warn?.(`[agy-lab] clone theme sync failed: ${error.code || error.name}`);
   }
   for (const name of POWERTOOLS_ALLOWLIST) {
     try {
@@ -163,7 +191,7 @@ function readValidProject(directory, file, log) {
     if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return null;
     const contents = fs.readFileSync(location, 'utf8');
     const project = JSON.parse(contents);
-    if (!project || typeof project !== 'object' || Array.isArray(project)) return null;
+    if (project?.id !== file.slice(0, -5) || (project.name != null && typeof project.name !== 'string')) return null;
     return { file, project, contents, mtimeMs: stat.mtimeMs };
   } catch (error) {
     log?.warn?.(`[agy-lab] skip malformed project ${file}: ${error.message}`);

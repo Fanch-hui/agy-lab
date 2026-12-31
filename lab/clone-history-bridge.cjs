@@ -2,6 +2,7 @@
 
 // Coordinates endpoint tracking and Phase 2 history synchronization between Master and Clones.
 // Pure Node module: no Electron or CLI imports.
+const fs = require('node:fs');
 const path = require('node:path');
 const { createCloneHistorySync } = require('./clone-history-sync.cjs');
 const { syncMasterConfigToClone, clearCloneSummaryCaches } = require('./clone-sync-config.cjs');
@@ -63,6 +64,21 @@ function createCloneHistoryBridge({
     return syncMasterConfigToClone(masterDir, path.join(masterDir, 'clones', cloneId));
   }
 
+  function distributeToClone(cloneId, runningIds, beforeLaunch = false) {
+    const appDir = cloneAppDir(cloneId);
+    const dist = historySync.syncVaultToInstance({ instanceId: cloneId, appDir, runningIds });
+    const changed = dist.updated.length || dist.removed.length;
+    // Never unlink a live language server's SQLite database or its WAL.
+    const pending = path.join(appDir, '.lab-refresh-summaries');
+    if (beforeLaunch && (changed || fs.existsSync(pending))) {
+      clearCloneSummaryCaches(appDir);
+      if (fs.existsSync(pending)) fs.rmdirSync(pending);
+    } else if (changed) {
+      fs.mkdirSync(pending, { recursive: true, mode: 0o700 });
+    }
+    return dist;
+  }
+
   async function prepareForLaunch(cloneId) {
     syncConfigToClone(cloneId);
     try { historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(cloneId)); } catch (error) { console.warn('[agy-lab] pre-launch projects sync failed:', error?.message || error); }
@@ -71,8 +87,7 @@ function createCloneHistoryBridge({
       historySync.commitIdleFromInstance({ instanceId: 'master', appDir: masterAppDir(), runningIds: masterRunning });
     } catch (error) { console.warn('[agy-lab] pre-launch history commit failed:', error?.message || error); }
     try {
-      const dist = historySync.syncVaultToInstance({ instanceId: cloneId, appDir: cloneAppDir(cloneId), runningIds: [] });
-      if (dist.updated.length || dist.removed.length) clearCloneSummaryCaches(cloneAppDir(cloneId));
+      distributeToClone(cloneId, [], true);
     } catch (error) { console.warn('[agy-lab] pre-launch history sync failed:', error?.message || error); }
   }
 
@@ -104,16 +119,9 @@ function createCloneHistoryBridge({
       appDir: cloneAppDir(cloneId),
       runningIds,
     });
-    const distributed = historySync.syncVaultToInstance({
-      instanceId: cloneId,
-      appDir: cloneAppDir(cloneId),
-      runningIds,
-    });
+    const distributed = distributeToClone(cloneId, runningIds);
     syncConfigToClone(cloneId);
     historySync.syncProjects(masterProjectsDir(), cloneProjectsDir(cloneId));
-    if (distributed.updated.length || distributed.removed.length) {
-      clearCloneSummaryCaches(cloneAppDir(cloneId));
-    }
     return {
       committed: committed.committed,
       updated: distributed.updated,
@@ -172,11 +180,7 @@ function createCloneHistoryBridge({
     updatedAll.push(...masterDist.updated);
     removedAll.push(...masterDist.removed);
     for (const id of targets) {
-      const dist = historySync.syncVaultToInstance({
-        instanceId: id,
-        appDir: cloneAppDir(id),
-        runningIds: busy,
-      });
+      const dist = distributeToClone(id, busy);
       syncConfigToClone(id);
       updatedAll.push(...dist.updated);
       removedAll.push(...dist.removed);
