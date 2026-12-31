@@ -381,11 +381,108 @@ MACOS_CLI_1_6_4 = MacLayout(
     ),
 )
 
+MACOS_CLI_1_6_5 = MacLayout(
+    cave_offset=0xD735F00,
+    native_account_offset=0x5243127,
+    native_fallback_offset=0x51DBB80,
+    native_plugin_offset=0x5300C08,
+    native_byok_offset=0x52C2292,
+    native_unified_offset=0x52FFDA2,
+    loads=(
+        MacLoad(0xC77BA4, "413402b021203091620280d2", 1, "plugin"),
+        MacLoad(0xC77F54, "632e0290639c0491640180d2", 3, "account"),
+        MacLoad(0xC78434, "432e02f0639c0491640180d2", 3, "account"),
+        MacLoad(0xC798A8, "432e02d0639c0491640180d2", 3, "account"),
+        MacLoad(0xF0AAE8, "c31902b0639c0491640180d2", 3, "account"),
+        MacLoad(0x2CC0E48, "002c01f0009c0491610180d2", 0, "account"),
+        MacLoad(0x2CC0E64, "002c01f0009c0491610180d2", 0, "account"),
+        MacLoad(0x2CC0E94, "022c01f0429c0491630180d2", 2, "account"),
+        MacLoad(0x2CC0FAC, "e83101f008893691690280d2", 8, "unified"),
+        MacLoad(0x2D0CF88, "a02901f0009c0491610180d2", 0, "account"),
+        MacLoad(0x2D127CC, "832901b0639c0491640180d2", 3, "account"),
+        MacLoad(0x2D14834, "442f01f0848836910a000014", 4, "unified"),
+        MacLoad(0x2D15438, "602901d0009c0491610180d2", 0, "account"),
+        MacLoad(0x36D2A58, "88db00b0089d0491e710889a", 8, "account"),
+        MacLoad(0x2262804, "c57b01b0a5002e91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x22AD32C, "657901d0a5002e91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x22B8318, "037901f063002e91e40b40b2", 3, "fallback", 4),
+    ),
+    pointers=(
+        MacPointer(0xD74A950, "plugin"),
+        MacPointer(0xD74A960, "byok"),
+    ),
+)
+
+MACOS_CLI_1_6_6 = MacLayout(
+    cave_offset=0xD80C900,
+    native_account_offset=0x52980BF,
+    native_fallback_offset=0x5230A8C,
+    native_plugin_offset=0x5355E7E,
+    native_byok_offset=0x531735F,
+    native_unified_offset=0x5355018,
+    loads=(
+        MacLoad(0xC78374, "e13602b021f83991620280d2", 1, "plugin"),
+        MacLoad(0xC78724, "0331029063fc0291640180d2", 3, "account"),
+        MacLoad(0xC78C04, "0331029063fc0291640180d2", 3, "account"),
+        MacLoad(0xC7A078, "e33002d063fc0291640180d2", 3, "account"),
+        MacLoad(0xF0B838, "631c02b063fc0291640180d2", 3, "account"),
+        MacLoad(0x2CD1EE4, "202e01f000fc0291610180d2", 0, "account"),
+        MacLoad(0x2CD1F00, "202e01f000fc0291610180d2", 0, "account"),
+        MacLoad(0x2CD1F30, "222e01f042fc0291630180d2", 2, "account"),
+        MacLoad(0x2CD2048, "083401f008610091690280d2", 8, "unified"),
+        MacLoad(0x2D23D18, "a02b01b000fc0291610180d2", 0, "account"),
+        MacLoad(0x2D2955C, "632b01f063fc0291640180d2", 3, "account"),
+        MacLoad(0x2D2B5C4, "443101d0846000910a000014", 4, "unified"),
+        MacLoad(0x2D2C1C8, "602b019000fc0291610180d2", 0, "account"),
+        MacLoad(0x36E9FB8, "68dd00f008fd0291e710889a", 8, "account"),
+        MacLoad(0x226A4D4, "257e01d0a5302a91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x22B62BC, "c57b01d0a5302a91e60b40b2", 5, "fallback", 6),
+        MacLoad(0x22C13A8, "637b01f063302a91e40b40b2", 3, "fallback", 4),
+    ),
+    pointers=(
+        MacPointer(0xD8228C0, "plugin"),
+        MacPointer(0xD8228D0, "byok"),
+    ),
+)
+
+MACOS_CLI_1_6_7 = MacLayout(
+    cave_offset=0xD89D900,
+    native_account_offset=0x52E0515,
+    native_fallback_offset=0x5278E5A,
+    native_plugin_offset=0x539E4F2,
+    native_byok_offset=0x535F909,
+    native_unified_offset=0x539D6B2,
+    loads=(
+        MacLoad(0xC79154, "213902b021c81391620280d2", 1, "plugin"),
+        MacLoad(0xC79504, "233302f063541491640180d2", 3, "account"),
+        MacLoad(0xC799E4, "233302f063541491640180d2", 3, "account"),
+        MacLoad(0xC7AE58, "233302d063541491640180d2", 3, "account"),
+        MacLoad(0xF0C618, "a31e029063541491640180d2", 3, "account"),
+        MacLoad(0x2CDF704, "003001b000541491610180d2", 0, "account"),
+        MacLoad(0x2CDF720, "003001b000541491610180d2", 0, "account"),
+        MacLoad(0x2CDF750, "023001b042541491630180d2", 2, "account"),
+        MacLoad(0x2CDF868, "e83501d008c91a91690280d2", 8, "unified"),
+        MacLoad(0x2D31538, "602d01f000541491610180d2", 0, "account"),
+        MacLoad(0x2D36D7C, "432d01d063541491640180d2", 3, "account"),
+        MacLoad(0x2D38DE4, "243301b084c81a910a000014", 4, "unified"),
+        MacLoad(0x2D399E8, "202d01f000541491610180d2", 0, "account"),
+        MacLoad(0x36F9B48, "28df00f008551491e710889a", 8, "account"),
+        MacLoad(0x2271794, "258001f0a5683991e60b40b2", 5, "fallback", 6),
+        MacLoad(0x22BD54C, "c57d01f0a5683991e60b40b2", 5, "fallback", 6),
+        MacLoad(0x22C8638, "837d019063683991e40b40b2", 3, "fallback", 4),
+    ),
+    pointers=(
+        MacPointer(0xD8B2980, "plugin"),
+        MacPointer(0xD8B2990, "byok"),
+    ),
+)
+
 # utils.GetCheckpointConfig, the same code as the desktop server (bundle_context.MACOS_CAP_CODE).
 MACOS_CLI_CAP_OFFSETS = {
     "1.5.16": 0x13F9BE4, "1.5.25": 0x14C30D4, "1.5.26": 0x140BB84, "1.5.27": 0x1424A84,
     "1.5.28": 0x1465224, "1.5.29": 0x14990D4, "1.5.30": 0x14B9004, "1.5.31": 0x14D8FB0,
-    "1.5.32": 0x14F2880, "1.6.3": 0x15360A0, "1.6.4": 0x1542F10,
+    "1.5.32": 0x14F2880, "1.6.3": 0x15360A0, "1.6.4": 0x1542F10, "1.6.5": 0x1544FB0,
+    "1.6.6": 0x1546260, "1.6.7": 0x154B810,
 }
 MACOS_CLI_LAYOUTS = {
     "1.5.16": MACOS_CLI_1_5_16,
@@ -399,6 +496,9 @@ MACOS_CLI_LAYOUTS = {
     "1.5.32": MACOS_CLI_1_5_32,
     "1.6.3": MACOS_CLI_1_6_3,
     "1.6.4": MACOS_CLI_1_6_4,
+    "1.6.5": MACOS_CLI_1_6_5,
+    "1.6.6": MACOS_CLI_1_6_6,
+    "1.6.7": MACOS_CLI_1_6_7,
 }
 
 
@@ -430,6 +530,15 @@ X64_INPUT_SHA256 = {
     ("darwin", "1.6.4"): "c36a949c528763f4a4db1a9e615cca06ee65e1f0f1fede79158f7ee7b49622e3",
     ("linux", "1.6.4"): "043f28fec0cb2dcf11e48e3789bef1c3588ed820a852bb0f02ddcd666132c9b9",
     ("win32", "1.6.4"): "a96005a611213c9136a0d54c3b842076c2ee93ee7fd40455e24bd84da1203018",
+    ("darwin", "1.6.5"): "25cd73e4440f08fc513c818af299ef501f044573309b23dcc59899e937d89725",
+    ("linux", "1.6.5"): "effda63696d55f797d5035dcbb36337b02d74ac627c1d01ea2919feef2007056",
+    ("win32", "1.6.5"): "65be95b087d25a79a05454a0ecf20c55f17268f162f95f908ce926acc3379954",
+    ("darwin", "1.6.6"): "4db9c6d1ebbd147cd80df655f35f1bc672da180a420634589689c6dbc61a7d16",
+    ("linux", "1.6.6"): "3684c5b1a287ba1e859959dfc8b3e5a395464a5f9e90e18ebcae9c130d75a770",
+    ("win32", "1.6.6"): "a50ed4b793977dce58c97bd744b6834be3ca6be5512140d44f5a1113c4fbbb20",
+    ("darwin", "1.6.7"): "ce05fac3aac5496ba249470c9097387719a241365171770526b6e0a0de4b0d00",
+    ("linux", "1.6.7"): "aecc6f5f38c7b8176a3b8ce4e5bf43f400a07a23d81cd892cb24cfcf73ab2eb6",
+    ("win32", "1.6.7"): "f18b9a1d03728bf95d69d9ad133a7588ef48f631b4a7920f25c8e96e7bb10d67",
 }
 
 
@@ -516,6 +625,9 @@ MACOS_ARM64_INPUT_SHA256 = {
     "1.5.32": "1eb7aa7b5e2129b4a4996fef0f45466c6e371a3745833c6e1a222c8116b4c2c5",
     "1.6.3": "04122726aecd3b9da4511a490d336ef3357a3771a228763305dc5b279cf9d28e",
     "1.6.4": "13582618a5470511c1fdecfb77f725757076785defb807e6803a06413e43f926",
+    "1.6.5": "23261008e761db731c5537785fbd0352fa2b90bef97f63668d7b37a6f9d63b3b",
+    "1.6.6": "af5cb9c6a6a336a42dbaa3333a123dafc7f2bfc2403c030a88a95295007057fc",
+    "1.6.7": "dc6d00ab3927a299eb2acaab8495966a5546b2b03301f11f4ef174e44ce16aa5",
 }
 
 

@@ -23,7 +23,7 @@ AGY Lab 提供独立运行的 **Antigravity 桌面版** 与 **终端命令 `agy-
 | [桌面精简版 Lite](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Lite.zip) | **纯本机开发首选**（组件化引导包）。含 Google 登录、ChatGPT 订阅与第三方 API；不含 SSH、WSL、RT 导入；安装时仅按需下载所选功能组件并复用本机校验缓存。 |
 | [桌面标准版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer.zip) | 需要 **WSL 2** 或 **SSH 远程主机** 时选用（组件化引导包，安装时按需下载匹配版本的 Linux 语言服务，可用 `--ssh-arches x64` / `arm64` 限定架构）。 |
 | [桌面 Google 导入版](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-Installer-Google-Import.zip) | 标准版 + 按需下载 Google 导入配置，支持从 Refresh Token / JSON 备份导入 Google 账号。 |
-| [独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 终端命令 `agy-lab`，需官方 agy `1.5.25`–`1.5.32`、`1.6.3`–`1.6.4` 或 `1.5.16`，独立于桌面版。 |
+| [独立 CLI 安装包](https://github.com/Fanch-hui/agy-lab/releases/latest/download/Antigravity-Lab-CLI-Installer.zip) | 终端命令 `agy-lab`，需官方 agy `1.5.25`–`1.5.32`、`1.6.3`–`1.6.7` 或 `1.5.16`，独立于桌面版。 |
 
 ---
 
@@ -74,7 +74,7 @@ agy-lab mode google               # 切换 Google 登录模式（切回用 mode 
 | **Linux x64** | `2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0`–`2.43.1` | 实验性（已验构建与无头启动） |
 | **Linux ARM64** | `2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0`–`2.43.1` | 实验性（待真机验收） |
 | **SSH 远程主机** | Linux x64：`2.36.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0`–`2.43.1`；ARM64：`2.39.0`–`2.40.0`、`2.41.1`–`2.41.2`、`2.42.0`、`2.43.0`–`2.43.1` | 实验性（待真机验收） |
-| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.32`、`1.6.3`–`1.6.4` | macOS（Apple Silicon、Intel）、Windows 和 Linux（x64、ARM64）均支持 `local` 和 `google`。Intel Mac 的 `google` 模式需 `1.5.32`、`1.6.3` 或 `1.6.4`；Linux x64 musl 的 `google` 模式需 `1.5.32`（`1.6.3`、`1.6.4` 仅提供 darwin/linux/win32 的 x64/ARM64 原件，不再发布 musl） |
+| **独立 CLI `agy-lab`** | `1.5.16`、`1.5.25`–`1.5.32`、`1.6.3`–`1.6.7` | macOS（Apple Silicon、Intel）、Windows 和 Linux（x64、ARM64）均支持 `local` 和 `google`。Intel Mac 的 `google` 模式需 `1.5.32` 或 `1.6.3`–`1.6.7`；Linux x64 musl 的 `google` 模式需 `1.5.32`（`1.6.3` 起仅提供 darwin/linux/win32 的 x64/ARM64 原件，不再发布 musl） |
 
 状态栏所述既有实机和启动验证来自 `2.39.0` 或更早版本。`2.40.0`、`2.41.1`、`2.41.2`、`2.42.0`、`2.43.0` 和 `2.43.1` 已完成六个平台的补丁验证，真实账号、界面及各平台功能仍待用户验收。安装器暂不支持 `2.40.1` 和 `2.41.0`。
 
