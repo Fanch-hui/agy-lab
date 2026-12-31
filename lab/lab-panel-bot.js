@@ -634,22 +634,48 @@
     function buildChannelCard(type, title, fields) {
       const ch = (channels.channels && channels.channels[type]) || {};
       const inputs = {};
-      const rows = fields.map(def => {
-        const value = Array.isArray(ch[def.key])
-          ? (ch[def.key] || []).join(', ')
-          : (def.secret ? '' : String(ch[def.key] ?? ''));
-        const input = el('input', {
-          type: def.secret ? 'password' : 'text',
-          className: 'agy-lab-input',
-          value,
-          placeholder: def.secret
-            ? (ch[def.placeholderKey] ? txt('已保存', 'Saved') : def.placeholder)
-            : def.placeholder,
-        });
+      const modeDef = fields.find(def => def.key === 'mode');
+      let activeMode = modeDef ? String(ch.mode || modeDef.options?.[0]?.value || '') : '';
+      const fieldRows = fields.map(def => {
+        const value = def.type === 'select'
+          ? String(ch[def.key] ?? def.options?.[0]?.value ?? '')
+          : Array.isArray(ch[def.key])
+            ? (ch[def.key] || []).join(', ')
+            : (def.secret ? '' : String(ch[def.key] ?? ''));
+        let input;
+        if (def.type === 'select') {
+          input = el('select', { className: 'agy-lab-input' });
+          for (const opt of def.options || []) input.append(new Option(opt.label, opt.value));
+          input.value = value;
+          if (def.key === 'mode') {
+            input.addEventListener('change', () => {
+              activeMode = input.value;
+              syncFieldVisibility();
+            });
+          }
+        } else {
+          input = el('input', {
+            type: def.secret ? 'password' : 'text',
+            className: 'agy-lab-input',
+            value,
+            placeholder: def.secret
+              ? (ch[def.placeholderKey] ? txt('已保存', 'Saved') : def.placeholder)
+              : def.placeholder,
+          });
+        }
         inputs[def.key] = input;
-        return el('label', { className: 'agy-lab-channel-field' },
+        const row = el('label', { className: 'agy-lab-channel-field' },
           el('span', { className: 'agy-lab-channel-label' }, def.label), input);
+        return { def, row };
       });
+      function syncFieldVisibility() {
+        for (const { def, row } of fieldRows) {
+          row.hidden = Array.isArray(def.modes) && def.modes.length > 0 && Boolean(activeMode)
+            && !def.modes.includes(activeMode);
+        }
+      }
+      syncFieldVisibility();
+      const rows = fieldRows.map(entry => entry.row);
       const dot = el('span', { className: 'agy-lab-clone-dot', style: { background: ch.connected ? 'var(--lab-success)' : 'var(--lab-muted)' } });
       const enabledBox = el('input', {
         type: 'checkbox',
@@ -663,11 +689,13 @@
       const saveBtn = btn(txt('保存', 'Save'), () => {
         const patch = {};
         for (const def of fields) {
+          if (Array.isArray(def.modes) && def.modes.length > 0 && activeMode && !def.modes.includes(activeMode)) continue;
           const raw = inputs[def.key].value.trim();
           if (def.secret) { if (raw) patch[def.key] = raw; }
           else if (Array.isArray(ch[def.key])) patch[def.key] = raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
           else if (raw) patch[def.key] = raw;
         }
+        if (modeDef) patch.mode = activeMode;
         void api.botChannelSave(type, patch)
           .then(() => { settingsStatus.textContent = `${title} ✓`; return refreshChannels(); })
           .catch(error => { settingsStatus.textContent = cleanError(error); });
@@ -697,15 +725,19 @@
         { key: 'notifyChatIds', label: txt('通知 Chat ID', 'Notify chat IDs'), placeholder: '123456789' },
       ]);
       const fsCard = buildChannelCard('feishu', txt('飞书 / Lark', 'Feishu / Lark'), [
-        { key: 'mode', label: txt('模式（webhook / open-app）', 'Mode'), placeholder: 'webhook' },
-        { key: 'webhookUrl', label: 'Webhook URL', placeholder: 'https://open.feishu.cn/...' },
-        { key: 'secret', label: txt('签名密钥', 'Webhook secret'), secret: true, placeholderKey: 'hasSecret', placeholder: txt('可选', 'Optional') },
-        { key: 'appId', label: 'App ID', placeholder: 'open-app' },
-        { key: 'appSecret', label: 'App Secret', secret: true, placeholderKey: 'hasAppSecret', placeholder: 'open-app' },
-        { key: 'verificationToken', label: 'Verification Token', secret: true, placeholderKey: 'hasVerificationToken', placeholder: txt('事件校验', 'Verify') },
-        { key: 'listenPort', label: txt('本地端口（0 关闭）', 'Port (0 off)'), placeholder: '0' },
-        { key: 'allowedSenders', label: txt('允许的 open_id', 'Allowed open_ids'), placeholder: 'ou_xxx' },
-        { key: 'notifyChatIds', label: txt('通知 Chat ID', 'Notify chat IDs'), placeholder: 'oc_xxx' },
+        { key: 'mode', type: 'select', label: txt('接入模式', 'Mode'), options: [
+          { value: 'ws', label: txt('长连接（WebSocket）', 'Long connection (WebSocket)') },
+          { value: 'webhook', label: 'Webhook' },
+          { value: 'open-app', label: txt('本地回调（HTTP）', 'Local HTTP callback') },
+        ] },
+        { key: 'webhookUrl', label: 'Webhook URL', placeholder: 'https://open.feishu.cn/...', modes: ['webhook'] },
+        { key: 'secret', label: txt('签名密钥', 'Webhook secret'), secret: true, placeholderKey: 'hasSecret', placeholder: txt('可选', 'Optional'), modes: ['webhook'] },
+        { key: 'appId', label: 'App ID', placeholder: 'cli_xxx', modes: ['ws', 'open-app'] },
+        { key: 'appSecret', label: 'App Secret', secret: true, placeholderKey: 'hasAppSecret', placeholder: 'cli_xxx', modes: ['ws', 'open-app'] },
+        { key: 'verificationToken', label: 'Verification Token', secret: true, placeholderKey: 'hasVerificationToken', placeholder: txt('事件校验', 'Verify'), modes: ['open-app'] },
+        { key: 'listenPort', label: txt('本地端口（0 关闭）', 'Port (0 off)'), placeholder: '0', modes: ['open-app'] },
+        { key: 'allowedSenders', label: txt('允许的 open_id', 'Allowed open_ids'), placeholder: 'ou_xxx', modes: ['ws', 'open-app'] },
+        { key: 'notifyChatIds', label: txt('通知 Chat ID', 'Notify chat IDs'), placeholder: 'oc_xxx', modes: ['ws', 'open-app'] },
       ]);
       channelsWrap.replaceChildren(tgCard, fsCard);
     }

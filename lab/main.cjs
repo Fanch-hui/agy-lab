@@ -64,6 +64,12 @@ const { readSubagentPolicy, writeSubagentPolicy } = require('./subagent-models.c
 const orchestratorReview = require('./orchestrator-review.cjs');
 const restarter = require('./ls-restart.cjs');
 const { resetIdleProxySockets } = require('./proxy-transport.cjs');
+const { resetIdleResponsesWs } = require('./responses-ws.cjs');
+function resetNetworkPools() {
+  resetIdleProxySockets();
+  resetIdleSockets();
+  resetIdleResponsesWs();
+}
 closeProxyOnQuit(app);
 const showErrorExport = require('./error-export.cjs').installErrorExport();
 
@@ -164,10 +170,6 @@ app.once('ready', () => {
     broadcastUiEvent('agy-lab:compact-advisory-changed', snapshot));
   const renew = () => {
     void google.renewSavedAccounts().catch(() => console.warn('[agy-lab] 无法检查已保存 Google 账号的续期状态。'));
-  };
-  const resetNetworkPools = () => {
-    resetIdleProxySockets();
-    resetIdleSockets();
   };
   const onResume = () => {
     resetNetworkPools();
@@ -422,6 +424,7 @@ register('set-context', connections.setContextTokens);
 register('set-orchestrator-context', connections.setOrchestratorContextTokens);
 register('set-efforts', connections.setReasoningEfforts);
 register('set-wire-api', connections.setWireApi);
+register('set-responses-websocket', connections.setResponsesWebSocket);
 register('set-orchestrator-only', connections.setOrchestratorOnly);
 register('set-image-support', connections.setImageSupport);
 register('set-subscription-speed', connections.setSubscriptionSpeed);
@@ -463,6 +466,7 @@ register('set-orchestrator-review', async value => {
 });
 async function saveProxy(input, { onlyRestartIfChanged = false } = {}) {
   const state = await proxy.saveProxySettings(input, { restart: !proxyRecovery, onlyRestartIfChanged });
+  resetNetworkPools();
   if (cloneManager && !cloneCtx.isClone) cloneManager.syncConfigToAllClones?.();
   if (!proxyRecovery) return state;
   return { ...state, activeSummary: '代理设置已保存，请退出并重新打开 Lab。' };
@@ -512,6 +516,8 @@ function sanitizePublicModel(row) {
     authType: row.authType,
     wireApi: row.wireApi || 'chat',
     wireApiChoosable: Boolean(row.wireApiChoosable),
+    responsesWebSocket: row.responsesWebSocket === true,
+    responsesWebSocketSupported: Boolean(row.responsesWebSocketSupported),
     contextTokens: row.contextTokens,
     orchestratorContextTokens: row.orchestratorContextTokens ?? null,
     efforts: row.efforts,
@@ -742,6 +748,10 @@ const labAdmin = {
     }
     if (args.wireApi !== undefined) {
       connections.setWireApi(id, args.wireApi);
+      updated = true;
+    }
+    if (args.responsesWebSocket !== undefined) {
+      connections.setResponsesWebSocket(id, args.responsesWebSocket);
       updated = true;
     }
     if (args.orchestratorOnly !== undefined) {

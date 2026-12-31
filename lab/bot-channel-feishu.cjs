@@ -1,9 +1,13 @@
 'use strict';
 
-// Zero-dependency Feishu/Lark adapter: Custom Bot Webhook (signed) and Open App event/message API.
+// Zero-dependency Feishu/Lark adapter: Custom Bot Webhook (signed), Open App HTTP callback,
+// and Open App WebSocket long connection (delegated to feishu-ws.cjs).
 // Pure Node module: no Electron or CLI imports.
 const crypto = require('node:crypto');
 const http = require('node:http');
+const { URL } = require('node:url');
+const { createFeishuWsClient, validateWsUrl, parseClientConfig } = require('./feishu-ws.cjs');
+const { connectWebSocket } = require('./proxy-websocket.cjs');
 
 const FEISHU_BASE = 'https://open.feishu.cn';
 const ALLOWED_WEBHOOK_SUFFIXES = ['.feishu.cn', '.larksuite.com'];
@@ -65,6 +69,11 @@ function createFeishuAdapter({
   appSecret = '',
   verificationToken = '',
   listenPort = 0,
+  apiBase = FEISHU_BASE,
+  connectWsFn = connectWebSocket,
+  pingTimeoutMs = 15_000,
+  pingIntervalMs = null,
+  reconnectIntervalMs = null,
   fetchFn = globalThis.fetch,
   onMessage,
   onStatus,
@@ -76,6 +85,7 @@ function createFeishuAdapter({
   let tokenExpiresAt = 0;
   let server = null;
   let lastError = null;
+  let wsClient = null;
 
   async function sendWebhook(text) {
     if (!safeWebhook) throw new Error('缺少飞书 Webhook 地址。');
@@ -104,7 +114,7 @@ function createFeishuAdapter({
   async function getTenantToken() {
     if (cachedToken && now() < tokenExpiresAt) return cachedToken;
     if (!appId || !appSecret) throw new Error('缺少飞书 App ID 或 App Secret。');
-    const response = await fetchFn(`${FEISHU_BASE}/open-apis/auth/v3/tenant_access_token/internal`, {
+    const response = await fetchFn(`${apiBase}/open-apis/auth/v3/tenant_access_token/internal`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
@@ -121,7 +131,7 @@ function createFeishuAdapter({
 
   async function sendOpenMessage(chatId, text) {
     const token = await getTenantToken();
-    const response = await fetchFn(`${FEISHU_BASE}/open-apis/im/v1/messages?receive_id_type=chat_id`, {
+    const response = await fetchFn(`${apiBase}/open-apis/im/v1/messages?receive_id_type=chat_id`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text: String(text || '') }) }),
@@ -145,7 +155,52 @@ function createFeishuAdapter({
       return { ok: true, mode: 'webhook' };
     }
     await getTenantToken();
+    if (mode === 'ws') {
+      await wsClient.testConnection();
+      return { ok: true, mode: 'ws' };
+    }
     return { ok: true, mode: 'open-app' };
+  }
+
+  async function processEvent(body, { skipTokenCheck = false, awaitDispatch = true } = {}) {
+    const header = body?.header || {};
+    if (!skipTokenCheck && (!verificationToken || !safeEqual(header.token, verificationToken))) {
+      return { status: 403, error: 'invalid event token' };
+    }
+    const eventId = String(header.event_id || '');
+    if (eventId) {
+      if (seenEvents.has(eventId)) return { status: 200, duplicate: true };
+      seenEvents.add(eventId);
+      if (seenEvents.size > MAX_SEEN_EVENTS) seenEvents.delete(seenEvents.values().next().value);
+    }
+    if (header.event_type === 'im.message.receive_v1') {
+      const event = body.event || {};
+      const senderId = String(event.sender?.sender_id?.open_id || event.sender?.sender_id?.user_id || '');
+      const chatId = String(event.message?.chat_id || '');
+      let text = '';
+      try {
+        const parsed = JSON.parse(event.message?.content || '{}');
+        text = String(parsed?.text || '').replace(/@_user_\d+\s*/g, '').trim();
+      } catch { /* non-text or empty */ }
+      if (text && senderId) {
+        const topicId = String(event.message?.thread_id || event.message?.root_id || '');
+        const payload = { senderId, chatId, text, ...(topicId ? { topicId } : {}) };
+        if (awaitDispatch) {
+          try { await onMessage?.(payload); } catch { /* isolated */ }
+        } else {
+          void Promise.resolve(onMessage?.(payload)).catch(() => {});
+        }
+      }
+    }
+    return { status: 200 };
+  }
+
+  if (mode === 'ws') {
+    wsClient = createFeishuWsClient({
+      appId, appSecret, apiBase, fetchFn, connectWsFn,
+      pingTimeoutMs, pingIntervalMs, reconnectIntervalMs, onStatus, now,
+      onEvent: body => { void processEvent(body, { skipTokenCheck: true, awaitDispatch: false }).catch(() => {}); },
+    });
   }
 
   async function handleWebhook(req, res) {
@@ -159,30 +214,10 @@ function createFeishuAdapter({
         sendHttpJson(res, 200, { challenge: body.challenge });
         return;
       }
-      const header = body?.header || {};
-      if (!verificationToken || !safeEqual(header.token, verificationToken)) {
-        sendHttpJson(res, 403, { error: 'invalid event token' });
+      const result = await processEvent(body, { skipTokenCheck: false, awaitDispatch: true });
+      if (result.status === 403) {
+        sendHttpJson(res, 403, { error: result.error });
         return;
-      }
-      const eventId = String(header.event_id || '');
-      if (eventId) {
-        if (seenEvents.has(eventId)) { sendHttpJson(res, 200, { code: 0 }); return; }
-        seenEvents.add(eventId);
-        if (seenEvents.size > MAX_SEEN_EVENTS) seenEvents.delete(seenEvents.values().next().value);
-      }
-      if (header.event_type === 'im.message.receive_v1') {
-        const event = body.event || {};
-        const senderId = String(event.sender?.sender_id?.open_id || event.sender?.sender_id?.user_id || '');
-        const chatId = String(event.message?.chat_id || '');
-        let text = '';
-        try {
-          const parsed = JSON.parse(event.message?.content || '{}');
-          text = String(parsed?.text || '').replace(/@_user_\d+\s*/g, '').trim();
-        } catch { /* non-text or empty */ }
-        if (text && senderId) {
-          const topicId = String(event.message?.thread_id || event.message?.root_id || '');
-          try { await onMessage?.({ senderId, chatId, text, ...(topicId ? { topicId } : {}) }); } catch { /* isolated */ }
-        }
       }
       sendHttpJson(res, 200, { code: 0 });
     } catch (error) {
@@ -192,6 +227,10 @@ function createFeishuAdapter({
   }
 
   function start() {
+    if (mode === 'ws') {
+      wsClient.start();
+      return;
+    }
     if (mode === 'open-app' && Number.isInteger(listenPort) && listenPort > 0 && !server) {
       server = http.createServer((req, res) => { void handleWebhook(req, res); });
       server.listen(listenPort, '127.0.0.1', () => {
@@ -207,7 +246,8 @@ function createFeishuAdapter({
     }
   }
 
-  function stop() {
+  async function stop() {
+    if (wsClient) await wsClient.stop();
     if (!server) return;
     const current = server;
     server = null;
@@ -220,8 +260,16 @@ function createFeishuAdapter({
     handleWebhook,
     start,
     stop,
-    getStatus: () => ({ connected: Boolean(server) || mode === 'webhook', lastError }),
+    getStatus: () => (mode === 'ws'
+      ? wsClient.getStatus()
+      : { connected: Boolean(server) || mode === 'webhook', lastError }),
   };
 }
 
-module.exports = { createFeishuAdapter, signFeishuWebhook, validateWebhookUrl };
+module.exports = {
+  createFeishuAdapter,
+  signFeishuWebhook,
+  validateWebhookUrl,
+  validateWsUrl,
+  parseClientConfig,
+};

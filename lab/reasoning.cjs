@@ -204,7 +204,12 @@ function usesGemini(connection) {
   return connection?.authType !== 'siwc' && !isOfficialOpenAI(connection) && connection?.wireApi === 'gemini';
 }
 
+function supportsResponsesWebSocket(connection) {
+  if (!connection) return false;
+  return connection.authType === 'siwc' || isOfficialOpenAI(connection) || connection.wireApi === 'responses';
+}
+
 module.exports = {
-  WIRE_APIS, effortsFor, usesResponses, usesAnthropic, usesGemini, isOfficialOpenAI, wireApiChoosable,
+  WIRE_APIS, effortsFor, usesResponses, usesAnthropic, usesGemini, supportsResponsesWebSocket, isOfficialOpenAI, wireApiChoosable,
   isOpenAIModel, isDeepSeekModel, isClaudeModel, isClaudeAdaptiveModel, providerOutputTokensOf, claudeOutputTokens, usesGeminiThinkingBudget, needsGeminiThoughtSignature,
 };

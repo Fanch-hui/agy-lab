@@ -7,7 +7,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { app, safeStorage } = require('electron');
 const { normalizeBaseUrl } = require('./provider.cjs');
 const { REASONING_EFFORTS, discoverModels: fetchModels, normalizeReasoningEfforts, providerContextTokensOf, providerOutputTokensOf } = require('./model-discovery.cjs');
-const { effortsFor, WIRE_APIS, wireApiChoosable } = require('./reasoning.cjs');
+const { effortsFor, WIRE_APIS, wireApiChoosable, supportsResponsesWebSocket } = require('./reasoning.cjs');
 const { speedsFor, subscriptionSpeed, supportsSpeed } = require('./subscription-speed.cjs');
 
 const siwc = require('./siwc.cjs');
@@ -54,6 +54,7 @@ function publicRow(row) {
     ...(effortOverride ? { effortOverride } : {}),
   };
   if (authType === 'siwc') result.authType = authType;
+  if (row.responsesWebSocket === true && supportsResponsesWebSocket(result)) result.responsesWebSocket = true;
   for (const { field } of speedsFor(result)) {
     if (row[field] === true) result[field] = true;
   }
@@ -124,6 +125,7 @@ function describeConnections() {
     const speedOptions = speedsFor(row).map(({ id, field, label }) => ({ id, label, enabled: row[field] === true }));
     return {
       ...row, efforts: effortsFor(row), customEfforts: Boolean(row.effortOverride), wireApiChoosable: wireApiChoosable(row),
+      responsesWebSocketSupported: supportsResponsesWebSocket(row),
       ...(speedOptions.length && { speedOptions }),
     };
   });
@@ -154,6 +156,19 @@ function setWireApi(id, value) {
   if (!wireApiChoosable(row)) throw new Error('该连接的接口格式不可更改。');
   if (value === 'chat') delete row.wireApi;
   else row.wireApi = value;
+  if (value !== 'responses') delete row.responsesWebSocket;
+  write(rows);
+  return publicRow(row);
+}
+
+function setResponsesWebSocket(id, enabled) {
+  if (typeof enabled !== 'boolean') throw new Error('Responses WebSocket 设置无效。');
+  const rows = records();
+  const row = rows.find(item => item.id === id);
+  if (!row) throw new Error('该连接已移除。');
+  if (!supportsResponsesWebSocket(publicRow(row))) throw new Error('该连接不支持 Responses WebSocket。');
+  if (enabled) row.responsesWebSocket = true;
+  else delete row.responsesWebSocket;
   write(rows);
   return publicRow(row);
 }
@@ -371,6 +386,6 @@ function saveDiscoveredModels({ connectionId, baseUrl, apiKey, models, authType,
 module.exports = {
   listConnections, describeConnections, getConnection, resolveConnection, removeConnection,
   setContextTokens, setOrchestratorContextTokens,
-  setReasoningEfforts, setWireApi, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
+  setReasoningEfforts, setWireApi, setResponsesWebSocket, setOrchestratorOnly, setImageSupport, setSubscriptionSpeed,
   discoverModels, saveDiscoveredModels, createDiscoveryCoordinator,
 };

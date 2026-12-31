@@ -237,6 +237,7 @@ const TOOL_DECLARATIONS = [
         orchestratorContextTokens: { type: 'number', description: 'Orchestrator context tokens; 0/null follows main model.' },
         efforts: { type: 'array', items: { type: 'string' }, description: 'Reasoning effort override list, or null for default.' },
         wireApi: { type: 'string', enum: ['chat', 'responses', 'anthropic', 'gemini'] },
+        responsesWebSocket: { type: 'boolean' },
         orchestratorOnly: { type: 'boolean' },
         supportsImages: { type: 'boolean' },
         subscriptionSpeed: {

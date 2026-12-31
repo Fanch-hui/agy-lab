@@ -299,7 +299,35 @@ function createTunnelAgent(proxy, targetProtocol, { forward = false, tlsOptions,
   return new TunnelAgent({ keepAlive: true });
 }
 
+async function openTunnelSocket(proxy, targetHost, targetPort, { secure = false, tlsOptions, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  if (!['http', 'https', 'socks5'].includes(proxy?.type)) throw new TypeError('Unsupported proxy tunnel type');
+  proxy = { ...address(proxy.host, proxy.port), type: proxy.type };
+  const target = address(targetHost, targetPort);
+  const signals = [AbortSignal.timeout(timeoutMs)];
+  if (signal) signals.push(signal);
+  const combined = AbortSignal.any(signals);
+  try {
+    const established = await connectProxy(proxy, target, tlsOptions, combined);
+    const result = secure ? await connectOriginTls(target, established, tlsOptions, combined) : established;
+    const { socket, guard } = result;
+    let error;
+    if (combined.aborted) error = abortError(combined);
+    else if (guard.error) error = guard.error;
+    else if (socket.destroyed) error = connectionError('Proxy tunnel closed during establishment', 'ECONNRESET');
+    if (error) {
+      guard.release();
+      socket.destroy();
+      throw error;
+    }
+    return { socket, guard };
+  } catch (error) {
+    if (error && typeof error === 'object') tunnelSetupFailures.add(error);
+    throw error;
+  }
+}
+
 module.exports = {
+  openTunnelSocket,
   createTunnelAgent,
   isProxyConnectFailure: error => proxyConnectFailures.has(error),
   isTunnelSetupFailure: error => tunnelSetupFailures.has(error),

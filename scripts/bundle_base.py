@@ -133,7 +133,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'siwc-cancel-signin', 'siwc-quota', 'siwc-quota-authorize', 'siwc-quota-disconnect', 'siwc-set-codex-bridge', 'siwc-open-usage',
         'compact-advisory', 'dismiss-compact-advisory',
         'list', 'discover', 'save-discovered', 'test', 'remove', 'gemini-external-models',
-        'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-orchestrator-only', 'set-image-support',
+        'set-context', 'set-orchestrator-context', 'set-efforts', 'set-wire-api', 'set-responses-websocket', 'set-orchestrator-only', 'set-image-support',
         'set-subscription-speed', 'history-mode', 'set-history-mode',
         'subagent-models', 'set-subagent-models',
         'orchestrator-review', 'set-orchestrator-review',

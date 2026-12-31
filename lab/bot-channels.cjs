@@ -65,6 +65,7 @@ function createBotChannelManager({
   encryption,
   botEngine,
   fetchFn = globalThis.fetch,
+  connectWsFn,
   createTelegram = createTelegramAdapter,
   createFeishu = createFeishuAdapter,
   now = () => Date.now(),
@@ -285,11 +286,14 @@ function createBotChannelManager({
     if (channel === 'feishu') {
       const cfg = configs.feishu;
       if (cfg.mode === 'webhook' && !cfg.webhookUrl) throw new Error('请先填写飞书 Webhook 地址。');
-      if (cfg.mode === 'open-app' && (!cfg.appId || !cfg.appSecret)) throw new Error('请先填写飞书 App ID 和 App Secret。');
+      if ((cfg.mode === 'ws' || cfg.mode === 'open-app') && (!cfg.appId || !cfg.appSecret)) {
+        throw new Error('请先填写飞书 App ID 和 App Secret。');
+      }
+      if (!['webhook', 'ws', 'open-app'].includes(cfg.mode)) throw new Error('不支持的飞书模式。');
       return createFeishu({
         mode: cfg.mode, webhookUrl: cfg.webhookUrl, secret: cfg.secret,
         appId: cfg.appId, appSecret: cfg.appSecret, verificationToken: cfg.verificationToken,
-        listenPort: cfg.listenPort || 0, fetchFn, onMessage, onStatus, now,
+        listenPort: cfg.listenPort || 0, fetchFn, connectWsFn, onMessage, onStatus, now,
       });
     }
     throw new Error('不支持的通道类型。');
@@ -314,9 +318,11 @@ function createBotChannelManager({
     await stopAdapter(channel);
     const adapter = buildAdapter(channel);
     adapters[channel] = adapter;
+    const isWs = channel === 'feishu' && configs.feishu.mode === 'ws';
+    if (isWs) status[channel] = { connected: false, lastError: null };
     try {
       await adapter.start?.();
-      status[channel] = { connected: true, lastError: null };
+      if (!isWs) status[channel] = { connected: true, lastError: null };
     } catch (error) {
       status[channel] = { connected: false, lastError: error.message };
       emitChange();
@@ -342,6 +348,9 @@ function createBotChannelManager({
       const port = Number(patch.listenPort);
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的监听端口。');
       next.listenPort = port;
+    }
+    if (channel === 'feishu' && !['webhook', 'ws', 'open-app'].includes(next.mode)) {
+      throw new Error('飞书模式仅支持 webhook、ws 或 open-app。');
     }
     const identityFields = channel === 'telegram' ? ['token'] : ['mode', 'webhookUrl', 'secret', 'appId', 'appSecret', 'verificationToken'];
     const identityChanged = identityFields.some(key => prev[key] !== next[key]);

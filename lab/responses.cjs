@@ -1,5 +1,6 @@
 'use strict';
 
+const { createRetryBudget } = require('./provider-transport.cjs');
 const { wireBody } = require('./wire-cache-observer.cjs');
 const { isDeepStrictEqual } = require('node:util');
 const { normalizeBaseUrl, messagesFor, toolsFor, requestProviderStream, clientHeaders, generationSession,
@@ -8,6 +9,7 @@ const { isOpenAIModel, isOfficialOpenAI } = require('./reasoning.cjs');
 const { SIWC_RESOURCE_URL, formatSiwcError } = require('./siwc.cjs');
 const { requestServiceTier } = require('./subscription-speed.cjs');
 const { readResponses, signatureFrom } = require('./responses-output.cjs');
+const { generateResponsesWebSocket } = require('./responses-ws.cjs');
 
 // Only connections to providers other than OpenAI can choose Responses, so the choice marks them.
 function isCompatible(connection) {
@@ -22,6 +24,7 @@ function allowsPlainReasoning(connection) {
 const MAX_UNSUPPORTED_SCOPES = 64;
 const unsupportedSummaryScopes = new Set();
 const unsupportedIncludeScopes = new Set();
+const unsupportedWsScopes = new Set();
 
 function capabilityScope(connection) {
   if (connection.authType === 'siwc') {
@@ -357,32 +360,60 @@ async function generateResponses({
   const scope = (wantsSummary || wantsEncrypted) ? capabilityScope(connection) : '';
   let includeSummary = Boolean(wantsSummary && !unsupportedSummaryScopes.has(scope));
   let includeEncrypted = Boolean(wantsEncrypted && !unsupportedIncludeScopes.has(scope));
+  // A reconnect can fall back to HTTP after a billable WS send.
+  const retryBudget = createRetryBudget();
   let lastStatus;
   const recordFailure = failure => {
     if (failure?.stage === 'http_response' && Number.isInteger(failure.httpStatus)) lastStatus = failure.httpStatus;
     onTransportFailure?.(failure);
   };
-  async function send(useSummary, useEncrypted) {
+  async function sendHttp(payload) {
     lastStatus = undefined;
-    const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier, {
-      includeSummary: useSummary, includeEncrypted: useEncrypted,
-    });
     const outcome = await requestProviderStream(url, {
       method: 'POST', headers, body: wireBody(payload, headers, wire), signal, redirect: 'error',
     }, {
       apiKey: connection.apiKey, formatError, avoidReplay: isSiwc, onPost, onTransportFailure: recordFailure, onResponseHeaders,
-      onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs,
+      onChunk, canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs, retryBudget,
     }, (response, emitChunk, providerIdle) => readResponses(response, emitChunk, {
       openai, allowPlainReasoning, formatError, apiKey: connection.apiKey, signal, onUsage, onPhase, fallbackModel: connection.model,
       subscription: isSiwc, providerIdle, wire,
       callableTools: payload.tool_choice === 'none' ? undefined : payload.tool_choice?.tools ?? payload.tools,
     }));
-    return isSiwc && payload.parallel_tool_calls === false ? { ...outcome, singleToolCall: true } : outcome;
+    return outcome;
   }
+  const wsScope = capabilityScope(connection);
   const downgraded = [];
   for (;;) {
     try {
-      const outcome = await send(includeSummary, includeEncrypted);
+      const payload = requestFor(connection, request, reasoningEffort, cache, serviceTier, {
+        includeSummary, includeEncrypted,
+      });
+      let outcome;
+      let wsEmitted = false;
+      if (connection?.responsesWebSocket === true && !unsupportedWsScopes.has(wsScope)) {
+        lastStatus = undefined;
+        try {
+          outcome = await generateResponsesWebSocket({
+            connection, payload, session: generationSession(connection, cache?.session),
+            formatError, signal, wire,
+            onChunk: async chunk => { wsEmitted = true; return onChunk(chunk); },
+            onPost, onTransportFailure: recordFailure, onResponseHeaders, onUsage, onPhase,
+            canRetryStream, streamRetries, streamRetryDelay, idleTimeoutMs, retryBudget,
+            openai, allowPlainReasoning, subscription: isSiwc,
+          });
+        } catch (error) {
+          if (signal?.aborted) throw error;
+          if (error?.wsFallbackable && !wsEmitted) {
+            if (error.wsUnsupported) rememberUnsupported(unsupportedWsScopes, wsScope);
+            console.error('[agy-lab] Responses WebSocket unavailable; falling back to HTTP/SSE.');
+            outcome = undefined;
+          } else {
+            throw error;
+          }
+        }
+      }
+      if (outcome === undefined) outcome = await sendHttp(payload);
+      if (isSiwc && payload.parallel_tool_calls === false) outcome = { ...outcome, singleToolCall: true };
       for (const capability of downgraded) {
         rememberUnsupported(capability === 'summary' ? unsupportedSummaryScopes : unsupportedIncludeScopes, scope);
       }

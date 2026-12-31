@@ -233,10 +233,20 @@ test('adds discovered models with an existing connection credential', async cont
   assert.deepEqual([described().efforts, described().customEfforts], [['high'], false]);
   // The request format is the user's choice and survives a refetch.
   assert.equal(described().wireApiChoosable, true);
+  assert.equal(described().responsesWebSocketSupported, false);
+  assert.throws(() => connections.setResponsesWebSocket(same.id, true), /不支持 Responses WebSocket/);
   assert.equal(connections.setWireApi(same.id, 'responses').wireApi, 'responses');
+  assert.equal(described().responsesWebSocketSupported, true);
+  assert.equal(connections.setResponsesWebSocket(same.id, true).responsesWebSocket, true);
   connections.saveDiscoveredModels({ connectionId: source.id, models: [{ id: 'new-model' }] });
   assert.equal(connections.getConnection(same.id).wireApi, 'responses');
+  assert.equal(connections.getConnection(same.id).responsesWebSocket, true);
+  assert.throws(() => connections.setResponsesWebSocket(same.id, 'yes'), /设置无效/);
+  assert.equal(connections.setResponsesWebSocket(same.id, false).responsesWebSocket, undefined);
+  assert.equal(connections.setResponsesWebSocket(same.id, true).responsesWebSocket, true);
   assert.equal(connections.setWireApi(same.id, 'anthropic').wireApi, 'anthropic');
+  assert.equal(connections.getConnection(same.id).responsesWebSocket, undefined);
+  assert.equal(described().responsesWebSocketSupported, false);
   assert.equal(connections.setWireApi(same.id, 'gemini').wireApi, 'gemini');
   assert.equal(connections.setWireApi(same.id, 'chat').wireApi, undefined);
   assert.throws(() => connections.setWireApi(same.id, 'messages'), /接口格式无效/);
@@ -253,6 +263,9 @@ test('adds discovered models with an existing connection credential', async cont
   const officialSaved = connections.saveDiscoveredModels({
     baseUrl: 'https://api.openai.com/v1', apiKey: 'key-3', models: [{ id: 'gpt-5.4' }],
   })[0];
+  assert.equal(connections.describeConnections().find(row => row.id === officialSaved.id).responsesWebSocketSupported, true);
+  assert.equal(connections.setResponsesWebSocket(officialSaved.id, true).responsesWebSocket, true);
+  assert.equal(connections.getConnection(officialSaved.id).responsesWebSocket, true);
   assert.throws(() => connections.setWireApi(officialSaved.id, 'gemini'), /接口格式不可更改/);
   assert.throws(() => connections.saveDiscoveredModels({
     baseUrl: 'https://api.openai.com/v1', wireApi: 'anthropic', models: [{ id: 'gpt-5.4' }],
@@ -532,6 +545,12 @@ test('keeps SIWC and API key connections separate for the same model', async con
   assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, true);
   assert.equal(connections.setSubscriptionSpeed(subscription.id, 'ultrafast', false).ultraFastMode, undefined);
   assert.equal((await connections.resolveConnection(subscription.id, signal)).ultraFastMode, undefined);
+  assert.equal(connections.describeConnections().find(row => row.id === subscription.id).responsesWebSocketSupported, true);
+  assert.equal(connections.setResponsesWebSocket(subscription.id, true).responsesWebSocket, true);
+  assert.equal((await connections.resolveConnection(subscription.id, signal)).responsesWebSocket, true);
+  assert.equal(connections.describeConnections().find(row => row.id === subscription.id).responsesWebSocket, true);
+  assert.throws(() => connections.setResponsesWebSocket(subscription.id, 'true'), /设置无效/);
+  assert.equal(connections.setResponsesWebSocket(subscription.id, false).responsesWebSocket, undefined);
 
   const [compatible, unsupported] = connections.saveDiscoveredModels({
     baseUrl: 'https://example.test/v1', models: [{ id: 'openai/gpt-5.4' }, { id: 'other-model' }],

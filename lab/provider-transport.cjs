@@ -136,6 +136,16 @@ async function awaitHeaders(send, url, init, timeoutMs = getModelIdleSnapshot().
   }
 }
 
+function createRetryBudget() {
+  return { postSend: 0, emptyRetries: 0, invalidToolArgRetries: 0 };
+}
+
+function checkReplayAllowed(budget, canRetryStream) {
+  if (budget.postSend && canRetryStream?.() === false) {
+    throw new Error('已停止自动重试，可手动重试。');
+  }
+}
+
 async function postStream(url, init, {
   fetch: send = proxyFetch, delay = RETRY_DELAY_MS, avoidReplay = false,
   retryBudget, postSendRetriesLimit, onPost, onTransportFailure, headersTimeoutMs, canRetryStream,
@@ -147,6 +157,7 @@ async function postStream(url, init, {
   for (let attempt = 1; ; attempt += 1) {
     init.signal?.throwIfAborted();
     const started = performance.now();
+    checkReplayAllowed(budget, canRetryStream);
     onPost?.();
     try {
       return await awaitHeaders(send, url, init, headersTimeoutMs);
@@ -185,6 +196,6 @@ async function postStream(url, init, {
 }
 
 module.exports = {
-  postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
+  createRetryBudget, checkReplayAllowed, postStream, reportTransportFailure, isTransientStreamError, STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
   createIdleDeadline, idleTimeoutMinutes, MODEL_IDLE_MINUTES, MODEL_IDLE_MS, SLOW_HEADER_RESET_MS,
 };

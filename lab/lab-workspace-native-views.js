@@ -418,6 +418,12 @@
 
     function ChannelEditor({ type, title, fields, ch, api, txt, onStatus, onRefresh }) {
       const draftRef = R.useRef({});
+      const modeDef = fields.find(def => def.key === 'mode');
+      const [mode, setMode] = R.useState(modeDef ? String(ch.mode || 'webhook') : '');
+      R.useEffect(() => {
+        if (modeDef && ch.mode) setMode(String(ch.mode));
+      }, [ch.mode]);
+      const visibleFields = fields.filter(def => !Array.isArray(def.modes) || !def.modes.length || !mode || def.modes.includes(mode));
       const toggle = isComp(XP)
         ? h(XP, {
             checked: Boolean(ch.enabled),
@@ -435,16 +441,31 @@
             },
           });
       const form = h('div', { className: 'agy-lab-channel-form' },
-        ...fields.map(def => h('label', { key: def.key, className: 'agy-lab-channel-field' },
-          h('span', { className: 'agy-lab-channel-label' }, def.label),
-          h('input', {
-            type: def.secret ? 'password' : 'text',
-            className: 'agy-lab-input',
-            placeholder: def.secret
-              ? (ch[def.placeholderKey] ? txt('已保存', 'Saved') : def.placeholder)
-              : def.placeholder,
-            onChange: e => { draftRef.current[def.key] = e.target?.value ?? ''; },
-          }))),
+        ...visibleFields.map(def => {
+          const control = def.type === 'select'
+            ? h('select', {
+                key: def.key,
+                className: 'agy-lab-input',
+                value: draftRef.current[def.key] ?? (def.key === 'mode' ? mode : String(def.value ?? def.options?.[0]?.value ?? '')),
+                onChange: e => {
+                  const val = e.target?.value ?? '';
+                  draftRef.current[def.key] = val;
+                  if (def.key === 'mode') setMode(val);
+                },
+              }, ...(def.options || []).map(opt => h('option', { key: opt.value, value: opt.value }, opt.label)))
+            : h('input', {
+                key: def.key,
+                type: def.secret ? 'password' : 'text',
+                className: 'agy-lab-input',
+                placeholder: def.secret
+                  ? (ch[def.placeholderKey] ? txt('已保存', 'Saved') : def.placeholder)
+                  : def.placeholder,
+                onChange: e => { draftRef.current[def.key] = e.target?.value ?? ''; },
+              });
+          return h('label', { key: def.key, className: 'agy-lab-channel-field' },
+            h('span', { className: 'agy-lab-channel-label' }, def.label),
+            control);
+        }),
         h('div', { className: 'agy-lab-channel-actions' },
           h(Uy, {
             variant: 'ghost',
@@ -464,11 +485,13 @@
             onClick: () => {
               const patch = {};
               for (const def of fields) {
+                if (Array.isArray(def.modes) && def.modes.length > 0 && mode && !def.modes.includes(mode)) continue;
                 const raw = String(draftRef.current[def.key] ?? '').trim();
                 if (def.secret) { if (raw) patch[def.key] = raw; }
                 else if (Array.isArray(ch[def.key])) patch[def.key] = raw ? raw.split(/[,\s]+/).filter(Boolean) : [];
                 else if (raw) patch[def.key] = raw;
               }
+              if (modeDef) patch.mode = mode;
               void api.botChannelSave(type, patch)
                 .then(() => { onStatus(`${title} ✓`); return onRefresh(); })
                 .catch(e => onStatus(cleanError(e)));
@@ -483,7 +506,7 @@
       const headerRow = isComp(UP)
         ? h(UP, {
             label: title,
-            description: ch.connected ? txt('已连接', 'Connected') : txt('未连接', 'Not connected'),
+            description: ch.connected ? txt('已连接', 'Connected') : (ch.lastError || txt('未连接', 'Not connected')),
             rightElement: toggle,
           })
         : h('div', { className: 'agy-lab-channel-head' },
@@ -597,15 +620,19 @@
         { key: 'notifyChatIds', label: txt('通知 Chat ID', 'Notify chat IDs'), placeholder: '123456789' },
       ];
       const fsFields = [
-        { key: 'mode', label: txt('模式（webhook / open-app）', 'Mode'), placeholder: 'webhook' },
-        { key: 'webhookUrl', label: 'Webhook URL', placeholder: 'https://open.feishu.cn/...' },
-        { key: 'secret', label: txt('签名密钥', 'Webhook secret'), secret: true, placeholderKey: 'hasSecret', placeholder: txt('可选', 'Optional') },
-        { key: 'appId', label: 'App ID', placeholder: 'open-app' },
-        { key: 'appSecret', label: 'App Secret', secret: true, placeholderKey: 'hasAppSecret', placeholder: 'open-app' },
-        { key: 'verificationToken', label: 'Verification Token', secret: true, placeholderKey: 'hasVerificationToken', placeholder: txt('事件校验', 'Verify') },
-        { key: 'listenPort', label: txt('本地端口（0 关闭）', 'Port (0 off)'), placeholder: '0' },
-        { key: 'allowedSenders', label: txt('允许的 open_id', 'Allowed open_ids'), placeholder: 'ou_xxx' },
-        { key: 'notifyChatIds', label: txt('通知 Chat ID', 'Notify chat IDs'), placeholder: 'oc_xxx' },
+        { key: 'mode', type: 'select', label: txt('接入模式', 'Mode'), options: [
+          { value: 'ws', label: txt('长连接（WebSocket）', 'Long connection (WebSocket)') },
+          { value: 'webhook', label: 'Webhook' },
+          { value: 'open-app', label: txt('本地回调（HTTP）', 'Local HTTP callback') },
+        ] },
+        { key: 'webhookUrl', label: 'Webhook URL', placeholder: 'https://open.feishu.cn/...', modes: ['webhook'] },
+        { key: 'secret', label: txt('签名密钥', 'Webhook secret'), secret: true, placeholderKey: 'hasSecret', placeholder: txt('可选', 'Optional'), modes: ['webhook'] },
+        { key: 'appId', label: 'App ID', placeholder: 'cli_xxx', modes: ['ws', 'open-app'] },
+        { key: 'appSecret', label: 'App Secret', secret: true, placeholderKey: 'hasAppSecret', placeholder: 'cli_xxx', modes: ['ws', 'open-app'] },
+        { key: 'verificationToken', label: 'Verification Token', secret: true, placeholderKey: 'hasVerificationToken', placeholder: txt('事件校验', 'Verify'), modes: ['open-app'] },
+        { key: 'listenPort', label: txt('本地端口（0 关闭）', 'Port (0 off)'), placeholder: '0', modes: ['open-app'] },
+        { key: 'allowedSenders', label: txt('允许的 open_id', 'Allowed open_ids'), placeholder: 'ou_xxx', modes: ['ws', 'open-app'] },
+        { key: 'notifyChatIds', label: txt('通知 Chat ID', 'Notify chat IDs'), placeholder: 'oc_xxx', modes: ['ws', 'open-app'] },
       ];
       const chMap = channels.channels || {};
       const channelCards = [

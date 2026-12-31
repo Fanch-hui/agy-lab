@@ -388,13 +388,9 @@ async function emitDelta(type, event, onChunk, openai, streamed, streamedBlank) 
   return visible;
 }
 
-async function readResponses(response, onChunk, options) {
+async function readResponsesFrames(frames, response, onChunk, options) {
   const { openai, formatError, apiKey, signal, fallbackModel, subscription } = options;
   const tools = subscription ? subscriptionToolRecovery(options.callableTools) : undefined;
-  const frameOptions = {
-    signal, providerIdle: options.providerIdle,
-    recoverTerminalFrame: subscription ? (frame, error) => canRecoverTerminal(frame, error, options.callableTools) : undefined,
-  };
   const streamed = new Set();
   const streamedBlank = new Map();
   const done = new Map();
@@ -410,8 +406,9 @@ async function readResponses(response, onChunk, options) {
   let problem;
   let completedOutput;
   let hasText = false;
+  let lastStatus;
   try {
-    for await (const frame of responseFrames(response, frameOptions)) {
+    for await (const frame of frames) {
       format = frame.format;
       if (format === 'SSE' && frame.data === '[DONE]') {
         end = '[DONE]';
@@ -429,14 +426,25 @@ async function readResponses(response, onChunk, options) {
       const report = observeUsage(snapshot.usage);
       usage = report ?? usage;
       if (hasResponseProgress(type, event) || report?.outputAdvanced) options.providerIdle?.progress();
-      if (format === 'SSE') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
+      if (format === 'SSE' || format === 'WS') lastEvent = REPORTABLE_EVENTS.has(type) ? type : 'unknown';
       if (snapshot.error || event.error || type === 'response.failed' || type === 'error' ||
           (format === 'JSON' && snapshot.status === 'failed')) {
         end = 'provider_error';
         problem = event;
-        const error = formatError ? formatError(event.error ? event : snapshot, response.status)
+        const numericStatus = format === 'WS'
+          ? [event.status, snapshot.status_code, snapshot.status].find(value => typeof value === 'number' && Number.isInteger(value))
+          : undefined;
+        const errorStatus = format === 'WS' ? (numericStatus ?? 200) : response?.status;
+        const transientProviderError = (format === 'SSE' || format === 'WS') && isTransientStreamProviderError(event);
+        const error = formatError ? formatError(event.error ? event : snapshot, errorStatus)
           : new Error('The model provider reported a response error');
-        if (format === 'SSE' && isTransientStreamProviderError(event)) error.transientStream = true;
+        if (format === 'WS' && !transientProviderError && Number.isInteger(numericStatus)) {
+          lastStatus = numericStatus;
+          if (error && typeof error === 'object' && error.httpStatus === undefined) {
+            error.httpStatus = numericStatus;
+          }
+        }
+        if (transientProviderError) error.transientStream = true;
         throw error;
       }
       if (format === 'JSON' || type === 'response.completed' || type === 'response.incomplete') {
@@ -452,6 +460,10 @@ async function readResponses(response, onChunk, options) {
         });
         if (recovered) outcome.recoveredToolCalls = recovered.filter(item => item.type === 'function_call').length;
         if (frame.recoveredTerminal) outcome.recoveredTerminal = true;
+        if (type === 'response.completed' && terminal.status === 'completed' && typeof terminal.id === 'string' && terminal.id) {
+          outcome.responseId = terminal.id;
+        }
+        options.onCompleted?.(terminal, { type, event, recovered });
         return outcome;
       }
       tools?.observe(type, event);
@@ -472,14 +484,30 @@ async function readResponses(response, onChunk, options) {
   } catch (error) {
     if (signal?.aborted || !format) throw error;
     const details = [`format=${format}`];
-    if (format === 'SSE') details.push(`last_event=${lastEvent}`);
+    if (format === 'SSE' || format === 'WS') details.push(`last_event=${lastEvent}`);
     if (error.code === 'MODEL_OUTPUT_EMPTY') {
       details.push('end=empty_output', outputDiagnostics.describe(completedOutput, usage?.counts));
     } else {
       details.push(`end=${end}`);
     }
-    throw withProviderDetails(error, response, problem, apiKey, details);
+    const errorResponse = format === 'WS'
+      ? { status: lastStatus ?? 200, headers: response?.headers || new Headers() }
+      : response;
+    const wrapped = withProviderDetails(error, errorResponse, problem, apiKey, details);
+    if (format === 'WS' && !wrapped.transientStream && Number.isInteger(lastStatus) && wrapped.httpStatus === undefined) {
+      wrapped.httpStatus = lastStatus;
+    }
+    throw wrapped;
   }
 }
 
-module.exports = { readResponses, signatureFor, signatureFrom, hasPlainReasoning };
+async function readResponses(response, onChunk, options) {
+  const { signal, subscription } = options;
+  const frameOptions = {
+    signal, providerIdle: options.providerIdle,
+    recoverTerminalFrame: subscription ? (frame, error) => canRecoverTerminal(frame, error, options.callableTools) : undefined,
+  };
+  return readResponsesFrames(responseFrames(response, frameOptions), response, onChunk, options);
+}
+
+module.exports = { readResponses, readResponsesFrames, signatureFor, signatureFrom, hasPlainReasoning };

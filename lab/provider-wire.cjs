@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: sleep } = require('node:timers/promises');
 const {
-  postStream, createIdleDeadline, reportTransportFailure, isTransientStreamError,
+  createRetryBudget, postStream, createIdleDeadline, reportTransportFailure, isTransientStreamError,
   STREAM_RETRIES, EMPTY_OUTPUT_RETRIES, RETRY_DELAY_MS,
 } = require('./provider-transport.cjs');
 const { withProviderDetails } = require('./model-provider-error.cjs');
@@ -491,13 +491,10 @@ async function httpError(response, apiKey, formatError, signal) {
 async function requestProviderStream(url, init, {
   apiKey, formatError, onTransportFailure, onResponseHeaders, onChunk, canRetryStream, onPost,
   streamRetries = STREAM_RETRIES, emptyOutputRetries = EMPTY_OUTPUT_RETRIES, streamRetryDelay = RETRY_DELAY_MS,
-  idleTimeoutMs, headersTimeoutMs, ...transport
+  idleTimeoutMs, headersTimeoutMs, retryBudget = createRetryBudget(), ...transport
 }, consume) {
   const resolvedIdleTimeoutMs = idleTimeoutMs ?? headersTimeoutMs ?? getModelIdleSnapshot().timeoutMs;
   // Losing the headers and losing the response body can both follow a billable generation.
-  const retryBudget = { postSend: 0 };
-  let emptyRetries = 0;
-  let invalidToolArgRetries = 0;
   let emitted = false;
   async function emitChunk(chunk) {
     emitted = true;
@@ -539,8 +536,8 @@ async function requestProviderStream(url, init, {
       const canRetry = retryBudget.postSend < streamRetries && (canRetryStream?.() ?? !emitted);
       let retry;
       if (canRetry && transient) retry = 'stream_reset';
-      else if (canRetry && emptyOutput && emptyRetries < emptyOutputRetries) retry = 'empty_output';
-      else if (canRetry && invalidToolArgs && invalidToolArgRetries < EMPTY_OUTPUT_RETRIES) retry = 'invalid_tool_args';
+      else if (canRetry && emptyOutput && retryBudget.emptyRetries < emptyOutputRetries) retry = 'empty_output';
+      else if (canRetry && invalidToolArgs && retryBudget.invalidToolArgRetries < EMPTY_OUTPUT_RETRIES) retry = 'invalid_tool_args';
       if (!error?.downstreamFailure) {
         reportTransportFailure(onTransportFailure, { stage: 'response_stream', started, error, httpStatus: response.status, retry });
       }
@@ -549,8 +546,8 @@ async function requestProviderStream(url, init, {
         if (transient || invalidToolArgs) failure.transientStreamFailure = true;
         throw failure;
       }
-      if (emptyOutput) emptyRetries++;
-      if (invalidToolArgs) invalidToolArgRetries++;
+      if (emptyOutput) retryBudget.emptyRetries++;
+      if (invalidToolArgs) retryBudget.invalidToolArgRetries++;
       const attempt = ++retryBudget.postSend;
       console.error(`[agy-lab] Model stream failed before output; retry=${retry} attempt=${attempt}.`);
       await sleep(streamRetryDelay * 2 ** (attempt - 1), undefined, { signal: init.signal });

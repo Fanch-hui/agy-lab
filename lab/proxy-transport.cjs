@@ -44,9 +44,12 @@ function validateProxyRoute(route) {
 
 async function resolveProxyRoutes(url, { resolver = activeResolver, allowLoopback = false, signal } = {}) {
   signal?.throwIfAborted();
-  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅支持 HTTP 或 HTTPS 网络请求。');
-  if (!allowLoopback && isLoopbackHost(url.hostname)) return [DIRECT];
-  const result = await awaitResolution(resolver(url, { allowLoopback, signal }), signal);
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(url.protocol)) throw new Error('仅支持 HTTP 或 HTTPS 网络请求。');
+  const lookupUrl = url.protocol === 'ws:' || url.protocol === 'wss:'
+    ? new URL(`${url.protocol === 'ws:' ? 'http:' : 'https:'}//${url.host}${url.pathname}${url.search}`)
+    : url;
+  if (!allowLoopback && isLoopbackHost(lookupUrl.hostname)) return [DIRECT];
+  const result = await awaitResolution(resolver(lookupUrl, { allowLoopback, signal }), signal);
   signal?.throwIfAborted();
   const routes = Array.isArray(result) ? result : [result];
   if (routes[0]?.type === 'direct') return [DIRECT];
@@ -335,6 +338,6 @@ async function proxyFetch(url, init = {}, { pool = sharedPool, ...resolution } =
 }
 
 module.exports = {
-  setProxyResolver, getProxyResolver, resolveProxyForUrl, createProxyRequestPool,
+  setProxyResolver, getProxyResolver, resolveProxyForUrl, resolveProxyRoutes, createProxyRequestPool,
   resetIdleProxySockets: () => sharedPool.resetIdleSockets(), proxyFetch,
 };

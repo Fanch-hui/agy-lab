@@ -454,6 +454,20 @@
       return el('label', { className: 'agy-lab-context' }, box, label);
     }
 
+    function wsControl(row) {
+      const tip = txt('优先使用 Responses WebSocket（不支持时自动回退 HTTP）', 'Prefer Responses WebSocket (falls back to HTTP)');
+      const box = el('input', { type: 'checkbox', checked: row.responsesWebSocket === true, disabled: busy });
+      box.title = tip;
+      box.setAttribute('aria-label', tip);
+      box.addEventListener('change', () => void runBusy(txt('正在保存…', 'Saving…'), async () => {
+        try {
+          await api.setResponsesWebSocket(row.id, box.checked);
+          setStatus(txt('下一次请求生效。', 'Applies from the next request.'));
+        } finally { await renderConnections(); }
+      }));
+      return el('label', { className: 'agy-lab-context', title: tip }, box, 'WebSocket');
+    }
+
     function placementControl(row) {
       const select = el('select', { className: 'agy-lab-select compact', title: txt('显示位置，重启 Lab 后生效', 'Placement (restart to apply)'), disabled: busy });
       select.append(new Option(txt('对话与编排', 'Chat & Orchestrator'), 'all'), new Option(txt('仅编排', 'Orchestrator only'), 'orchestrator'));
@@ -542,6 +556,7 @@
         controls.append(
           placementControl(row),
           imageControl(row),
+          ...(row.responsesWebSocketSupported ? [wsControl(row)] : []),
           effortsControl(row),
           contextControl(row),
           orchestratorContextControl(row),

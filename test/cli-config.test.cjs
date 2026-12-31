@@ -196,3 +196,28 @@ test('the CLI shows only reasoning levels its model picker folds into one family
   assert.deepEqual(variantsFor(luna).map(variant => variant.id), ['agy-ext-luna-low', 'agy-ext-luna-high']);
   assert.deepEqual(plain.effortOverride, ['high']);
 });
+
+test('parses responsesWebSocket only for supported Responses connections', context => {
+  const dir = directory(context);
+  writeConnections(dir, [
+    { id: 'ws', model: 'gpt-5.4', baseUrl: 'https://example.test/v1', wireApi: 'responses', responsesWebSocket: true },
+    { id: 'off', model: 'gpt-5.4', baseUrl: 'https://example.test/v1', wireApi: 'responses', responsesWebSocket: false },
+    { id: 'official', model: 'gpt-5.4', baseUrl: 'https://api.openai.com/v1', responsesWebSocket: true },
+    { id: 'sub', model: 'gpt-5.4', auth: 'chatgpt', responsesWebSocket: true },
+  ]);
+  const [ws, off, official, sub] = openCliConnections(dir, {}).listConnections();
+  assert.equal(ws.responsesWebSocket, true);
+  assert.equal(off.responsesWebSocket, undefined);
+  assert.equal(official.responsesWebSocket, true);
+  assert.equal(sub.responsesWebSocket, true);
+  const invalid = [
+    [{ id: 'bad', model: 'gpt-5.4', baseUrl: 'https://example.test/v1', wireApi: 'responses', responsesWebSocket: 'true' }, /需为 true 或 false/],
+    [{ id: 'bad', model: 'gpt-5.4', baseUrl: 'https://example.test/v1', responsesWebSocket: true }, /不支持 Responses WebSocket/],
+    [{ id: 'bad', model: 'claude-sonnet-4-5', baseUrl: 'https://example.test/v1', wireApi: 'anthropic', responsesWebSocket: true }, /不支持 Responses WebSocket/],
+    [{ id: 'bad', model: 'gemini-2.5-pro', baseUrl: 'https://example.test/v1', wireApi: 'gemini', responsesWebSocket: true }, /不支持 Responses WebSocket/],
+  ];
+  for (const [row, message] of invalid) {
+    writeConnections(dir, [row]);
+    assert.throws(() => openCliConnections(dir, {}), message);
+  }
+});
