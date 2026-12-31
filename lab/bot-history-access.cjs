@@ -101,7 +101,7 @@ function createHistoryAccess({ historyStore, tempSessions, listProjects = () => 
     };
   }
 
-  function cleanResults(page) {
+  function cleanResults(page, { referenceable = true } = {}) {
     const results = Array.isArray(page?.results) ? page.results : [];
     return {
       results: results.map(item => ({
@@ -109,6 +109,7 @@ function createHistoryAccess({ historyStore, tempSessions, listProjects = () => 
         snippet: sanitizeText(item.snippet, 180), createdAt: item.createdAt || '',
         projectId: item.projectId || null, projectName: item.projectName || null,
         sessionTitle: item.sessionTitle || '', temporary: Boolean(item.temporary),
+        referenceable: item.referenceable === undefined ? referenceable : item.referenceable !== false,
       })),
       nextCursor: page?.nextCursor || null,
       hasMore: Boolean(page?.hasMore),
@@ -147,14 +148,18 @@ function createHistoryAccess({ historyStore, tempSessions, listProjects = () => 
       const page = historyStore.searchMessagesPage
         ? historyStore.searchMessagesPage({ query: rawQuery, projectId, limit: size, cursor })
         : { results: historyStore.searchMessages({ query: rawQuery, projectId, limit: size }), nextCursor: null, hasMore: false };
-      return { ...cleanResults(page), scope: normalizedScope, sessionId: context.sessionId, projectId, temporary: false };
+      return {
+        ...cleanResults(page, { referenceable: historyStore.getStorageStatus?.().kind === 'sqlite' }),
+        scope: normalizedScope, sessionId: context.sessionId, projectId, temporary: false,
+      };
     }
 
     const page = historyStore.searchMessagesPage
       ? historyStore.searchMessagesPage({ query: rawQuery, sessionId: context.sessionId, limit: size, cursor })
       : { results: historyStore.searchMessages({ query: rawQuery, sessionId: context.sessionId, limit: size }), nextCursor: null, hasMore: false };
     return {
-      ...cleanResults(page), scope: normalizedScope, sessionId: context.sessionId,
+      ...cleanResults(page, { referenceable: historyStore.getStorageStatus?.().kind === 'sqlite' }),
+      scope: normalizedScope, sessionId: context.sessionId,
       projectId: context.session?.projectId || null, temporary: false,
     };
   }

@@ -106,6 +106,8 @@
         botHistorySearch: input => call('bot-history-search', input),
         botHistorySource: input => call('bot-history-source', input),
         botContextPreview: input => call('bot-context-preview', input),
+        botSummaryGet: sessionId => call('bot-summary-get', sessionId),
+        botSummaryDelete: input => call('bot-summary-delete', input),
         botMemoryList: input => call('bot-memory-list', input),
         botMemoryPrepare: input => call('bot-memory-prepare', input),
         botMemoryCommit: input => call('bot-memory-commit', input),
@@ -476,7 +478,15 @@
     return { element, prompt, clear, isOpen: () => !element.hidden };
   }
 
+  function botSummaryProgressLabel(step, txt = zh => zh) {
+    const status = step?.status;
+    if (status === 'done') return txt('已整理较早对话', 'Earlier context summarized');
+    if (status === 'failed') return txt('摘要未更新，本次使用缩减的上下文', 'Summary not updated; using reduced context');
+    return txt('正在整理较早对话…', 'Summarizing earlier context…');
+  }
+
   Object.assign(ui, {
+    botSummaryProgressLabel,
     createLabApi,
     createGoogleImportPreview,
     createQuotaSnapshotState,

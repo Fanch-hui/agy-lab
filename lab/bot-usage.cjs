@@ -192,4 +192,43 @@ function createUsageStore({ historyStore } = {}) {
   return { record, list, latestSessionSummary };
 }
 
-module.exports = { createUsageStore };
+
+function createUsageCallbacks({ ctx = {}, purpose = 'main', round = 0, recordUsage = null, maxPosts = Infinity } = {}) {
+  let posts = 0;
+  const startedAt = new Map();
+  const record = row => {
+    try { recordUsage?.(row); } catch (error) { console.warn('[agy-lab] Bot usage:', error?.message || error); }
+  };
+  return {
+    get posts() { return posts; },
+    onPost() {
+      posts += 1;
+      if (posts > maxPosts) {
+        const error = new Error('已阻止本次额外模型请求。');
+        error.code = 'BOT_TOO_MANY_POSTS';
+        throw error;
+      }
+      startedAt.set(posts, Date.now());
+      record({
+        event: 'post', requestId: ctx.requestId, purpose, round, attempt: posts,
+        modelHash: ctx.modelHash,
+      });
+    },
+    onUsage(counts, cacheWrite) {
+      const attempt = Math.max(1, posts || 1);
+      record({
+        event: 'usage', requestId: ctx.requestId, purpose, round, attempt,
+        modelHash: ctx.modelHash,
+        inputTokens: counts?.promptTokenCount,
+        outputTokens: counts?.outputTokenCount ?? counts?.candidatesTokenCount,
+        cachedTokens: counts?.cachedContentTokenCount,
+        cacheWriteTokens: cacheWrite ?? counts?.cacheWriteTokens,
+        thoughtsTokens: counts?.thoughtsTokenCount,
+        durationMs: startedAt.has(attempt) ? Date.now() - startedAt.get(attempt) : undefined,
+        estimated: false,
+      });
+    },
+  };
+}
+
+module.exports = { createUsageStore, createUsageCallbacks };

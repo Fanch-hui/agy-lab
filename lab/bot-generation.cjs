@@ -5,6 +5,7 @@ const { randomUUID } = require('node:crypto');
 const { formatArgsSummary, sanitizeText } = require('./bot-history.cjs');
 const { fitContents } = require('./bot-context.cjs');
 const { createBudgetWire } = require('./bot-context-request.cjs');
+const { createUsageCallbacks } = require('./bot-usage.cjs');
 
 function isAbortError(error, signal) {
   return Boolean(signal?.aborted || error?.name === 'AbortError' || error?.code === 'ABORT_ERR');
@@ -61,38 +62,15 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
         ...(generationConfig ? { generationConfig } : {}),
       };
       const wire = createBudgetWire({ budget });
-      let posts = 0;
-      const attemptStarted = new Map();
-      const recordSafe = row => {
-        try { recordUsage?.(row); } catch (error) { console.warn('[agy-lab] Bot usage:', error?.message || error); }
-      };
+      const usageCallbacks = createUsageCallbacks({
+        ctx, purpose: 'main', round, recordUsage,
+      });
       try {
         await generateFn({
           connection, request, signal, wire,
           ...(cache ? { cache } : {}),
-          onPost: () => {
-            posts += 1;
-            attemptStarted.set(posts, Date.now());
-            recordSafe({
-              event: 'post', requestId: ctx.requestId, purpose: 'main', round, attempt: posts,
-              modelHash: ctx.modelHash,
-            });
-          },
-          onUsage: (counts, cacheWrite) => {
-            const attempt = Math.max(1, posts || 1);
-            const startedAt = attemptStarted.get(attempt);
-            recordSafe({
-              event: 'usage', requestId: ctx.requestId, purpose: 'main', round, attempt,
-              modelHash: ctx.modelHash,
-              inputTokens: counts?.promptTokenCount,
-              outputTokens: counts?.outputTokenCount ?? counts?.candidatesTokenCount,
-              cachedTokens: counts?.cachedContentTokenCount,
-              cacheWriteTokens: cacheWrite ?? counts?.cacheWriteTokens,
-              thoughtsTokens: counts?.thoughtsTokenCount,
-              durationMs: startedAt ? Date.now() - startedAt : undefined,
-              estimated: false,
-            });
-          },
+          onPost: () => usageCallbacks.onPost(),
+          onUsage: usageCallbacks.onUsage,
           onChunk: chunk => {
             if (signal?.aborted) return;
             for (const candidate of (chunk?.candidates || [])) {
@@ -118,8 +96,13 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
       }
       if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
       if (!fnCalls.length) return { reply: textOut.trim() || '（模型未返回文本内容）', toolTrace };
-      if (ctx.temporary) {
-        return { reply: textOut.trim() || '临时对话不执行工具调用；如需派发任务请切回普通对话。', toolTrace };
+      if (ctx.temporary || ctx.isolated) {
+        return {
+          reply: textOut.trim() || (ctx.temporary
+            ? '临时对话不执行工具调用；如需派发任务请切回普通对话。'
+            : '仅本次发送不执行工具调用；如需使用工具请重新发送并允许本会话使用资料。'),
+          toolTrace,
+        };
       }
       const modelParts = [];
       if (textOut.trim()) modelParts.push({ text: textOut });

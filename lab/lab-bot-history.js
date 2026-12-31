@@ -3,15 +3,7 @@
 // Shared Bot history DOM views: lightweight load-earlier bar, reference chips, search results and source reader.
 (() => {
   const ui = globalThis.__agyLabUi || (globalThis.__agyLabUi = {});
-  const MAX_REFERENCES = 3;
-  const el = (...args) => {
-    if (typeof ui.el !== 'function') throw new Error('Python UI DOM helper 未加载。');
-    return ui.el(...args);
-  };
-  const createButton = (label, onClick, extra = {}) => {
-    if (typeof ui.btn !== 'function') throw new Error('Python UI button helper 未加载。');
-    return ui.btn(label, onClick, 'ghost', extra);
-  };
+  const maxReferences = () => Number(ui.BOT_HISTORY_MAX_REFERENCES) || 3;
 
   function highlightInto(container, text, query) {
     const doc = globalThis.document;
@@ -42,34 +34,34 @@
     const meta = state.meta || {};
     const nodes = [];
     if (part !== 'references' && (meta.hasMore || meta.loading || meta.error)) {
-      nodes.push(el('div', { className: 'agy-lab-bot-history-earlier-row' },
+      nodes.push(ui.el('div', { className: 'agy-lab-bot-history-earlier-row' },
         meta.hasMore
-          ? createButton(meta.loading ? txt('正在加载更早…', 'Loading earlier…') : txt('加载更早', 'Load earlier'),
-            () => { void history.loadEarlier(); }, {
+          ? ui.btn(meta.loading ? txt('正在加载更早…', 'Loading earlier…') : txt('加载更早', 'Load earlier'),
+            () => { void history.loadEarlier(); }, 'ghost', {
               disabled: Boolean(meta.loading), 'data-testid': 'agy-lab-bot-history-earlier',
               className: 'agy-lab-btn ghost agy-lab-bot-history-earlier-btn',
             })
           : null,
-        meta.error ? el('span', { className: 'agy-lab-bot-history-error', role: 'alert' }, meta.error) : null));
+        meta.error ? ui.el('span', { className: 'agy-lab-bot-history-error', role: 'alert' }, meta.error) : null));
     }
     if (part !== 'earlier' && ((state.references || []).length || state.referenceError)) {
-      const chips = (state.references || []).map(ref => el('span', {
+      const chips = (state.references || []).map(ref => ui.el('span', {
         className: 'agy-lab-bot-ref-chip', 'data-testid': `agy-lab-bot-ref-chip-${ref.messageId}`,
         title: ref.snippet,
       },
-        el('span', { className: 'agy-lab-bot-ref-text' },
+        ui.el('span', { className: 'agy-lab-bot-ref-text' },
           `${txt('引用', 'Ref')} #${ref.seq} · ${ref.snippet || ''}`),
-        createButton('×', () => history.removeReference(ref.messageId), {
+        ui.btn('×', () => history.removeReference(ref.messageId), 'ghost', {
           'aria-label': txt('移除引用', 'Remove reference'),
           'data-testid': `agy-lab-bot-ref-remove-${ref.messageId}`,
           className: 'agy-lab-btn ghost icon agy-lab-bot-ref-remove',
         })));
-      nodes.push(el('div', { className: 'agy-lab-bot-refs', 'data-testid': 'agy-lab-bot-references' },
+      nodes.push(ui.el('div', { className: 'agy-lab-bot-refs', 'data-testid': 'agy-lab-bot-references' },
         ...chips,
-        state.referenceError ? el('span', { className: 'agy-lab-bot-history-error', role: 'alert' }, state.referenceError) : null));
+        state.referenceError ? ui.el('span', { className: 'agy-lab-bot-history-error', role: 'alert' }, state.referenceError) : null));
     }
     if (!nodes.length) return null;
-    return el('div', { className: 'agy-lab-bot-history-bar', 'data-testid': 'agy-lab-bot-history-bar' }, ...nodes);
+    return ui.el('div', { className: 'agy-lab-bot-history-bar', 'data-testid': 'agy-lab-bot-history-bar' }, ...nodes);
   }
 
   function buildBotHistoryOverlay({ history, txt = zh => zh, projectName = '' } = {}) {
@@ -78,7 +70,7 @@
     const reader = state.reader || {};
     const search = state.search || {};
     if (!reader.open && !search.open) return null;
-    const root = el('div', {
+    const root = ui.el('div', {
       className: 'agy-lab-bot-history-overlay', role: 'dialog', 'aria-label': txt('对话历史搜索与原文', 'Conversation history and source'),
       'data-testid': 'agy-lab-bot-history-overlay', tabIndex: -1,
       onKeyDown: event => {
@@ -92,40 +84,38 @@
     if (reader.open) {
       const source = reader.source;
       const selected = source?.messageId ? history.isReferenceSelected(source.messageId) : false;
-      const atLimit = (state.references || []).length >= MAX_REFERENCES;
-      const head = el('div', { className: 'agy-lab-bot-history-head' },
+      const atLimit = (state.references || []).length >= maxReferences();
+      const canReference = Boolean(source && !source.legacy && source.referenceable !== false);
+      const head = ui.el('div', { className: 'agy-lab-bot-history-head' },
         search.open
-          ? createButton(txt('返回搜索', 'Back to search'), () => history.closeSource(), { 'data-testid': 'agy-lab-bot-history-reader-back' })
-          : createButton(txt('关闭', 'Close'), () => history.closeSource(), { 'data-testid': 'agy-lab-bot-history-close' }),
-        el('span', { className: 'agy-lab-bot-history-title' },
+          ? ui.btn(txt('返回搜索', 'Back to search'), () => history.closeSource(), 'ghost', { 'data-testid': 'agy-lab-bot-history-reader-back' })
+          : ui.btn(txt('关闭', 'Close'), () => history.closeSource(), 'ghost', { 'data-testid': 'agy-lab-bot-history-close' }),
+        ui.el('span', { className: 'agy-lab-bot-history-title' },
           source ? `${txt('原文', 'Source')} · ${source.sessionTitle || txt('当前对话', 'Current chat')} · #${source.seq}` : txt('原文', 'Source')),
-        createButton('×', () => history.closeSource(), {
+        ui.btn('×', () => history.closeSource(), 'ghost', {
           className: 'agy-lab-btn ghost icon', 'aria-label': txt('关闭原文', 'Close source'),
           'data-testid': 'agy-lab-bot-history-reader-close',
         }));
       root.append(head);
       if (reader.loading) {
-        root.append(el('div', { className: 'agy-lab-bot-history-empty', role: 'status' }, txt('正在读取原文…', 'Loading source…')));
+        root.append(ui.el('div', { className: 'agy-lab-bot-history-empty', role: 'status' }, txt('正在读取原文…', 'Loading source…')));
       } else if (reader.error) {
-        root.append(el('div', { className: 'agy-lab-bot-history-error', role: 'alert' }, reader.error));
-        root.append(el('div', { className: 'agy-lab-bot-history-actions' },
-          createButton(txt('重试', 'Retry'), () => { void history.retrySource(); }, { 'data-testid': 'agy-lab-bot-history-reader-retry' })));
+        root.append(ui.el('div', { className: 'agy-lab-bot-history-error', role: 'alert' }, reader.error));
+        root.append(ui.el('div', { className: 'agy-lab-bot-history-actions' },
+          ui.btn(txt('重试', 'Retry'), () => { void history.retrySource(); }, 'ghost', { 'data-testid': 'agy-lab-bot-history-reader-retry' })));
       } else if (source) {
-        root.append(el('div', { className: 'agy-lab-bot-history-meta' },
+        root.append(ui.el('div', { className: 'agy-lab-bot-history-meta' },
           `${source.role === 'user' ? txt('你', 'You') : 'AGY Bot'}${source.createdAt ? ` · ${source.createdAt}` : ''}`));
-        const body = el('div', { className: 'agy-lab-bot-history-source-text', 'data-testid': 'agy-lab-bot-history-source-text' });
+        const body = ui.el('div', { className: 'agy-lab-bot-history-source-text', 'data-testid': 'agy-lab-bot-history-source-text' });
         highlightInto(body, source.text, reader.highlight);
         root.append(body);
-        root.append(el('div', { className: 'agy-lab-bot-history-actions' },
-          el('button', {
+        root.append(ui.el('div', { className: 'agy-lab-bot-history-actions' },
+          canReference ? ui.el('button', {
             type: 'button', className: 'agy-lab-btn ghost', 'data-testid': 'agy-lab-bot-history-ref-toggle',
             disabled: !selected && atLimit,
-            onClick: () => history.toggleReference({
-              messageId: source.messageId, sessionId: source.sessionId, seq: source.seq,
-              role: source.role, snippet: snippetForSource(source), sessionTitle: source.sessionTitle,
-            }),
-          }, selected ? txt('移除引用', 'Remove reference') : txt('引用原文', 'Reference source')),
-          state.referenceError ? el('span', { className: 'agy-lab-bot-history-error', role: 'alert' }, state.referenceError) : null));
+            onClick: () => history.toggleReference(source),
+          }, selected ? txt('移除引用', 'Remove reference') : txt('引用原文', 'Reference source')) : null,
+          state.referenceError ? ui.el('span', { className: 'agy-lab-bot-history-error', role: 'alert' }, state.referenceError) : null));
       }
       return root;
     }
@@ -133,13 +123,13 @@
     const scopeLabel = search.scope === 'project'
       ? `${txt('搜索本项目', 'Search this project')}${projectName ? ` · ${projectName}` : ''}`
       : txt('搜索本会话', 'Search this chat');
-    root.append(el('div', { className: 'agy-lab-bot-history-head' },
-      el('span', { className: 'agy-lab-bot-history-title' }, scopeLabel),
-      createButton('×', () => history.closeSearch(), {
+    root.append(ui.el('div', { className: 'agy-lab-bot-history-head' },
+      ui.el('span', { className: 'agy-lab-bot-history-title' }, scopeLabel),
+      ui.btn('×', () => history.closeSearch(), 'ghost', {
         className: 'agy-lab-btn ghost icon', 'aria-label': txt('关闭搜索', 'Close search'),
         'data-testid': 'agy-lab-bot-history-close',
       })));
-    const input = el('input', {
+    const input = ui.el('input', {
       type: 'search', className: 'agy-lab-input agy-lab-bot-history-input', value: search.input || '',
       placeholder: txt('搜索原文、路径或任务编号', 'Search text, paths, or task IDs'),
       'aria-label': txt('搜索历史原文', 'Search conversation history'),
@@ -151,35 +141,35 @@
         void history.runSearch();
       },
     });
-    root.append(el('div', { className: 'agy-lab-bot-history-search-row' },
+    root.append(ui.el('div', { className: 'agy-lab-bot-history-search-row' },
       input,
-      createButton(txt('搜索', 'Search'), () => { void history.runSearch(); }, {
+      ui.btn(txt('搜索', 'Search'), () => { void history.runSearch(); }, 'ghost', {
         className: 'agy-lab-btn primary agy-lab-bot-history-search-btn', 'data-testid': 'agy-lab-bot-history-search-run',
         disabled: Boolean(search.loading),
       })));
-    if (search.loading) root.append(el('div', { className: 'agy-lab-bot-history-empty', role: 'status' }, txt('正在搜索…', 'Searching…')));
-    if (search.error) root.append(el('div', { className: 'agy-lab-bot-history-error', role: 'alert' }, search.error));
+    if (search.loading) root.append(ui.el('div', { className: 'agy-lab-bot-history-empty', role: 'status' }, txt('正在搜索…', 'Searching…')));
+    if (search.error) root.append(ui.el('div', { className: 'agy-lab-bot-history-error', role: 'alert' }, search.error));
     if (!search.loading && search.query && !search.error && !(search.results || []).length) {
-      root.append(el('div', { className: 'agy-lab-bot-history-empty', 'data-testid': 'agy-lab-bot-history-no-results' },
+      root.append(ui.el('div', { className: 'agy-lab-bot-history-empty', 'data-testid': 'agy-lab-bot-history-no-results' },
         txt('未找到匹配原文。', 'No matching source found.')));
     }
     if ((search.results || []).length) {
-      const list = el('div', { className: 'agy-lab-bot-history-results', 'data-testid': 'agy-lab-bot-history-results' });
+      const list = ui.el('div', { className: 'agy-lab-bot-history-results', 'data-testid': 'agy-lab-bot-history-results' });
       for (const hit of search.results) {
         const selected = history.isReferenceSelected(hit.messageId);
-        const atLimit = (state.references || []).length >= MAX_REFERENCES;
-        const snippet = el('div', { className: 'agy-lab-bot-history-snippet' });
+        const atLimit = (state.references || []).length >= maxReferences();
+        const snippet = ui.el('div', { className: 'agy-lab-bot-history-snippet' });
         highlightInto(snippet, hit.snippet, search.query);
-        list.append(el('div', { className: 'agy-lab-bot-history-result', 'data-testid': `agy-lab-bot-history-hit-${hit.messageId}` },
-          el('div', { className: 'agy-lab-bot-history-meta' },
+        list.append(ui.el('div', { className: 'agy-lab-bot-history-result', 'data-testid': `agy-lab-bot-history-hit-${hit.messageId}` },
+          ui.el('div', { className: 'agy-lab-bot-history-meta' },
             `${hit.role === 'user' ? txt('你', 'You') : 'AGY Bot'} · #${hit.seq}`
             + (search.scope === 'project' && hit.sessionTitle ? ` · ${hit.sessionTitle}` : '')),
           snippet,
-          el('div', { className: 'agy-lab-bot-history-actions' },
-            createButton(txt('查看', 'View'), () => { void history.openSource({
-              messageId: hit.messageId, highlight: search.query,
-            }); }, { 'data-testid': `agy-lab-bot-history-view-${hit.messageId}` }),
-            el('button', {
+          ui.el('div', { className: 'agy-lab-bot-history-actions' },
+            ui.btn(txt('查看', 'View'), () => {
+              void history.openSource({ messageId: hit.messageId, highlight: search.query });
+            }, 'ghost', { 'data-testid': `agy-lab-bot-history-view-${hit.messageId}` }),
+            hit.referenceable === false ? null : ui.el('button', {
               type: 'button', className: 'agy-lab-btn ghost', disabled: !selected && atLimit,
               'data-testid': `agy-lab-bot-history-ref-${hit.messageId}`,
               onClick: () => history.toggleReference(hit),
@@ -188,14 +178,81 @@
       root.append(list);
     }
     if (search.hasMore) {
-      root.append(el('div', { className: 'agy-lab-bot-history-actions' },
-        createButton(txt('加载更多结果', 'Load more results'), () => { void history.loadMoreSearch(); }, {
+      root.append(ui.el('div', { className: 'agy-lab-bot-history-actions' },
+        ui.btn(txt('加载更多结果', 'Load more results'), () => { void history.loadMoreSearch(); }, 'ghost', {
           disabled: Boolean(search.loading), 'data-testid': 'agy-lab-bot-history-search-more',
         })));
     }
-    if (state.referenceError) root.append(el('div', { className: 'agy-lab-bot-history-error', role: 'alert' }, state.referenceError));
+    if (state.referenceError) root.append(ui.el('div', { className: 'agy-lab-bot-history-error', role: 'alert' }, state.referenceError));
     return root;
   }
 
-    Object.assign(ui, { buildBotHistoryBar, buildBotHistoryOverlay, highlightInto });
+  function createBotHistoryHost(node, part = 'overlay') {
+    let wasOpen = false;
+    let previousFocus = null;
+    let disposed = false;
+    function update({ history = null, txt = zh => zh, projectName = '' } = {}) {
+      if (disposed || !node) return null;
+      const state = history?.getState?.() || null;
+      const isOpen = Boolean(state?.search?.open || state?.reader?.open);
+      const doc = globalThis.document;
+      const active = doc?.activeElement || null;
+      const activeInside = Boolean(active && node.contains?.(active));
+      const activeTestId = activeInside ? (active.getAttribute?.('data-testid') || '') : '';
+      const selectionStart = activeInside && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+      const selectionEnd = activeInside && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+      const previousOverlay = node.querySelector?.('.agy-lab-bot-history-overlay');
+      const previousResults = node.querySelector?.('.agy-lab-bot-history-results');
+      const overlayScroll = previousOverlay?.scrollTop || 0;
+      const resultsScroll = previousResults?.scrollTop || 0;
+      let built = null;
+      if (history) {
+        built = part === 'overlay'
+          ? buildBotHistoryOverlay({ history, txt, projectName })
+          : buildBotHistoryBar({ history, txt, part });
+      }
+      node.replaceChildren?.();
+      if (built) node.appendChild?.(built);
+      const newOverlay = node.querySelector?.('.agy-lab-bot-history-overlay');
+      const newResults = node.querySelector?.('.agy-lab-bot-history-results');
+      if (newOverlay && overlayScroll) newOverlay.scrollTop = overlayScroll;
+      if (newResults && resultsScroll) newResults.scrollTop = resultsScroll;
+      if (activeInside && activeTestId) {
+        const nodes = Array.from(node.querySelectorAll?.('[data-testid]') || []);
+        const replacement = nodes.find(item => item.getAttribute?.('data-testid') === activeTestId);
+        if (replacement?.focus) {
+          try {
+            replacement.focus({ preventScroll: true });
+            if (selectionStart !== null && typeof replacement.setSelectionRange === 'function') {
+              replacement.setSelectionRange(selectionStart, selectionEnd ?? selectionStart);
+            }
+          } catch { /* focus restore is best-effort */ }
+        }
+      }
+      if (part === 'overlay') {
+        if (isOpen && !wasOpen) {
+          previousFocus = activeInside ? active : (doc?.activeElement || null);
+          if (!state?.reader?.open) {
+            try {
+              const inputs = Array.from(node.querySelectorAll?.('input') || []);
+              const input = inputs.find(item => item.tagName === 'INPUT') || node.querySelector?.('input');
+              input?.focus?.();
+            } catch { /* ignore */ }
+          }
+        } else if (!isOpen && wasOpen) {
+          try { previousFocus?.focus?.(); } catch { /* ignore */ }
+          previousFocus = null;
+        }
+        wasOpen = isOpen;
+      }
+      return built;
+    }
+    function dispose() {
+      disposed = true;
+      previousFocus = null;
+    }
+    return { update, dispose };
+  }
+
+  Object.assign(ui, { buildBotHistoryBar, buildBotHistoryOverlay, highlightInto, createBotHistoryHost });
 })();

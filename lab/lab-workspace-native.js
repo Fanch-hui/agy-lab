@@ -100,8 +100,7 @@
 
     function HistoryHost({ controller, snapshot, txt, part = 'overlay' }) {
       const hostRef = R.useRef(null);
-      const openRef = R.useRef(false);
-      const previousFocusRef = R.useRef(null);
+      const driverRef = R.useRef(null);
       const historyState = snapshot.historyUi || null;
       const historyStateKey = JSON.stringify(historyState);
       const historyOpen = Boolean(historyState?.search?.open || historyState?.reader?.open);
@@ -111,55 +110,20 @@
       R.useEffect(() => {
         const node = hostRef.current;
         if (!node) return;
-        const history = controller.getHistoryController?.();
-        const wasOpen = openRef.current;
-        const doc = globalThis.document;
-        const active = doc?.activeElement || null;
-        const activeInside = Boolean(active && node.contains?.(active));
-        const activeTestId = activeInside ? (active.getAttribute?.('data-testid') || '') : '';
-        const selectionStart = activeInside && typeof active.selectionStart === 'number' ? active.selectionStart : null;
-        const selectionEnd = activeInside && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
-        const previousOverlay = node.querySelector?.('.agy-lab-bot-history-overlay');
-        const previousResults = node.querySelector?.('.agy-lab-bot-history-results');
-        const overlayScroll = previousOverlay?.scrollTop || 0;
-        const resultsScroll = previousResults?.scrollTop || 0;
-        let built = null;
-        if (history) {
-          built = part === 'overlay'
-            ? ui.buildBotHistoryOverlay({ history, txt, projectName })
-            : ui.buildBotHistoryBar({ history, txt, part });
+        if (!driverRef.current) {
+          if (typeof ui.createBotHistoryHost !== 'function') return;
+          driverRef.current = ui.createBotHistoryHost(node, part);
         }
-        node.replaceChildren?.();
-        if (built) node.appendChild(built);
-        const newOverlay = node.querySelector?.('.agy-lab-bot-history-overlay');
-        const newResults = node.querySelector?.('.agy-lab-bot-history-results');
-        if (newOverlay && overlayScroll) newOverlay.scrollTop = overlayScroll;
-        if (newResults && resultsScroll) newResults.scrollTop = resultsScroll;
-        if (activeInside && activeTestId) {
-          const nodes = Array.from(node.querySelectorAll?.('[data-testid]') || []);
-          const replacement = nodes.find(item => item.getAttribute?.('data-testid') === activeTestId);
-          if (replacement?.focus) {
-            try {
-              replacement.focus({ preventScroll: true });
-              if (selectionStart !== null && typeof replacement.setSelectionRange === 'function') {
-                replacement.setSelectionRange(selectionStart, selectionEnd ?? selectionStart);
-              }
-            } catch { /* focus restore is best-effort */ }
-          }
-        }
-        if (part === 'overlay') {
-          if (historyOpen && !wasOpen) {
-            try { previousFocusRef.current = doc?.activeElement || null; } catch { /* ignore */ }
-            if (!historyState?.reader?.open) {
-              try { node.querySelector?.('input')?.focus?.(); } catch { /* ignore */ }
-            }
-          } else if (!historyOpen && wasOpen) {
-            try { previousFocusRef.current?.focus?.(); } catch { /* ignore */ }
-            previousFocusRef.current = null;
-          }
-          openRef.current = historyOpen;
-        }
+        driverRef.current.update({
+          history: controller.getHistoryController?.() || null,
+          txt,
+          projectName,
+        });
       }, [historyStateKey, activeId, projectName, controller, txt, part]);
+      R.useEffect(() => () => {
+        driverRef.current?.dispose?.();
+        driverRef.current = null;
+      }, []);
       R.useEffect(() => {
         if (part !== 'overlay' || !historyOpen) return undefined;
         const onKey = event => {

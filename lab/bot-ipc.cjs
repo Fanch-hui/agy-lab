@@ -5,7 +5,9 @@ const crypto = require('node:crypto');
 const { SESSION_MODES } = require('./bot-request-context.cjs');
 const { validateReferenceIds } = require('./bot-history-access.cjs');
 
-const CHAT_EVENTS = new Set(['stream_delta', 'stream_reset', 'request_start', 'request_end', 'tool_call', 'tool_result']);
+const CHAT_EVENTS = new Set([
+  'stream_delta', 'stream_reset', 'request_start', 'request_end', 'tool_call', 'tool_result', 'summary_progress',
+]);
 
 function sanitizeContextHintInput(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -157,8 +159,18 @@ function createBotIpc({
       connectionId: typeof source.connectionId === 'string' && source.connectionId ? source.connectionId : null,
       windowKey: key,
     };
-        if (source.referenceIds !== undefined) payload.referenceIds = validateReferenceIds(source.referenceIds);
+    if (source.referenceIds !== undefined) payload.referenceIds = validateReferenceIds(source.referenceIds);
     return botEngine.contextPreview(payload);
+  }));
+  registerBot('bot-summary-get', scoped((key, sessionId) => botEngine.summaryGet(
+    typeof sessionId === 'string' && sessionId ? sessionId : null, key,
+  )));
+  registerBot('bot-summary-delete', scoped((key, input) => {
+    const source = input && typeof input === 'object' ? input : {};
+    return botEngine.summaryDelete({
+      ...(typeof source.sessionId === 'string' && source.sessionId ? { sessionId: source.sessionId } : {}),
+      ...(typeof source.expectedId === 'string' && source.expectedId ? { expectedId: source.expectedId } : {}),
+    }, key);
   }));
   registerBot('bot-channels-state', () => ({ channels: botChannels.getState(), audit: botChannels.readAuditLog(20) }));
   registerBot('bot-channel-save', (_ctx, type, patch) => botChannels.saveChannel(type, patch || {}));

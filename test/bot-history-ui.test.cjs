@@ -308,3 +308,34 @@ test('history DOM builder marks highlighted matches using text nodes and separat
   assert.ok(bar.querySelector('[data-testid="agy-lab-bot-ref-chip-m1"]'));
   assert.ok(doc.body);
 });
+
+test('legacy history hits and source reader are view-only and cannot be referenced', async () => {
+  const { ui, sandbox } = loadUi({ withDom: true });
+  const searchPage = {
+    results: [{ messageId: 'legacy-1', sessionId: 's1', seq: 1, role: 'user', snippet: '旧内容', referenceable: false }],
+    nextCursor: null, hasMore: false,
+  };
+  const api = {
+    botHistorySearch: async () => searchPage,
+    botHistorySource: async () => ({
+      messageId: 'legacy-1', sessionId: 's1', seq: 1, role: 'user', text: '旧内容',
+      sessionTitle: '旧会话', legacy: true, referenceable: false,
+    }),
+  };
+  const history = ui.createBotHistoryUi({ api });
+  history.syncSession({ sessionId: 's1', generation: 0, messages: [], history: { total: 1, hasMore: false } });
+  history.openSearch('session');
+  history.setSearchInput('旧内容');
+  await history.runSearch();
+  assert.equal(history.getState().search.results[0].referenceable, false);
+  const overlay = ui.buildBotHistoryOverlay({ history, txt: zh => zh });
+  assert.ok(overlay.querySelector('[data-testid="agy-lab-bot-history-view-legacy-1"]'));
+  assert.equal(overlay.querySelector('[data-testid="agy-lab-bot-history-ref-legacy-1"]'), null, 'legacy hit has no reference button');
+  await history.openSource({ messageId: 'legacy-1' });
+  const reader = ui.buildBotHistoryOverlay({ history, txt: zh => zh });
+  assert.equal(reader.querySelector('[data-testid="agy-lab-bot-history-ref-toggle"]'), null, 'legacy reader has no reference action');
+  const result = history.toggleReference(history.getState().reader.source);
+  assert.equal(result.ok, false);
+  assert.match(history.getState().referenceError, /旧格式/);
+  assert.equal(sandbox.__agyLabUi.BOT_HISTORY_MAX_REFERENCES, 3);
+});

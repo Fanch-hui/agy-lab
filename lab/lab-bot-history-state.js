@@ -39,6 +39,7 @@
       role: item.role, snippet: item.snippet || '', createdAt: item.createdAt || '',
       projectId: item.projectId || null, projectName: item.projectName || null,
       sessionTitle: item.sessionTitle || '', temporary: Boolean(item.temporary),
+      referenceable: item.referenceable !== false,
     };
   }
 
@@ -103,13 +104,11 @@
       const gen = Number(generation ?? history?.generation ?? 0);
       const previous = loaded.get(sid);
       if (sid !== activeSessionId || (previous && previous.generation !== gen)) {
-        const switched = sid !== activeSessionId;
         activeSessionId = sid;
         loaded.clear();
         loadToken += 1;
         resetTransient();
         loadEarlierError = '';
-        if (!switched) { /* same session cleared: restart from authoritative page */ }
       }
       if (memoryRevision !== undefined && memoryRevision !== null) {
         if (lastMemoryRevision !== undefined && lastMemoryRevision !== memoryRevision) invalidateMemoryChange();
@@ -311,6 +310,11 @@
     function toggleReference(item) {
       if (!item?.messageId) return { ok: false };
       const existing = references.findIndex(ref => ref.messageId === item.messageId);
+      if (existing < 0 && (item.referenceable === false || item.legacy === true)) {
+        referenceError = '历史旧格式消息仅可查看，请先升级本地历史库后再引用。';
+        notify();
+        return { ok: false, error: referenceError };
+      }
       if (existing >= 0) {
         references = references.filter(ref => ref.messageId !== item.messageId);
         referenceError = '';

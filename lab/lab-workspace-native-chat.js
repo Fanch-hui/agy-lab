@@ -153,10 +153,20 @@
               reply(streamingText),
               h('span', { className: 'agy-lab-stream-caret', 'aria-hidden': true })) : null,
             liveStep ? h('div', { className: 'agy-lab-bot-progress', 'data-testid': 'agy-lab-bot-progress' },
-              h('span', { className: 'agy-lab-bot-step', 'data-tone': liveStep.kind === 'tool_result' && !liveStep.ok ? 'error' : 'active' },
-                liveStep.kind === 'tool_call'
-                  ? `${txt('正在调用', 'Running')} ${liveStep.name}…`
-                  : `${liveStep.ok ? '✓' : '✗'} ${liveStep.name}`)) : null,
+              h('span', {
+                className: 'agy-lab-bot-step',
+                'data-tone': (liveStep.kind === 'tool_result' && !liveStep.ok)
+                  || (liveStep.kind === 'summary' && liveStep.status === 'failed') ? 'error' : 'active',
+              },
+                (() => {
+                  if (liveStep.kind === 'summary') {
+                    return typeof ui.botSummaryProgressLabel === 'function'
+                      ? ui.botSummaryProgressLabel(liveStep, txt)
+                      : txt('正在整理较早对话…', 'Summarizing earlier context…');
+                  }
+                  if (liveStep.kind === 'tool_call') return `${txt('正在调用', 'Running')} ${liveStep.name}…`;
+                  return `${liveStep.ok ? '✓' : '✗'} ${liveStep.name}`;
+                })())) : null,
             errorMsg ? h('div', { className: 'agy-lab-status agy-lab-bot-error', role: 'alert' }, errorMsg) : null)),
         historyReferences,
         h('div', { className: 'agy-lab-bot-dock' },

@@ -55,8 +55,6 @@
     const localReceipts = new Map();
     let lastChatMessageSig = '';
     let syncingHistory = false;
-    let historyWasOpen = false;
-    let historyPreviousFocus = null;
     const historyUi = typeof ui.createBotHistoryUi === 'function'
       ? ui.createBotHistoryUi({
           api,
@@ -177,6 +175,11 @@
     const historyEarlierHost = el('div', { className: 'agy-lab-bot-history-earlier-host', dataset: { testid: 'agy-lab-bot-history-earlier-host' } });
     const historyRefsHost = el('div', { className: 'agy-lab-bot-history-refs-host', dataset: { testid: 'agy-lab-bot-history-refs-host' } });
     const historyOverlayHost = el('div', { className: 'agy-lab-bot-history-overlay-host', dataset: { testid: 'agy-lab-bot-history-overlay-host' } });
+    const historyHosts = typeof ui.createBotHistoryHost === 'function' ? {
+      earlier: ui.createBotHistoryHost(historyEarlierHost, 'earlier'),
+      references: ui.createBotHistoryHost(historyRefsHost, 'references'),
+      overlay: ui.createBotHistoryHost(historyOverlayHost, 'overlay'),
+    } : null;
 
     const inputEl = el('textarea', {
       rows: 1,
@@ -295,16 +298,30 @@
     function setProgress(step) {
       if (!step) {
         progressEl.hidden = true;
+        progressEl.dataset.kind = '';
+        progressEl.dataset.status = '';
         progressEl.replaceChildren();
         return;
       }
       progressEl.hidden = false;
-      const label = step.kind === 'tool_call'
-        ? `${txt('正在调用', 'Running')} ${step.name}…`
-        : `${step.ok ? '✓' : '✗'} ${step.name}`;
+      progressEl.dataset.kind = step.kind || '';
+      progressEl.dataset.status = step.status || '';
+      let label;
+      if (step.kind === 'summary') {
+        label = typeof ui.botSummaryProgressLabel === 'function'
+          ? ui.botSummaryProgressLabel(step, txt)
+          : txt('正在整理较早对话…', 'Summarizing earlier context…');
+      } else if (step.kind === 'tool_call') {
+        label = `${txt('正在调用', 'Running')} ${step.name}…`;
+      } else {
+        label = `${step.ok ? '✓' : '✗'} ${step.name}`;
+      }
       progressEl.replaceChildren(el('span', {
         className: 'agy-lab-bot-step',
-        dataset: { tone: step.kind === 'tool_result' && !step.ok ? 'error' : 'active' },
+        dataset: {
+          tone: (step.kind === 'tool_result' && !step.ok) || (step.kind === 'summary' && step.status === 'failed')
+            ? 'error' : 'active',
+        },
       }, label));
     }
 
@@ -497,11 +514,6 @@
       alertEl.replaceChildren(...nodes);
     }
 
-    function allDescendants(node, found = []) {
-      for (const child of node?.children || []) { found.push(child); allDescendants(child, found); }
-      return found;
-    }
-
     function currentProjectName() {
       const sid = state.activeSessionId || '';
       const session = (state.sessions || []).find(item => item.id === sid);
@@ -526,37 +538,10 @@
     }
 
     function renderHistory() {
-      if (destroyed || !historyUi) return;
-      const current = historyUi.getState();
-      const isOpen = Boolean(current.search.open || current.reader.open);
-      const doc = globalThis.document;
-      const active = doc?.activeElement || null;
-      const activeInside = Boolean(active && historyOverlayHost.contains?.(active));
-      const activeTestId = activeInside ? (active.getAttribute?.('data-testid') || '') : '';
-      const oldOverlay = historyOverlayHost.children?.[0];
-      const overlayScroll = oldOverlay?.scrollTop || 0;
-      const earlierBar = ui.buildBotHistoryBar({ history: historyUi, txt, part: 'earlier' });
-      const refsBar = ui.buildBotHistoryBar({ history: historyUi, txt, part: 'references' });
-      const overlay = ui.buildBotHistoryOverlay({ history: historyUi, txt, projectName: currentProjectName() });
-      historyEarlierHost.replaceChildren(...(earlierBar ? [earlierBar] : []));
-      historyRefsHost.replaceChildren(...(refsBar ? [refsBar] : []));
-      historyOverlayHost.replaceChildren(...(overlay ? [overlay] : []));
-      const newOverlay = historyOverlayHost.children?.[0];
-      if (newOverlay && overlayScroll) newOverlay.scrollTop = overlayScroll;
-      if (activeInside && activeTestId) {
-        const replacement = allDescendants(historyOverlayHost).find(node => node.getAttribute?.('data-testid') === activeTestId);
-        if (replacement?.focus) { try { replacement.focus({ preventScroll: true }); } catch { /* ignore */ } }
-      }
-      if (isOpen && !historyWasOpen) {
-        historyPreviousFocus = activeInside ? active : (doc?.activeElement || null);
-        if (!current.reader.open) {
-          try { allDescendants(historyOverlayHost).find(node => node.tagName === 'INPUT')?.focus?.(); } catch { /* ignore */ }
-        }
-      } else if (!isOpen && historyWasOpen) {
-        try { historyPreviousFocus?.focus?.(); } catch { /* ignore */ }
-        historyPreviousFocus = null;
-      }
-      historyWasOpen = isOpen;
+      if (destroyed || !historyUi || !historyHosts) return;
+      historyHosts.earlier.update({ history: historyUi, txt });
+      historyHosts.references.update({ history: historyUi, txt });
+      historyHosts.overlay.update({ history: historyUi, txt, projectName: currentProjectName() });
     }
 
     function renderChat() {
@@ -812,23 +797,31 @@
         clearSentInput();
         if (!result?.aborted && !result?.error && referenceIds.length) historyUi?.clearReferences();
         let refreshed = null;
-        try { refreshed = typeof api.botState === 'function' ? await api.botState() : null; } catch { refreshed = null; }
-        const reflected = Boolean(refreshed && Array.isArray(refreshed.messages)
-          && refreshed.messages.some(item => item.requestId === requestId || (item.role === 'user' && item.text === clean)));
-        if (reflected) {
-          state = refreshed;
+        let refreshError = '';
+        try { refreshed = await api.botState(); }
+        catch (error) { refreshError = cleanError(error); }
+        if (refreshError) {
+          statusEl.textContent = txt(`发送已完成，但刷新对话失败：${refreshError}`, `Sent, but refreshing the conversation failed: ${refreshError}`);
+        } else if (refreshed && typeof refreshed === 'object') {
+          const reflected = Array.isArray(refreshed.messages)
+            && refreshed.messages.some(item => item.requestId === requestId || (item.role === 'user' && item.text === clean));
+          const hasHistory = Boolean(refreshed.history && typeof refreshed.history === 'object');
+          if (reflected || hasHistory) {
+            state = refreshed;
+          } else {
+            const now = new Date().toISOString();
+            state = {
+              ...refreshed,
+              messages: [...(refreshed.messages || []),
+                { role: 'user', text: clean, timestamp: now, requestId },
+                { role: 'assistant', text: result?.reply || '', timestamp: now, requestId,
+                  ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}) }],
+            };
+          }
+          statusEl.textContent = '';
         } else {
-          const now = new Date().toISOString();
-          const base = refreshed && typeof refreshed === 'object' ? refreshed : state;
-          state = {
-            ...base,
-            messages: [...(base.messages || []),
-              { role: 'user', text: clean, timestamp: now, requestId },
-              { role: 'assistant', text: result?.reply || '', timestamp: now, requestId,
-                ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}) }],
-          };
+          statusEl.textContent = txt('发送已完成，但未获取到最新对话状态。', 'Sent, but the latest conversation state could not be loaded.');
         }
-        statusEl.textContent = '';
       } catch (error) {
         statusEl.textContent = cleanError(error);
         if (!inputEl.value.trim()) { inputEl.value = clean; resizeInput(); }
@@ -890,6 +883,14 @@
         && (!event.sessionId || event.sessionId === state.activeSessionId));
       if (matches && event.type === 'tool_call') { setProgress({ kind: 'tool_call', name: event.name }); return; }
       if (matches && event.type === 'tool_result') { setProgress({ kind: 'tool_result', name: event.name, ok: event.ok }); return; }
+      if (matches && event.type === 'summary_progress') {
+        if (event.status === 'running' || event.status === 'done') {
+          setProgress({ kind: 'summary', status: event.status, startSeq: event.startSeq, endSeq: event.endSeq });
+        } else if (event.status === 'failed') {
+          setProgress({ kind: 'summary', status: 'failed' });
+        }
+        return;
+      }
       if (event.type === 'stream_delta') {
         if (matches) {
           streamingText += String(event.delta || '');
@@ -917,6 +918,7 @@
         try { offEvent?.(); } catch { /* ignore */ }
         try { document.removeEventListener?.('keydown', onHistoryKey); } catch { /* ignore */ }
         try { offChannels?.(); } catch { /* ignore */ }
+        try { historyHosts?.earlier.dispose?.(); historyHosts?.references.dispose?.(); historyHosts?.overlay.dispose?.(); } catch { /* ignore */ }
         try { modelMenu.destroy?.(); } catch { /* ignore */ }
         try { sessionMenu.destroy?.(); } catch { /* ignore */ }
         try { thresholdMenu.destroy?.(); } catch { /* ignore */ }

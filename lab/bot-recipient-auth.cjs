@@ -73,7 +73,31 @@ function createRecipientChallenges({ ttlMs = CHALLENGE_TTL_MS, max = 64, now = (
   return { issue, consume, deleteForWindow };
 }
 
+function decideRecipientAccess({
+  hasOldData = false, alreadyGranted = false, recipientChallenge = null, recipientChoice = null,
+  challenges, binding,
+} = {}) {
+  const supplied = (recipientChallenge !== null && recipientChallenge !== undefined)
+    || (recipientChoice !== null && recipientChoice !== undefined);
+  const choice = RECIPIENT_CHOICES.has(recipientChoice) ? recipientChoice : null;
+  if (supplied) {
+    if (challenges.consume(recipientChallenge, binding, choice)) {
+      if (choice === 'cancel') return { action: 'cancel' };
+      return {
+        action: 'proceed',
+        isolated: choice === 'once',
+        implicitGrant: choice === 'session',
+        consumed: true,
+      };
+    }
+    return { action: 'authorize', challenge: challenges.issue(binding), invalid: true };
+  }
+  if (!hasOldData) return { action: 'proceed', isolated: false, implicitGrant: true, consumed: false };
+  if (!alreadyGranted) return { action: 'authorize', challenge: challenges.issue(binding) };
+  return { action: 'proceed', isolated: false, implicitGrant: false, consumed: false };
+}
+
 module.exports = {
   RECIPIENT_CHOICES, CHALLENGE_TTL_MS, digest, recipientHashOf, cacheFor,
-  dataVersionOf, createRecipientChallenges,
+  dataVersionOf, createRecipientChallenges, decideRecipientAccess,
 };

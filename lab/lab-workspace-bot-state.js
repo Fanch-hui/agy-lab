@@ -256,6 +256,14 @@
           if (ev.summary) item.summary = ev.summary;
         }
         schedule();
+      } else if (ev.type === 'summary_progress') {
+        req.liveStep = {
+          kind: 'summary', status: ev.status || 'running',
+          ...(ev.startSeq ? { startSeq: ev.startSeq } : {}),
+          ...(ev.endSeq ? { endSeq: ev.endSeq } : {}),
+          ...(ev.reason ? { reason: ev.reason } : {}),
+        };
+        schedule();
       } else if (ev.type === 'request_end') {
         const status = ev.status || 'completed';
         if (exact && status === 'completed' && Array.isArray(req?.referenceIds) && req.referenceIds.length) {

@@ -39,6 +39,8 @@ function fixture() {
     historyPage: (sid, opts, key) => { calls.push(['page', sid, opts, key]); return { messages: [] }; },
     searchHistory: (opts, key) => { calls.push(['search', opts, key]); return []; },
     contextPreview: input => { calls.push(['preview', input]); return { totalEstimate: 1 }; },
+    summaryGet: (sessionId, key) => { calls.push(['summaryGet', sessionId, key]); return { sessionId: 's1', summary: null }; },
+    summaryDelete: (input, key) => { calls.push(['summaryDelete', input, key]); return { ok: true, deleted: true }; },
     releaseWindow: key => { calls.push(['release', key]); },
     onEvent: fn => { listener = fn; return () => { listener = null; }; },
   };
@@ -117,6 +119,10 @@ test('Bot IPC binds random per-window keys, ignores spoofed identity fields, and
   assert.deepEqual(calls.find(c => c[0] === 'preview')[1], { sessionId: 's1', draft: 'x', connectionId: null, windowKey: key2 });
   handlers.get('bot-history-page')(w1, 's1', 100, 50);
   assert.deepEqual(calls.find(c => c[0] === 'page').slice(2), [{ beforeSeq: 100, limit: 50 }, key1]);
+  handlers.get('bot-summary-get')(w1, 's1');
+  assert.deepEqual(calls.find(c => c[0] === 'summaryGet'), ['summaryGet', 's1', key1]);
+  handlers.get('bot-summary-delete')(w2, { sessionId: 's1', expectedId: 'cp-1', windowKey: key1 });
+  assert.deepEqual(calls.find(c => c[0] === 'summaryDelete'), ['summaryDelete', { sessionId: 's1', expectedId: 'cp-1' }, key2]);
 
   // Streaming/tool events go only to their originating live context; global state changes broadcast.
   assert.equal(Ch.has('stream_delta'), true);
@@ -125,6 +131,9 @@ test('Bot IPC binds random per-window keys, ignores spoofed identity fields, and
   sent.length = 0;
   emit({ type: 'tool_result', windowKey: key2, ok: true });
   assert.deepEqual(sent.map(s => s[0]), [w2.webContents]);
+  sent.length = 0;
+  emit({ type: 'summary_progress', windowKey: key2, status: 'running', startSeq: 1, endSeq: 2 });
+  assert.deepEqual(sent.map(s => [s[0], s[2].type, s[2].status]), [[w2.webContents, 'summary_progress', 'running']]);
   sent.length = 0;
   emit({ type: 'state_changed' });
   assert.equal(sent.length, 0);

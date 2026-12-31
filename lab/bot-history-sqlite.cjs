@@ -54,6 +54,15 @@ function transact(database, fn) {
   }
 }
 
+function invalidateCheckpoints(database, scopeKind, scopeId) {
+  if (scopeKind === 'personal') {
+    database.prepare('UPDATE checkpoints SET invalidated = 1 WHERE invalidated = 0').run();
+  } else if (scopeKind === 'project' && scopeId) {
+    database.prepare(`UPDATE checkpoints SET invalidated = 1 WHERE invalidated = 0
+      AND session_id IN (SELECT id FROM sessions WHERE project_id = ?)`).run(String(scopeId));
+  }
+}
+
 function openDatabase(file, { create = true } = {}) {
   const DatabaseSync = databaseClass();
   if (!DatabaseSync) throw new Error('当前运行环境缺少内置 SQLite，无法打开本地记忆库。');
@@ -614,6 +623,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
       const stamp = new Date().toISOString();
       for (const id of sourceMemoryIds) {
         if (removeMemories) {
+          const scope = requireDb().prepare('SELECT scope_kind, scope_id FROM memories WHERE id = ?').get(id);
           requireDb().prepare(`UPDATE memories SET state = 'forgotten', content = '', topic_key = ?, source_message_id = NULL,
             source_version = 0, version = version + 1, updated_at = ?, expires_at = NULL WHERE id = ?`)
             .run(`__forgotten__${id}`, stamp, id);
@@ -622,6 +632,7 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
             VALUES ('memory', ?, (SELECT version FROM memories WHERE id = ?), 'delete-session', ?)
             ON CONFLICT(object_kind, object_id) DO UPDATE SET version = excluded.version, created_at = excluded.created_at`)
             .run(id, id, stamp);
+          if (scope) invalidateCheckpoints(requireDb(), scope.scope_kind, scope.scope_id);
         } else {
           requireDb().prepare('UPDATE memories SET source_message_id = NULL, source_version = 0, version = version + 1, updated_at = ? WHERE id = ?')
             .run(stamp, id);
@@ -756,4 +767,5 @@ module.exports = {
   DB_FILE, SCHEMA_VERSION, PAGE_LIMIT, DEFAULT_TITLE, DEFAULT_SESSION_ID,
   sqliteAvailable, openDatabase, schema, transact, newId, normalizeTitle, titleFromText,
   rowToSession, rowToMessage, insertMessageRow, createBotHistorySqlite, historyDatabasePath,
+  invalidateCheckpoints,
 };

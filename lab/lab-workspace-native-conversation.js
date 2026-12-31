@@ -127,6 +127,13 @@
         return true;
       };
 
+      const liveStep = snapshot.liveStep;
+      const summaryStep = liveStep?.kind === 'summary' ? liveStep : null;
+      const summaryLabel = summaryStep
+        ? (typeof ui.botSummaryProgressLabel === 'function'
+          ? ui.botSummaryProgressLabel(summaryStep, txt)
+          : txt('正在整理较早对话…', 'Summarizing earlier context…'))
+        : '';
       const labBot = {
         sessionKey: activeSessionId || 'default',
         activeSessionId,
@@ -137,6 +144,14 @@
         streamingText: snapshot.streamingText || '',
         liveStep: snapshot.liveStep || null,
         liveToolTrace: snapshot.liveToolTrace || [],
+        progress: summaryStep
+          ? h('div', {
+              className: 'agy-lab-bot-progress', 'data-testid': 'agy-lab-bot-progress',
+              'data-kind': 'summary', 'data-status': summaryStep.status || '',
+            }, h('span', {
+              className: 'agy-lab-bot-step', 'data-tone': summaryStep.status === 'failed' ? 'error' : 'active',
+            }, summaryLabel))
+          : null,
         sending: Boolean(snapshot.sending),
         activeRequestId: snapshot.activeRequest?.requestId || '',
         errorMsg,

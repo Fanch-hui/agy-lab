@@ -2,7 +2,7 @@
 
 // User-confirmed long-term memory, scoped to the local master profile or a verified project.
 const crypto = require('node:crypto');
-const { transact, newId } = require('./bot-history-sqlite.cjs');
+const { transact, newId, invalidateCheckpoints } = require('./bot-history-sqlite.cjs');
 
 const OWNER = 'master';
 const MAX_CONTENT = 512;
@@ -138,8 +138,8 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
     });
   }
 
-  function list({ projectId = null, includeInactive = true } = {}) {
-    purgeExpiredForRead();
+  function list({ projectId = null, includeInactive = true, readOnly = false } = {}) {
+    if (!readOnly) purgeExpiredForRead();
     const rows = db().prepare(`SELECT * FROM memories WHERE owner_scope = ? AND state != 'forgotten'
       AND (scope_kind = 'personal' OR (? IS NOT NULL AND scope_kind = 'project' AND scope_id = ?))
       ORDER BY CASE scope_kind WHEN 'project' THEN 0 ELSE 1 END, updated_at DESC, id DESC`)
@@ -153,10 +153,13 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
   function contextEntries({ scopeKind, projectId, includePersonal = true } = {}) {
     try { db(); } catch { return []; }
     if (scopeKind !== 'project' && scopeKind !== 'projectOnly') {
-      return includePersonal && scopeKind !== 'remote' ? list({ includeInactive: false }).memories.filter(item => item.scopeKind === 'personal') : [];
+      return includePersonal && scopeKind !== 'remote'
+        ? list({ includeInactive: false, readOnly: true }).memories.filter(item => item.scopeKind === 'personal')
+        : [];
     }
     if (!projectId) return [];
-    const active = list({ projectId, includeInactive: false }).memories.filter(item => item.state === 'active');
+    const active = list({ projectId, includeInactive: false, readOnly: true }).memories
+      .filter(item => item.state === 'active');
     const byTopic = new Map();
     for (const item of active) {
       if (item.scopeKind === 'personal') {
@@ -247,6 +250,10 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
     if (!messageId) return;
     const row = database.prepare('SELECT message_id, scope_kind, scope_id, request_id FROM messages WHERE message_id = ?').get(messageId);
     if (!row) return;
+    if (row.scope_kind === 'desktop') {
+      database.prepare('UPDATE checkpoints SET invalidated = 1 WHERE session_id = ? AND invalidated = 0')
+        .run(row.scope_id);
+    }
     if (removeSource) {
       const targets = row.request_id
         ? database.prepare('SELECT message_id FROM messages WHERE scope_kind = ? AND scope_id = ? AND request_id = ?').all(row.scope_kind, row.scope_id, row.request_id)
@@ -333,6 +340,9 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
           database.prepare("DELETE FROM source_links WHERE derived_kind = 'memory' AND derived_id = ?").run(rowId);
           if (current.source_message_id) blockSource(database, current.source_message_id, draft.removeSource);
           if (nextSource && nextSource !== current.source_message_id) blockSource(database, nextSource, false);
+        }
+        if (['forget', 'update', 'disable'].includes(draft.action)) {
+          invalidateCheckpoints(database, current.scope_kind, current.scope_id);
         }
         if (draft.action === 'update' && draft.sourceMessageId) {
           database.prepare(`INSERT INTO source_links(derived_kind, derived_id, source_kind, source_id, source_version)
