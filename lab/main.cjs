@@ -805,6 +805,8 @@ const labAdmin = {
   },
 };
 
+// Both management hosts query window identity even when the workspace is unavailable.
+if (!cloneEnv.CLONES_ENABLED) register('clone-self', () => ({ isClone: false }));
 const cloneStack = cloneEnv.CLONES_ENABLED
   ? require('./clone-ipc.cjs').createCloneStack({
       cloneCtx,

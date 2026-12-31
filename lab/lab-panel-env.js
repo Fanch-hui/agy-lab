@@ -95,7 +95,7 @@
       new Option(txt('开启', 'On'), 'on'),
     );
     const cloneFeatureNote = el('div', { className: 'agy-lab-sub', style: { padding: '0 16px 10px' }, role: 'status', hidden: true });
-    const cloneFeatureCard = typeof api.cloneFeature === 'function'
+    const cloneFeatureCard = ui.mountClonesPanel && typeof api.cloneFeature === 'function'
       ? el('section', { className: 'agy-lab-card', hidden: true, dataset: { testid: 'agy-lab-clone-feature-card' } },
           el('div', { className: 'agy-lab-row agy-lab-field' },
             el('label', { htmlFor: 'agy-lab-clone-feature-select' },
@@ -503,7 +503,7 @@
           modelIdleStatus.hidden = false;
           modelIdleStatus.textContent = cleanError(e);
         }),
-        api.cloneFeature?.().then(renderCloneFeatureState, e => {
+        cloneFeatureCard && api.cloneFeature().then(renderCloneFeatureState, e => {
           if (destroyed || !cloneFeatureCard) return;
           cloneFeatureCard.hidden = false;
           cloneFeatureSelect.disabled = true;
@@ -529,7 +529,7 @@
     if (typeof api.onModelIdleChange === 'function') {
       modelIdleUnsubscribe = api.onModelIdleChange(state => renderModelIdleState(state));
     }
-    if (typeof api.onCloneFeatureChange === 'function') {
+    if (cloneFeatureCard && typeof api.onCloneFeatureChange === 'function') {
       cloneFeatureUnsubscribe = api.onCloneFeatureChange(state => renderCloneFeatureState(state));
     }
     void refresh();

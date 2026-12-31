@@ -14,20 +14,25 @@ const CLONE_SCRIPTS = [
   'lab-clone-badge.js',
 ];
 
+const { CLONES_ENABLED } = require('./clone-env.cjs');
 const SHARED_SCRIPTS = [
   'lab-panel-core.js',
+  'lab-panel-google.js',
+  'lab-panel-chatgpt.js',
+  'lab-panel-models.js',
+  'lab-panel-env.js',
+  'lab-panel-subagents.js',
+  'lab-panel-popover.js',
+  'lab-panel-compact-hint.js',
+];
+const WORKSPACE_SCRIPTS = [
   'lab-bot-history-state.js',
   'lab-bot-history.js',
   'lab-bot-usage-state.js',
   'lab-bot-usage.js',
   'lab-bot-memory.js',
   'lab-bot-inline.js',
-  'lab-panel-google.js',
   'lab-panel-clones.js',
-  'lab-panel-chatgpt.js',
-  'lab-panel-models.js',
-  'lab-panel-env.js',
-  'lab-panel-subagents.js',
   'lab-panel-bot-tasks.js',
   'lab-panel-bot.js',
   'lab-workspace-native-views.js',
@@ -36,15 +41,13 @@ const SHARED_SCRIPTS = [
   'lab-workspace-native-conversation.js',
   'lab-workspace-native.js',
   'lab-workspace-host.js',
-  'lab-panel-popover.js',
-  'lab-panel-compact-hint.js',
 ];
 
-function buildInjectionScript(assetsDir, { powertoolsEnabled = false, isClone = false } = {}) {
+function buildInjectionScript(assetsDir, { powertoolsEnabled = false, isClone = false, workspaceEnabled = CLONES_ENABLED } = {}) {
   const css = fs.readFileSync(path.join(assetsDir, 'lab-panel.css'), 'utf8');
-  const scripts = isClone
-    ? CLONE_SCRIPTS
-    : (powertoolsEnabled ? SHARED_SCRIPTS : [...SHARED_SCRIPTS, 'lab-standalone-host.js']);
+  const scripts = isClone ? CLONE_SCRIPTS : [...SHARED_SCRIPTS];
+  if (!isClone && workspaceEnabled) scripts.push(...WORKSPACE_SCRIPTS);
+  if (!isClone && !powertoolsEnabled) scripts.push('lab-standalone-host.js');
   const parts = [
     `(() => {
   if (typeof window === 'undefined' || window !== window.top) return;

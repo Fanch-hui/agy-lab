@@ -278,6 +278,9 @@ def patch_main(app_root, *, linux_desktop=False):
     const masterProfile = path.join(app.getPath("appData"), "AGY Lab");
     const argv = Array.isArray(process.argv) ? process.argv : [];
     const cloneArg = argv.find(arg => typeof arg === "string" && arg.startsWith("--agy-lab-clone="));
+    if (cloneArg && !require("./lab/clone-env.cjs").CLONES_ENABLED) {
+        throw new Error("Multi-window clones are disabled in this build.");
+    }
     const cloneId = cloneArg ? cloneArg.slice("--agy-lab-clone=".length) : "";
     if (cloneId && (cloneId === "master" || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(cloneId))) {
         throw new Error("Invalid clone id: " + cloneId);

@@ -80,14 +80,20 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   assert.match(css, /\.agy-overlay:has\(>\s*\[data-testid="model-quota-panel"\]\)/);
   assert.match(css, /max-height:\s*min\(calc\(var\(--available-height,\s*100dvh\)\s*-\s*8px\),\s*calc\(100dvh\s*-\s*24px\)\)/);
 
-  const standaloneBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: false });
+  for (const powertoolsEnabled of [true, false]) {
+    const release = buildInjectionScript(LAB_DIR, { powertoolsEnabled });
+    assert.doesNotMatch(release, /--- lab-(?:workspace-|bot-|panel-bot|panel-clones|clone-badge)/);
+    assert.match(release, /--- lab-panel-env.js/);
+    assert.match(release, /--- lab-panel-models.js/);
+  }
+  const standaloneBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: false, workspaceEnabled: true });
   assert.doesNotThrow(() => new vm.Script(standaloneBundle, { filename: 'lab-standalone-bundle.js' }));
   assert.match(standaloneBundle, /agy-lab-panel-style/);
   assert.match(standaloneBundle, /agy-lab-nav-trigger/);
   assert.match(standaloneBundle, /agy-lab-workspace-nav-trigger/);
   assert.match(standaloneBundle, /agy-lab-ui-ready/);
 
-  const powertoolsBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: true });
+  const powertoolsBundle = buildInjectionScript(LAB_DIR, { powertoolsEnabled: true, workspaceEnabled: true });
   assert.doesNotThrow(() => new vm.Script(powertoolsBundle, { filename: 'lab-powertools-bundle.js' }));
   assert.match(powertoolsBundle, /agy-lab-panel-style/);
   assert.match(powertoolsBundle, /agy-lab-workspace-nav-trigger/);

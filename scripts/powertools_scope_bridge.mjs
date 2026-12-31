@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import cloneEnv from '../lab/clone-env.cjs';
 import { injectBotConversation } from './powertools_bot_conversation.mjs';
 
 const PREFIX = /^\(function\(\)\{(?:'use strict'|"use strict");/;
@@ -355,7 +356,7 @@ export function injectScopeBridge(source) {
   if (!prefix || !suffix) return source;
   const bridge = bridgeCode(selectBindings(collectBindings(source, prefix[0].length, suffix.index)));
   let body = source.slice(0, suffix.index);
-  if (process.env.AGY_LAB_BOT_NATIVE_PREVIEW === '1') {
+  if (cloneEnv.CLONES_ENABLED && process.env.AGY_LAB_BOT_NATIVE_PREVIEW === '1') {
     try {
       body = injectBotConversation(body);
     } catch (error) {
