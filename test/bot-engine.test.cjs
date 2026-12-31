@@ -297,6 +297,9 @@ test('bot tools support focus_clone delegation and list_projects in desktop and 
 
 test('bot engine injects dispatch contextHint and persists compact toolTrace on assistant messages', async t => {
   const env = makeFakeCloud(t);
+  const projDir = path.join(env.dir, 'gemini', 'config', 'projects');
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, 'proj-a.json'), JSON.stringify({ id: 'proj-a', name: 'Alpha', path: '/work/alpha' }));
   const tools = createBotTools({
     masterDir: env.dir,
     cloneManager: env.cloneManager,
@@ -327,6 +330,9 @@ test('bot engine injects dispatch contextHint and persists compact toolTrace on 
     },
   });
   engine.setConfig({ connectionId: 'mock-conn' });
+  await assert.rejects(() => engine.sendMessage({ text: '坏项目', contextHint: { projectId: 'proj-missing' } }), /项目不存在或不可用/);
+  await assert.rejects(() => engine.sendMessage({ text: '坏目标', contextHint: { projectId: 'proj-a', targetCloneId: 'clone-missing' } }), /分身不存在或不可用/);
+  await assert.rejects(() => engine.sendMessage({ text: '坏路径', contextHint: { projectId: 'proj-a', workspacePath: '/etc' } }), /工作目录不属于已核验项目/);
   await engine.sendMessage({
     text: '帮我派发构建检查',
     contextHint: { targetCloneId: 'clone-2', projectId: 'proj-a', useWorktree: false },
@@ -338,6 +344,52 @@ test('bot engine injects dispatch contextHint and persists compact toolTrace on 
   assert.equal(assistantMsg.toolTrace[0].name, 'dispatch_task');
   assert.equal(assistantMsg.toolTrace[0].cloneId, 'clone-2');
   assert.ok(assistantMsg.toolTrace[0].conversationId);
+});
+
+test('project-bound sessions inject their verified project and block cross-project or workspace overrides', async t => {
+  const env = makeFakeCloud(t);
+  const projDir = path.join(env.dir, 'gemini', 'config', 'projects');
+  fs.mkdirSync(projDir, { recursive: true });
+  fs.writeFileSync(path.join(projDir, 'proj-a.json'), JSON.stringify({ id: 'proj-a', name: 'Alpha', path: env.dir }));
+  fs.writeFileSync(path.join(projDir, 'proj-b.json'), JSON.stringify({ id: 'proj-b', name: 'Beta', path: env.dir }));
+  const tools = createBotTools({
+    masterDir: env.dir, cloneManager: env.cloneManager, googleQuota: env.googleQuota,
+    conversationClient: env.conversationClient, workspaceGuard: createWorkspaceGuard(),
+  });
+  const executed = [];
+  tools.execute = async (name, args) => {
+    executed.push({ name, args: JSON.parse(JSON.stringify(args)) });
+    return { ok: true, jobId: 'job-1', status: 'queued', cloneId: name === 'dispatch_task' ? args.cloneId : undefined };
+  };
+  let call = 0;
+  const engine = createBotEngine({
+    masterDir: env.dir, botTools: tools,
+    listConnections: () => [{ id: 'mock-conn', displayName: 'Mock', model: 'mock-1' }],
+    resolveConnection: async id => ({ id, model: 'mock-1', baseUrl: 'https://example.test', apiKey: 'test' }),
+    generateFn: async ({ onChunk }) => {
+      call += 1;
+      if (call === 1) {
+        onChunk({ candidates: [{ content: { parts: [{ functionCall: {
+          name: 'dispatch_task',
+          args: { cloneId: 'clone-2', prompt: 'Build', projectId: 'proj-b', workspacePath: '/tmp/escape' },
+        } }] } }] });
+      } else {
+        onChunk({ candidates: [{ content: { parts: [{ text: '完成' }] } }] });
+      }
+    },
+  });
+  t.after(() => engine.close());
+  engine.setConfig({ connectionId: 'mock-conn' });
+  const created = engine.createSession('项目 A', { mode: 'project', projectId: 'proj-a' });
+  assert.equal(created.sessions.find(s => s.id === created.activeSessionId).projectName, 'Alpha');
+  await assert.rejects(() => engine.sendMessage({ text: '想跨项目', contextHint: { projectId: 'proj-b' } }), /已绑定项目/);
+  await assert.rejects(() => engine.sendMessage({ text: '想越界路径', contextHint: { workspacePath: '/tmp' } }), /不属于已核验项目/);
+  const done = await engine.sendMessage({ text: '守卫后派发' });
+  assert.equal(done.needsAuthorization, undefined);
+  assert.equal(executed[0].name, 'dispatch_task');
+  assert.equal(executed[0].args.projectId, 'proj-a', 'bound project overrides model-supplied project');
+  assert.equal(executed[0].args.workspacePath, undefined, 'unverified model workspace path is stripped');
+  assert.equal(executed[0].args.cloneId, 'clone-2');
 });
 
 test('bot tools manage clones and AGY Lab settings/models/accounts with remote scope restrictions', async t => {

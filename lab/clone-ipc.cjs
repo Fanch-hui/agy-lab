@@ -6,6 +6,8 @@ function createCloneStack({
   cloneCtx,
   register,
   broadcastUiEvent,
+  registerBot = null,
+  sendToBotEvent = null,
   cloneManager = null,
   cloneRuntime = null,
   googleQuota = null,
@@ -34,6 +36,7 @@ function createCloneStack({
   const { createBotTools } = require('./bot-tools.cjs');
   const { createBotEngine } = require('./bot-engine.cjs');
   const { createBotChannelManager } = require('./bot-channels.cjs');
+  const { createBotIpc } = require('./bot-ipc.cjs');
 
   const featureSupported = cloneEnv.supportsCloneCredHome(__dirname);
   let featureEnabled = Boolean(initialFeatureEnabled && featureSupported);
@@ -91,8 +94,11 @@ function createCloneStack({
   botEngine.startMonitor(15_000);
   void botChannels.startEnabledChannels().catch(() => {});
 
-  const offBotEvent = botEngine.onEvent(event => broadcastUiEvent('agy-lab:bot-event', event));
-  const offChannels = botChannels.onChange?.((state) => broadcastUiEvent('agy-lab:bot-channels-changed', state)) || null;
+  const botIpc = createBotIpc({
+    botEngine, botChannels, botTools,
+    registerBot: registerBot || ((name, fn) => register(name, (...args) => fn({ webContents: null }, ...args))),
+    broadcastUiEvent, sendToSender: sendToBotEvent,
+  });
 
   function featureState() {
     return { enabled: featureEnabled, supported: featureSupported };
@@ -159,50 +165,6 @@ function createCloneStack({
   registerCloneOnly('clone-dispatch-task', args => botTools.execute('dispatch_task', args || {}, { scope: 'desktop' }));
   registerCloneOnly('clone-job-action', args => botTools.scheduler.act(args));
   registerCloneOnly('clone-handoff-task', args => botTools.execute('handoff_task', args || {}, { scope: 'desktop' }));
-  register('bot-state', () => botEngine.getState());
-  register('bot-config', patch => botEngine.setConfig(patch || {}));
-  register('bot-send', ({ text, contextHint, sessionId, requestId } = {}) => botEngine.sendMessage({
-    text, channel: 'desktop', senderId: 'local', contextHint: contextHint || null,
-    sessionId: sessionId === undefined ? null : sessionId,
-    requestId: requestId || null,
-  }));
-  register('bot-abort', (...args) => botEngine.abort(args.length ? args[0] : undefined));
-  register('bot-clear', sessionId => botEngine.clearHistory(sessionId === undefined ? null : sessionId));
-  register('bot-new-session', input => {
-    if (input && typeof input === 'object') return botEngine.createSession(input.title || '', input);
-    return botEngine.createSession(input || '');
-  });
-  register('bot-switch-session', sessionId => botEngine.switchSession(sessionId));
-  register('bot-delete-session', (sessionId, options) => botEngine.deleteSession(sessionId, options || {}));
-  register('bot-dismiss-events', ids => botEngine.dismissEvents(ids || null));
-  const structuredMemory = fn => input => {
-    try {
-      const result = fn(input || {});
-      return result && typeof result === 'object' ? { ...result, ok: result.ok !== false } : { ok: true, result };
-    } catch (error) {
-      return {
-        ok: false, code: error?.code || '', error: error?.message || String(error),
-        current: error?.details?.current || null,
-      };
-    }
-  };
-  register('bot-memory-list', input => {
-    try { return { ok: true, ...botEngine.memoryList(input || {}) }; }
-    catch (error) { return { ok: false, code: error?.code || '', error: error?.message || String(error) }; }
-  });
-  register('bot-memory-prepare', structuredMemory(input => botEngine.memoryPrepare(input)));
-  register('bot-memory-commit', structuredMemory(input => botEngine.memoryCommit(input)));
-  register('bot-memory-forget', structuredMemory(input => botEngine.memoryForget(input)));
-  register('bot-history-upgrade', () => botEngine.upgradeHistory());
-  register('bot-history-page', (sessionId, beforeSeq, limit) =>
-    botEngine.historyPage(sessionId, { beforeSeq, limit }));
-  register('bot-history-search', input => botEngine.searchHistory(input || {}));
-  register('bot-context-preview', input => botEngine.contextPreview(input || {}));
-  register('bot-channels-state', () => ({ channels: botChannels.getState(), audit: botChannels.readAuditLog(20) }));
-  register('bot-channel-save', (type, patch) => botChannels.saveChannel(type, patch || {}));
-  register('bot-channel-toggle', (type, enabled) => botChannels.toggleChannel(type, enabled));
-  register('bot-channel-test', type => botChannels.testChannel(type));
-  register('bot-audit-log', (limit = 50) => botChannels.readAuditLog(limit));
 
   return {
     botEngine,
@@ -212,8 +174,7 @@ function createCloneStack({
     setFeatureEnabled,
     async dispose() {
       featureEnabled = false;
-      offBotEvent?.();
-      offChannels?.();
+      botIpc.dispose();
       botEngine.stopMonitor();
       botEngine.close?.();
       await botChannels.dispose?.();

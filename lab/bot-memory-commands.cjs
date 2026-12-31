@@ -19,12 +19,18 @@ function parseRemember(args, text) {
     ? text.replace(/^记住(?:[：:，,\s]+|$)/, '').trim()
     : String(args || '').trim();
   let confirmReplace = false;
+  let expectedVersion = null;
   for (const flag of ['--replace', '-r']) {
     if (rest === flag || rest.startsWith(`${flag} `)) {
       confirmReplace = true;
       rest = rest.slice(flag.length).trim();
       break;
     }
+  }
+  const versionMatch = rest.match(/^--version(?:=|\s+)(\d+)(?:\s+|$)/);
+  if (versionMatch) {
+    expectedVersion = Number(versionMatch[1]);
+    rest = rest.slice(versionMatch[0].length).trim();
   }
   let explicitScope = null;
   const scopeMatch = rest.match(/^(personal|个人|project|项目)\s+/i);
@@ -41,7 +47,7 @@ function parseRemember(args, text) {
   } else {
     topicKey = makeDerivedTopic(rest);
   }
-  return { natural, confirmReplace, explicitScope, topicKey, content };
+  return { natural, confirmReplace, expectedVersion, explicitScope, topicKey, content };
 }
 
 function parseForget(args) {
@@ -72,6 +78,7 @@ function runMemoryCommand({
   const cmd = rawCmd.toLowerCase();
   const args = restParts.join(' ');
   const currentKind = session.mode === 'projectOnly' || session.projectId ? 'project' : 'personal';
+  const projectOnly = session.mode === 'projectOnly';
   const projectLabel = session.projectName || session.projectId || '';
   const defaultScope = currentKind === 'project' && session.projectId
     ? { scopeKind: 'project', projectId: session.projectId }
@@ -79,7 +86,8 @@ function runMemoryCommand({
   try {
     if (cmd === '/memory') {
       const listed = memoryService.list({ projectId: session.projectId || null });
-      const active = listed.memories.filter(item => item.state !== 'forgotten').sort((a, b) => {
+      const active = listed.memories.filter(item => item.state !== 'forgotten'
+        && (!projectOnly || item.scopeKind === 'project')).sort((a, b) => {
         const ap = a.scopeKind === 'project' && a.scopeId === session.projectId ? 0 : 1;
         const bp = b.scopeKind === 'project' && b.scopeId === session.projectId ? 0 : 1;
         return ap - bp || b.updatedAt.localeCompare(a.updatedAt);
@@ -98,7 +106,10 @@ function runMemoryCommand({
       if (parsed.natural && MIXED_ACTION_RE.test(clean)) {
         return { reply: '这句话同时包含记忆和操作指令。为避免误操作，请分开说明；记忆可单独发送“记住：…”或 `/remember <主题> = <内容>`。' };
       }
-      if (!parsed.content) return { reply: '用法：`/remember [personal|project] [--replace] <主题> = <内容>`，或直接说“记住：内容”（会先要求确认）。' };
+      if (!parsed.content) return { reply: '用法：`/remember [personal|project] [--replace --version <版本>] <主题> = <内容>`，或直接说“记住：内容”（会先要求确认）。' };
+      if (projectOnly && parsed.explicitScope === 'personal') {
+        return { reply: '项目专属对话不读取个人偏好，也不能在此保存个人记忆；请新建普通项目对话或全局对话。' };
+      }
       const scope = parsed.explicitScope === 'personal'
         ? { scopeKind: 'personal' }
         : parsed.explicitScope === 'project'
@@ -107,7 +118,7 @@ function runMemoryCommand({
       if (!scope) return { reply: '当前对话未绑定项目，无法保存项目记忆。请先新建项目对话，或使用 `personal` 保存为个人偏好。' };
       const prepared = memoryService.prepare({
         windowKey, ...scope, topicKey: parsed.topicKey, content: parsed.content,
-        confirmReplace: parsed.confirmReplace,
+        confirmReplace: parsed.confirmReplace, expectedVersion: parsed.expectedVersion,
       });
       if (prepared.status === 'unchanged') {
         return { reply: `这个范围已有相同记忆：${prepared.memory.id} · ${prepared.memory.topicKey}（v${prepared.memory.version}），无需重复保存。` };
@@ -135,6 +146,7 @@ function runMemoryCommand({
       const listed = memoryService.list({ projectId: session.projectId || null });
       const target = parsed.target.toLowerCase();
       const matches = listed.memories.filter(item => item.state !== 'forgotten'
+        && (!projectOnly || item.scopeKind === 'project')
         && (item.id.toLowerCase() === target || item.topicKey.toLowerCase() === target));
       if (!matches.length) return { reply: `未在当前范围找到记忆：${parsed.target}。可用 /memory 查看。` };
       if (matches.length > 1) {
@@ -153,7 +165,7 @@ function runMemoryCommand({
   } catch (error) {
     if (error?.code === 'MEMORY_CONFLICT' && error?.details?.current) {
       const current = error.details.current;
-      return { reply: `相同范围已有同一主题的不同记忆：\n- 现有（${current.id} v${current.version}）：${current.content}\n如确认替换，请发送 \`/remember --replace ${current.topicKey} = <新内容>\`，或到 Bot 设置中查看差异后确认。` };
+      return { reply: `相同范围已有同一主题的不同记忆：\n- 现有（${current.id} v${current.version}）：${current.content}\n如确认替换，请发送 \`/remember --replace --version ${current.version} ${current.topicKey} = <新内容>\`，或到 Bot 设置中查看差异后确认。` };
     }
     if (error?.code === 'MEMORY_STORE_UNAVAILABLE') {
       return { reply: '本地记忆库尚未启用。请先在 Bot 设置中确认并升级历史库，再使用长期记忆。' };

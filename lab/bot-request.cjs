@@ -53,9 +53,12 @@ function createDesktopRequestTracker() {
     return true;
   }
 
-  function abort(target = undefined) {
+  function abort(target = undefined, windowKey = undefined) {
     const current = active;
     if (!current) return { aborted: false };
+    if (windowKey !== undefined && current.windowKey !== String(windowKey || 'default')) {
+      return { aborted: false };
+    }
     if (target !== undefined) {
       if (!target || typeof target !== 'object'
         || typeof target.requestId !== 'string' || !target.requestId

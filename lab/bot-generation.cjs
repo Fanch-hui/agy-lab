@@ -16,9 +16,10 @@ function stoppedReply(text) {
 function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
   async function runToolRounds({
     connection, clean, ctx, signal, onDelta, priorMessages, hint, memoryEntries, isolated, cache,
-    maxToolRounds, updateRequest, emitChat, recordUsage, systemInstruction,
+    maxToolRounds, updateRequest, emitChat, recordUsage, systemInstruction, validateBeforeRound,
   }) {
     const declarations = ctx.temporary ? [] : botTools.getDeclarations(ctx.scope);
+    const allowedTools = new Set(declarations.map(item => item.name));
     const systemText = `${systemInstruction}${ctx.temporary ? '\n临时对话：仅进行普通问答，不调用工具、不派发持久任务。' : ''}`;
     const built = assembleMessageList({
       priorMessages: isolated ? [] : priorMessages, currentText: clean,
@@ -32,6 +33,10 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
 
     for (let round = 0; round < maxToolRounds; round++) {
       if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
+      if (round > 0) {
+        await validateBeforeRound?.();
+        if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
+      }
       const fitted = fitContents(contents, budget);
       contents = fitted.contents;
       if (fitted.overBudget) {
@@ -102,12 +107,18 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
       const resultParts = [];
       for (const call of fnCalls) {
         if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
+        await validateBeforeRound?.();
+        if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
         if (call.name === 'dispatch_task' && hint) {
-          if (hint.projectId) call.args.projectId = hint.projectId;
+          if (hint.projectId) {
+            call.args.projectId = hint.projectId;
+            if (hint.workspacePath) call.args.workspacePath = hint.workspacePath;
+            else delete call.args.workspacePath;
+          }
           if (hint.targetCloneId) call.args.cloneId = hint.targetCloneId;
           if (hint.useWorktree) call.args.useWorktree = true;
           if (hint.check) call.args.check = hint.check;
-          call.args.autoHandoff = hint.autoHandoff === true;
+          if (hint.autoHandoff !== undefined) call.args.autoHandoff = hint.autoHandoff === true;
           if (hint.dependsOn?.length) call.args.dependsOn = [...new Set([...hint.dependsOn, ...(call.args.dependsOn || [])])];
         }
         const toolCallId = ++ctx.toolSeq;
@@ -117,6 +128,9 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
         let result;
         let ok = true;
         try {
+          if (!allowedTools.has(call.name)) {
+            throw new Error(`该工具在当前请求中未声明或不可用：${call.name}`);
+          }
           if (call.name === 'read_tool_result') {
             result = toolResultStore.read(call.args, { ownerKey: ctx.ownerKey, requestId: ctx.requestId });
           } else {

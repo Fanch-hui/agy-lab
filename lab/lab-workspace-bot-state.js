@@ -43,6 +43,8 @@
     let frame = null;
     let snapshot = null;
     const terminated = new Map();
+    let authorization = null;
+    const localReceipts = new Map();
 
     const schedule = () => {
       if (disposed || frame) return;
@@ -82,6 +84,16 @@
         errorSessionId,
         restoreDraft: restore,
         draft: getDraft(sid),
+        authorization: authorization && authorization.sessionId === sid ? {
+          ...authorization,
+          recipient: authorization.recipient ? { ...authorization.recipient } : null,
+          scope: authorization.scope ? { ...authorization.scope } : null,
+          options: Array.isArray(authorization.options) ? authorization.options.slice() : ['once', 'session', 'cancel'],
+        } : null,
+        localReceipts: (localReceipts.get(sid) || []).map(item => {
+          const { memoryDraft, ...rest } = item;
+          return { ...rest, ...(memoryDraft ? { memoryDraft: { ...memoryDraft } } : {}) };
+        }),
       };
     };
 
@@ -106,6 +118,12 @@
       if (hasRev && rev < baseRev) return false;
       base = next;
       if (hasRev) watermark = Math.max(watermark, rev);
+      if (Array.isArray(next.sessions)) {
+        const alive = new Set(next.sessions.map(session => session.id));
+        for (const sessionId of [...localReceipts.keys()]) {
+          if (!alive.has(sessionId)) localReceipts.delete(sessionId);
+        }
+      }
       if (Array.isArray(next.events)) {
         for (const ev of next.events) {
           if (alertOnly(ev) && !alerts.some(old => old?.id === ev.id)) alerts.push(ev);
@@ -282,6 +300,50 @@
       offEvent = null;
     }
 
+    async function applySendResult(req, clean, result) {
+      if (disposed) return;
+      if (result?.needsAuthorization) {
+        if (current !== req) return;
+        current = null;
+        authorization = {
+          requestId: result.requestId || req.requestId,
+          sessionId: req.sessionId,
+          text: clean,
+          challenge: result.challenge,
+          recipient: result.recipient || null,
+          scope: result.scope || null,
+          message: result.message || '',
+          options: result.options || ['once', 'session', 'cancel'],
+        };
+        if (!getDraft(req.sessionId)) restoreDraft(req.requestId, req.sessionId, '', clean);
+        schedule();
+        return;
+      }
+      if (result?.cancelled) {
+        if (current === req) current = null;
+        schedule();
+        return;
+      }
+      if (current === req) current = null;
+      if (result?.localOnly) {
+        const list = localReceipts.get(req.sessionId) || [];
+        list.push({
+          id: `local-u-${req.requestId}`, requestId: req.requestId, role: 'user', text: clean, localOnly: true, localState: 'done',
+        }, {
+          id: `local-a-${req.requestId}`, requestId: req.requestId, role: 'assistant', text: String(result.reply || ''),
+          localOnly: true, localState: result.memoryDraft ? 'confirm-memory' : 'done',
+          ...(result.memoryDraft ? { memoryDraft: { ...result.memoryDraft } } : {}),
+        });
+        while (list.length > 30) list.shift();
+        localReceipts.set(req.sessionId, list);
+        if (getDraft(req.sessionId) === clean) setDraft(req.sessionId, '');
+        schedule();
+        return;
+      }
+      await refresh();
+      schedule();
+    }
+
     function send(text, { sessionId = null, requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` } = {}) {
       const clean = String(text || '').trim();
       if (!clean) return { ok: false, error: '消息不能为空。' };
@@ -294,6 +356,7 @@
         requestId, sessionId: sid, userText: clean, partial: '', liveStep: null,
         toolTrace: [], status: 'connecting', confirmed: false,
       };
+      authorization = null;
       current = req;
       errorMsg = '';
       errorSessionId = '';
@@ -304,8 +367,7 @@
           const result = await api.botSend(clean, undefined, { sessionId: sid, requestId });
           if (disposed || terminated.has(requestId) || current !== req) return;
           if (result?.aborted) errorMsg = '';
-          current = null;
-          await refresh();
+          await applySendResult(req, clean, result);
         } catch (error) {
           if (disposed || terminated.has(requestId) || current !== req) return;
           current = null;
@@ -313,10 +375,84 @@
           errorSessionId = sid;
           restoreDraft(requestId, sid, errorMsg, clean);
           await refresh();
+          schedule();
         }
-        schedule();
       })();
       return { ok: true, requestId };
+    }
+
+    function confirmAuthorization(choice) {
+      if (disposed || !authorization) return { ok: false, error: '没有待确认的发送授权。' };
+      const auth = authorization;
+      if (choice !== 'once' && choice !== 'session') {
+        authorization = null;
+        schedule();
+        return { ok: true, cancelled: true };
+      }
+      if (current) return { ok: false, error: '当前有生成中的回复，请等待完成或先停止。' };
+      authorization = null;
+      const req = {
+        requestId: auth.requestId, sessionId: auth.sessionId, userText: auth.text,
+        partial: '', liveStep: null, toolTrace: [], status: 'connecting', confirmed: false,
+      };
+      current = req;
+      errorMsg = '';
+      errorSessionId = '';
+      flush();
+      void (async () => {
+        try {
+          const result = await api.botSend(auth.text, undefined, {
+            sessionId: auth.sessionId, requestId: auth.requestId,
+            recipientChallenge: auth.challenge, recipientChoice: choice,
+          });
+          if (disposed || terminated.has(auth.requestId) || current !== req) return;
+          if (getDraft(auth.sessionId) === auth.text) setDraft(auth.sessionId, '');
+          await applySendResult(req, auth.text, result);
+        } catch (error) {
+          if (disposed || terminated.has(auth.requestId) || current !== req) return;
+          current = null;
+          errorMsg = cleanError(error);
+          errorSessionId = auth.sessionId;
+          restoreDraft(auth.requestId, auth.sessionId, errorMsg, auth.text);
+          await refresh();
+          schedule();
+        }
+      })();
+      return { ok: true };
+    }
+
+    function dismissReceipt(sessionId, id) {
+      const list = localReceipts.get(sessionId);
+      if (!list) return;
+      localReceipts.set(sessionId, list.filter(item => item.id !== id && item.requestId !== id));
+      schedule();
+    }
+
+    async function resolveMemoryDraft(sessionId, draftId, accept) {
+      const list = localReceipts.get(sessionId) || [];
+      const item = list.find(entry => entry.memoryDraft?.draftId === draftId);
+      if (!item || item.localState === 'busy') return { ok: false };
+      item.localState = 'busy';
+      schedule();
+      try {
+        if (accept) {
+          const res = await api.botMemoryCommit({ draftId, operationId: `ui-memory-${draftId}-${Date.now()}` });
+          if (!res?.ok) throw new Error(res?.error || '保存记忆失败。');
+          item.text += '\n已确认保存到长期记忆，下一轮生效。';
+        } else {
+          item.text += '\n已取消保存，未写入长期记忆。';
+        }
+        item.memoryDraft = null;
+        item.localState = 'done';
+        item.error = '';
+        return { ok: true };
+      } catch (error) {
+        item.localState = 'confirm-memory';
+        item.error = cleanError(error);
+        return { ok: false, error: item.error };
+      } finally {
+        schedule();
+      }
     }
 
     async function stop() {
@@ -365,20 +501,24 @@
       start, dispose, flush, refresh,
       replaceState: next => { if (acceptBase(next) && !current) { errorMsg = ''; errorSessionId = ''; } flush(); },
       getSnapshot: () => snapshot || (snapshot = buildSnapshot()),
-      send, stop,
+      send, stop, confirmAuthorization, dismissReceipt, resolveMemoryDraft,
       setDraft: (sid, text) => { setDraft(sid, text); },
       getDraft,
       clearCurrent: () => mutate(async () => {
         const sid = base.activeSessionId || '';
         const next = await api.botClear(sid);
         setDraft(sid, '');
+        localReceipts.delete(sid);
+        if (authorization?.sessionId === sid) authorization = null;
         return next;
       }),
-      newSession: () => mutate(() => api.botNewSession?.()),
+      newSession: options => mutate(() => api.botNewSession?.(options || undefined)),
       switchSession: id => mutate(() => api.botSwitchSession?.(id)),
-      deleteSession: id => mutate(async () => {
-        const next = await api.botDeleteSession?.(id);
+      deleteSession: (id, options = {}) => mutate(async () => {
+        const next = await api.botDeleteSession?.(id, options);
         setDraft(id, '');
+        localReceipts.delete(id);
+        if (authorization?.sessionId === id) authorization = null;
         return next;
       }),
       updateConfig: patch => mutate(() => api.botConfig(patch)),

@@ -79,7 +79,8 @@ function createTelegramAdapter({
       const senderId = String(msg.from?.id ?? '');
       const chatId = String(msg.chat?.id ?? '');
       if (!senderId) continue;
-      try { await onMessage?.({ senderId, chatId, text: msg.text.trim() }); } catch { /* isolated */ }
+      const topicId = msg.message_thread_id != null ? String(msg.message_thread_id) : '';
+      try { await onMessage?.({ senderId, chatId, text: msg.text.trim(), ...(topicId ? { topicId } : {}) }); } catch { /* isolated */ }
     }
     return updates;
   }

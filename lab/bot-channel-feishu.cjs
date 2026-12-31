@@ -180,7 +180,8 @@ function createFeishuAdapter({
           text = String(parsed?.text || '').replace(/@_user_\d+\s*/g, '').trim();
         } catch { /* non-text or empty */ }
         if (text && senderId) {
-          try { await onMessage?.({ senderId, chatId, text }); } catch { /* isolated */ }
+          const topicId = String(event.message?.thread_id || event.message?.root_id || '');
+          try { await onMessage?.({ senderId, chatId, text, ...(topicId ? { topicId } : {}) }); } catch { /* isolated */ }
         }
       }
       sendHttpJson(res, 200, { code: 0 });

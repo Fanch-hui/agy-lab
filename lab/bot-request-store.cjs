@@ -28,7 +28,7 @@ function createBotRequestStore({ historyStore } = {}) {
     const store = historyStore.getCurrentStore();
     return insertMessageRow(db, message, {
       activeSessionId: () => store.getActiveSessionId?.() || '',
-      findSession: id => (store.sessionInfo ? Boolean(store.sessionInfo(id)) : Boolean(store.hasSession?.(id))),
+      findSession: id => store.sessionInfo?.(id) || (store.hasSession?.(id) ? { id } : null),
     });
   }
 
@@ -123,6 +123,10 @@ function createBotRequestStore({ historyStore } = {}) {
           });
         }
         if (failUserMessageId) db.prepare('UPDATE messages SET status = ? WHERE message_id = ?').run(status === 'aborted' ? 'aborted' : 'failed', failUserMessageId);
+        if (status === 'aborted' || status === 'error') {
+          db.prepare(`UPDATE messages SET status = ? WHERE scope_kind = 'desktop' AND scope_id = ? AND request_id = ?
+            AND role = 'user' AND status = 'complete'`).run(status === 'aborted' ? 'aborted' : 'failed', String(scopeId), String(requestId));
+        }
         const stamp = new Date().toISOString();
         db.prepare(`UPDATE requests SET status = ?, ended_at = ?, error = ?, assistant_message_id = ?
           WHERE request_id = ? AND scope_kind = ? AND scope_id = ? AND status = 'running'`).run(
@@ -148,6 +152,15 @@ function createBotRequestStore({ historyStore } = {}) {
     saved.request.endedAt = new Date().toISOString();
     saved.request.error = String(error || '').slice(0, 300);
     saved.request.assistantMessageId = inserted?.messageId || null;
+    if (status === 'aborted' || status === 'error') {
+      const msgs = historyStore.getDesktopMessages(scopeId);
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].requestId === requestId && msgs[i].role === 'user' && msgs[i].status === 'complete') {
+          msgs[i].status = status === 'aborted' ? 'aborted' : 'failed';
+          break;
+        }
+      }
+    }
     return { completed: true, request: { ...saved.request }, assistantMessage: inserted };
   }
 

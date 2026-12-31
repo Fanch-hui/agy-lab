@@ -76,7 +76,7 @@ test('project and personal memories enter real model requests in scope, with pro
     assert.match(text, /已确认的长期记忆/);
     assert.match(text, /本项目用英文回答/);
     assert.match(text, /本项目回归用分身三/);
-    assert.match(text, /用户当前问题：\n继续回归/);
+    assert.match(text, /用户当前问题：\n(?:\[调度偏好: 项目=proj-a\]\n)?继续回归/);
     assert.equal(text.includes('用中文回答我'), false);
     assert.equal(text.includes('项目 B 用分身六'), false);
 

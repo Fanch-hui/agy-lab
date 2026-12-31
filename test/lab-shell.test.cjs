@@ -46,6 +46,7 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
   for (const name of [
     'lab-panel-core.js',
     'lab-bot-memory.js',
+    'lab-bot-inline.js',
     'lab-clone-badge.js',
     'lab-panel-google.js',
     'lab-panel-clones.js',

@@ -50,6 +50,9 @@
     let channels = { channels: { telegram: {}, feishu: {} }, audit: [] };
     let tasksMount = null;
     let memoryMount = null;
+    let pendingAuth = null;
+    let deleteConfirm = null;
+    const localReceipts = new Map();
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack agy-lab-bot-root', dataset: { testid: 'agy-lab-bot-section' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
@@ -70,8 +73,15 @@
     modelMenu.element.dataset.testid = 'agy-lab-bot-model-menu';
 
     const clearBtn = btn(icon(TRASH_ICON, 14), () => {
-      void api.botClear(state.activeSessionId).then(next => { if (next) state = next; else state.messages = []; renderChat(); })
-        .catch(error => { statusEl.textContent = cleanError(error); });
+      const sid = state.activeSessionId || '';
+      void api.botClear(sid).then(next => {
+        if (next) state = next; else state.messages = [];
+        localReceipts.delete(sid);
+        if (pendingAuth?.sessionId === sid) pendingAuth = null;
+        if (deleteConfirm?.sessionId === sid) deleteConfirm = null;
+        renderChat();
+        renderInline();
+      }).catch(error => { statusEl.textContent = cleanError(error); });
     }, 'ghost icon', {
       title: txt('清空对话', 'Clear conversation'),
       'aria-label': txt('清空对话', 'Clear conversation'),
@@ -104,22 +114,33 @@
     const deleteSessionBtn = btn(icon(TRASH_ICON, 14), () => {
       if (sending) return;
       const target = state.activeSessionId || 'default';
-      void Promise.resolve(api.botDeleteSession?.(target))
-        .then(next => { if (next) { state = next; renderViews(); } })
-        .catch(error => { statusEl.textContent = cleanError(error); });
+      const session = (state.sessions || []).find(item => item.id === target);
+      deleteConfirm = { sessionId: target, title: session?.title || txt('新对话', 'New chat') };
+      renderInline();
     }, 'ghost icon', {
       title: txt('删除对话', 'Delete conversation'),
       'aria-label': txt('删除对话', 'Delete conversation'),
       hidden: true,
       dataset: { testid: 'agy-lab-bot-session-delete' },
     });
+    const newTempBtn = btn(txt('临时', 'Temp'), () => {
+      if (sending) return;
+      void Promise.resolve(api.botNewSession?.({ temporary: true }))
+        .then(next => { if (next) { state = next; renderViews(); } })
+        .catch(error => { statusEl.textContent = cleanError(error); });
+    }, 'ghost', {
+      title: txt('临时对话（不保存到历史）', 'Temporary chat (not saved)'),
+      'aria-label': txt('临时对话', 'Temporary chat'),
+      dataset: { testid: 'agy-lab-bot-new-temp' },
+    });
     const sessionBar = el('div', { className: 'agy-lab-bot-session-bar' },
-      sessionMenu.element, newSessionBtn, deleteSessionBtn);
+      sessionMenu.element, newSessionBtn, newTempBtn, deleteSessionBtn);
 
     const alertEl = el('div', { className: 'agy-lab-bot-alerts', hidden: true, role: 'status', dataset: { testid: 'agy-lab-bot-alerts' } });
     const feedEl = el('div', { className: 'agy-lab-bot-feed', dataset: { testid: 'agy-lab-bot-feed' } });
     const feedScroll = el('div', { className: 'agy-lab-bot-scroll-stage' }, feedEl);
     const progressEl = el('div', { className: 'agy-lab-bot-progress', hidden: true, dataset: { testid: 'agy-lab-bot-progress' } });
+    const inlineHost = el('div', { className: 'agy-lab-bot-inline-host', dataset: { testid: 'agy-lab-bot-inline-host' } });
 
     const inputEl = el('textarea', {
       rows: 1,
@@ -191,7 +212,7 @@
         }, label))));
 
     const composerDock = el('div', { className: 'agy-lab-bot-dock' },
-      el('div', { className: 'agy-lab-bot-dock-inner' }, progressEl, composerCard));
+      el('div', { className: 'agy-lab-bot-dock-inner' }, progressEl, inlineHost, composerCard));
     const chatView = el('div', { className: 'agy-lab-bot-view agy-lab-bot-console' }, sessionBar, alertEl, feedScroll, composerDock);
 
     // Settings view (Automation + collapsible Telegram/Feishu channels)
@@ -302,6 +323,91 @@
         label: s.title || txt('新对话', 'New chat'),
       })));
       deleteSessionBtn.hidden = sessions.length <= 1;
+    }
+
+    function renderInline() {
+      if (destroyed) return;
+      const sid = state.activeSessionId || '';
+      const auth = pendingAuth && pendingAuth.sessionId === sid ? pendingAuth : null;
+      const panel = typeof ui.buildBotInlinePanel === 'function' && (auth || deleteConfirm || state.temporary || (localReceipts.get(sid) || []).length)
+        ? ui.buildBotInlinePanel({
+            authorization: auth,
+            receipts: auth ? [] : (localReceipts.get(sid) || []),
+            temporary: Boolean(state.temporary),
+            deleteConfirm: deleteConfirm && deleteConfirm.sessionId === sid ? deleteConfirm : null,
+            txt,
+            onAuth: choice => {
+              const current = pendingAuth;
+              if (!current) return;
+              pendingAuth = null;
+              renderInline();
+              if (choice === 'once' || choice === 'session') {
+                void submitSend(current.text, {
+                  requestId: current.requestId, recipientChallenge: current.challenge,
+                  recipientChoice: choice, fromAuth: true,
+                });
+              }
+            },
+            onMemoryResolve: (draftId, accept) => {
+              const list = localReceipts.get(sid) || [];
+              const item = list.find(entry => entry.memoryDraft?.draftId === draftId);
+              if (!item) return;
+              item.localState = 'busy';
+              renderInline();
+              const restore = message => {
+                item.localState = 'confirm-memory';
+                item.error = cleanError(message);
+                renderInline();
+              };
+              if (!accept) {
+                item.memoryDraft = null; item.localState = 'done'; item.error = '';
+                item.text = `${item.text}\n${txt('已取消保存，未写入长期记忆。', 'Cancelled; not saved.')}`;
+                renderInline();
+                return;
+              }
+              void Promise.resolve(api.botMemoryCommit?.({ draftId, operationId: `ui-memory-${draftId}-${Date.now()}` }))
+                .then(result => {
+                  if (!result?.ok) throw new Error(result?.error || '保存记忆失败。');
+                  item.memoryDraft = null; item.localState = 'done'; item.error = '';
+                  item.text = `${item.text}\n${txt('已确认保存到长期记忆，下一轮生效。', 'Memory saved; active next turn.')}`;
+                  renderInline();
+                })
+                .catch(restore);
+            },
+            onDismissReceipt: requestId => {
+              const list = localReceipts.get(sid) || [];
+              localReceipts.set(sid, list.filter(entry => entry.requestId !== requestId && entry.id !== requestId));
+              renderInline();
+            },
+            onDeleteConfirm: removeMemories => {
+              const target = deleteConfirm?.sessionId;
+              deleteConfirm = null;
+              if (!target) { renderInline(); return; }
+              void Promise.resolve(api.botDeleteSession?.(target, { removeMemories: Boolean(removeMemories) }))
+                .then(next => {
+                  localReceipts.delete(target);
+                  if (pendingAuth?.sessionId === target) pendingAuth = null;
+                  if (next) state = next;
+                  renderViews();
+                })
+                .catch(error => { statusEl.textContent = cleanError(error); renderInline(); });
+            },
+            onDeleteCancel: () => { deleteConfirm = null; renderInline(); },
+            onEndTemporary: () => {
+              const target = state.activeSessionId || '';
+              if (!target) return;
+              void Promise.resolve(api.botDeleteSession?.(target))
+                .then(next => {
+                  localReceipts.delete(target);
+                  if (pendingAuth?.sessionId === target) pendingAuth = null;
+                  if (next && next.activeSessionId) { state = next; renderViews(); return null; }
+                  return api.botNewSession?.().then(created => { if (created) { state = created; renderViews(); } });
+                })
+                .catch(error => { statusEl.textContent = cleanError(error); });
+            },
+          })
+        : null;
+      inlineHost.replaceChildren(...(panel ? [panel] : []));
     }
 
     function renderAlerts() {
@@ -499,7 +605,7 @@
       if (view === 'tasks') mountTasksIfNeeded();
       else unmountTasks();
       if (view === 'settings') { mountMemoryIfNeeded(); memoryMount?.refresh?.(); void refreshChannels(); }
-      if (view === 'chat') { renderModelMenu(); renderChat(); }
+      if (view === 'chat') { renderModelMenu(); renderChat(); renderInline(); }
     }
 
     function switchView(next) {
@@ -516,62 +622,107 @@
       } catch { /* ignore */ }
     }
 
-    async function handleSend() {
+    async function submitSend(text, extra = {}) {
       if (sending || destroyed) return;
-      const text = inputEl.value.trim();
-      if (!text) return;
-      const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      const requestId = extra.requestId || `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const sessionId = state.activeSessionId || '';
       activeRequestId = requestId;
       sending = true;
-      pendingUserText = text;
+      pendingUserText = clean;
       streamingText = '';
       statusEl.textContent = txt('处理中…', 'Working…');
-      inputEl.value = '';
-      resizeInput();
+      if (!extra.fromAuth) { inputEl.value = ''; resizeInput(); }
       setProgress(null);
+      pendingAuth = null;
       renderChat();
+      renderInline();
+      const clearSentInput = () => {
+        if (inputEl.value.trim() === clean) { inputEl.value = ''; resizeInput(); }
+      };
       try {
-        const result = await api.botSend(text, undefined, {
+        const result = await api.botSend(clean, undefined, {
           ...(sessionId ? { sessionId } : {}),
           requestId,
+          ...(extra.recipientChallenge ? { recipientChallenge: extra.recipientChallenge } : {}),
+          ...(extra.recipientChoice ? { recipientChoice: extra.recipientChoice } : {}),
         });
+        if (destroyed) return;
+        if (result?.needsAuthorization) {
+          pendingAuth = { ...result, sessionId: result.sessionId || sessionId, text: clean };
+          if (!inputEl.value.trim()) { inputEl.value = clean; resizeInput(); }
+          statusEl.textContent = '';
+          return;
+        }
+        if (result?.cancelled) {
+          statusEl.textContent = '';
+          return;
+        }
+        if (result?.localOnly) {
+          const sid = sessionId || state.activeSessionId || '';
+          const list = localReceipts.get(sid) || [];
+          list.push({
+            id: `local-u-${requestId}`, requestId, role: 'user', text: clean, localOnly: true, localState: 'done',
+          }, {
+            id: `local-a-${requestId}`, requestId, role: 'assistant', text: String(result.reply || ''),
+            localOnly: true, localState: result.memoryDraft ? 'confirm-memory' : 'done',
+            ...(result.memoryDraft ? { memoryDraft: result.memoryDraft } : {}),
+          });
+          while (list.length > 30) list.shift();
+          localReceipts.set(sid, list);
+          clearSentInput();
+          statusEl.textContent = '';
+          return;
+        }
+        clearSentInput();
         const now = new Date().toISOString();
         const sessions = Array.isArray(state.sessions)
           ? state.sessions.map(s => {
               if (s.id !== (state.activeSessionId || sessionId)) return s;
               const needsTitle = !s.title || s.title === '新对话' || s.title === '默认对话';
-              return { ...s, title: needsTitle ? (text.replace(/\s+/g, ' ').trim().slice(0, 26) || s.title) : s.title, updatedAt: now };
+              return { ...s, title: needsTitle ? (clean.replace(/\s+/g, ' ').trim().slice(0, 26) || s.title) : s.title, updatedAt: now };
             })
           : state.sessions;
         state = {
           ...state,
           sessions,
           messages: [...(state.messages || []),
-            { role: 'user', text, timestamp: now },
+            { role: 'user', text: clean, timestamp: now },
             { role: 'assistant', text: result?.reply || '', timestamp: now,
               ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}) }],
         };
-        pendingUserText = '';
-        streamingText = '';
         statusEl.textContent = '';
-        renderChat();
       } catch (error) {
         statusEl.textContent = cleanError(error);
+        if (!inputEl.value.trim()) { inputEl.value = clean; resizeInput(); }
       } finally {
         activeRequestId = '';
         pendingUserText = '';
         streamingText = '';
         sending = false;
         setProgress(null);
-        if (!destroyed) renderChat();
+        if (!destroyed) { renderChat(); renderInline(); }
       }
+    }
+
+    async function handleSend() {
+      if (sending || destroyed) return;
+      const text = inputEl.value.trim();
+      if (!text) return;
+      await submitSend(text);
     }
 
     async function refresh() {
       if (destroyed) return;
       try {
         state = await api.botState();
+        const alive = new Set((state.sessions || []).map(session => session.id));
+        for (const id of [...localReceipts.keys()]) {
+          if (!alive.has(id)) localReceipts.delete(id);
+        }
+        if (pendingAuth && !alive.has(pendingAuth.sessionId)) pendingAuth = null;
+        if (deleteConfirm && !alive.has(deleteConfirm.sessionId)) deleteConfirm = null;
         const cfg = state.config || {};
         autoBox.checked = cfg.autoNotifyEvents !== false;
         thresholdMenu.setValue(String(cfg.quotaAlertThreshold ?? 0.1));

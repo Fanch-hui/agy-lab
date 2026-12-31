@@ -81,15 +81,17 @@ function createBotChannelManager({
     feishu: { connected: false, lastError: null },
   };
   const rateBuckets = new Map();
+  const inflight = new Set();
+  const threadQueues = new Map();
   let disposed = false;
 
   function defaultConfigs() {
     return {
-      telegram: { enabled: false, token: '', allowedSenders: [], notifyChatIds: [] },
+      telegram: { enabled: false, token: '', allowedSenders: [], notifyChatIds: [], instanceId: '' },
       feishu: {
         enabled: false, mode: 'webhook', webhookUrl: '', secret: '',
         appId: '', appSecret: '', verificationToken: '', listenPort: 0,
-        allowedSenders: [], notifyChatIds: [],
+        allowedSenders: [], notifyChatIds: [], instanceId: '',
       },
     };
   }
@@ -97,13 +99,42 @@ function createBotChannelManager({
   function loadConfigs() {
     const base = defaultConfigs();
     const saved = readEncrypted(configFile, encryption);
-    return {
+    const merged = {
       telegram: { ...base.telegram, ...(saved.telegram || {}) },
       feishu: { ...base.feishu, ...(saved.feishu || {}) },
     };
+    let generated = false;
+    for (const channel of ['telegram', 'feishu']) {
+      if (typeof merged[channel].instanceId !== 'string' || !merged[channel].instanceId) {
+        merged[channel].instanceId = crypto.randomUUID();
+        generated = true;
+      }
+      if (!Array.isArray(merged[channel].allowedSenders)) merged[channel].allowedSenders = [];
+      if (!Array.isArray(merged[channel].notifyChatIds)) merged[channel].notifyChatIds = [];
+    }
+    if (generated) {
+      try { writeEncryptedAtomic(configFile, encryption, merged); } catch { /* retry on next save */ }
+    }
+    return merged;
   }
 
   let configs = loadConfigs();
+
+  function accountKeyFor(channel, cfg = configs[channel]) {
+    return `bot-${crypto.createHash('sha256').update(`${channel}:${cfg?.instanceId || ''}`).digest('hex').slice(0, 16)}`;
+  }
+
+  function cancelInflight(channel, nextCfg, identityChanged) {
+    for (const job of [...inflight]) {
+      if (job.channel !== channel) continue;
+      const stillAllowed = Boolean(nextCfg?.enabled) && !identityChanged
+        && Array.isArray(nextCfg?.allowedSenders) && nextCfg.allowedSenders.includes(job.senderId);
+      if (!stillAllowed) {
+        job.cancelled = true;
+        try { job.controller.abort(); } catch { /* ignore */ }
+      }
+    }
+  }
 
   function saveConfigs() {
     writeEncryptedAtomic(configFile, encryption, configs);
@@ -151,6 +182,7 @@ function createBotChannelManager({
         notifyChatIds: tg.notifyChatIds.slice(),
         connected: status.telegram.connected,
         lastError: status.telegram.lastError,
+        accountKey: accountKeyFor('telegram', tg),
       },
       feishu: {
         enabled: fsCfg.enabled,
@@ -165,14 +197,19 @@ function createBotChannelManager({
         notifyChatIds: fsCfg.notifyChatIds.slice(),
         connected: status.feishu.connected,
         lastError: status.feishu.lastError,
+        accountKey: accountKeyFor('feishu', fsCfg),
       },
     };
   }
 
-  async function handleInbound(channel, { senderId, chatId, text } = {}) {
+  async function handleInbound(channel, { senderId, chatId, text, topicId = '' } = {}) {
     const cfg = configs[channel];
     if (!cfg) return { ok: false, error: '未知通道' };
     const sender = String(senderId || '');
+    if (!cfg.enabled) {
+      appendAudit(channel, sender, 'denied', 'channel_disabled');
+      return { ok: false, denied: true };
+    }
     if (!cfg.allowedSenders.length || !cfg.allowedSenders.includes(sender)) {
       appendAudit(channel, sender, 'denied', 'sender_not_allowlisted');
       return { ok: false, denied: true };
@@ -187,12 +224,51 @@ function createBotChannelManager({
     recent.push(stamp);
     rateBuckets.set(bucketKey, recent);
     appendAudit(channel, sender, 'allowed');
-    const result = await botEngine.sendMessage({ text, channel, senderId: sender, chatId });
-    const adapter = adapters[channel];
-    if (adapter && chatId) {
-      await adapter.send({ chatId, text: result.reply }).catch(() => {});
-    }
-    return { ok: true, reply: result.reply };
+    const chat = String(chatId || '');
+    const topic = String(topicId || '');
+    const accountKey = accountKeyFor(channel, cfg);
+    const threadKey = JSON.stringify([channel, accountKey, sender, chat, topic]);
+    const previous = threadQueues.get(threadKey) || Promise.resolve();
+    const run = previous.catch(() => {}).then(async () => {
+      const snapshotCfg = configs[channel];
+      if (!snapshotCfg || !snapshotCfg.enabled || !snapshotCfg.allowedSenders.includes(sender)
+        || accountKeyFor(channel, snapshotCfg) !== accountKey) {
+        appendAudit(channel, sender, 'dropped', 'stale_channel_identity');
+        return { ok: false, dropped: true };
+      }
+      const controller = new AbortController();
+      const job = { channel, senderId: sender, accountKey, controller, cancelled: false };
+      inflight.add(job);
+      const adapter = adapters[channel];
+      try {
+        const result = await botEngine.sendMessage({
+          text, channel, senderId: sender, chatId, accountId: accountKey, topicId: topic,
+          signal: controller.signal,
+        });
+        const current = configs[channel];
+        const adapterCurrent = adapters[channel];
+        const stillValid = !job.cancelled && !disposed && current && current.enabled
+          && current.allowedSenders.includes(sender) && accountKeyFor(channel, current) === accountKey
+          && (!adapter || adapterCurrent === adapter);
+        if (!stillValid) {
+          appendAudit(channel, sender, 'dropped', job.cancelled ? 'request_cancelled' : 'revoked_before_send');
+          return { ok: false, dropped: true };
+        }
+        if (adapter && chat) await adapter.send({ chatId: chat, text: result.reply }).catch(() => {});
+        return { ok: true, reply: result.reply };
+      } catch (error) {
+        if (job.cancelled || controller.signal.aborted) {
+          appendAudit(channel, sender, 'dropped', 'request_cancelled');
+          return { ok: false, dropped: true, aborted: true };
+        }
+        throw error;
+      } finally {
+        inflight.delete(job);
+      }
+    });
+    threadQueues.set(threadKey, run);
+    try { return await run; }
+    finally { if (threadQueues.get(threadKey) === run) threadQueues.delete(threadKey); }
   }
 
   function buildAdapter(channel) {
@@ -217,6 +293,13 @@ function createBotChannelManager({
       });
     }
     throw new Error('不支持的通道类型。');
+  }
+
+  function cancelAllInflight() {
+    for (const job of inflight) {
+      job.cancelled = true;
+      try { job.controller.abort(); } catch { /* ignore */ }
+    }
   }
 
   async function stopAdapter(channel) {
@@ -260,7 +343,11 @@ function createBotChannelManager({
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('无效的监听端口。');
       next.listenPort = port;
     }
+    const identityFields = channel === 'telegram' ? ['token'] : ['mode', 'webhookUrl', 'secret', 'appId', 'appSecret', 'verificationToken'];
+    const identityChanged = identityFields.some(key => prev[key] !== next[key]);
+    if (identityChanged) next.instanceId = crypto.randomUUID();
     configs = { ...configs, [channel]: next };
+    cancelInflight(channel, next, identityChanged);
     saveConfigs();
     if (next.enabled) await startAdapter(channel);
     else await stopAdapter(channel);
@@ -305,6 +392,7 @@ function createBotChannelManager({
   }
 
   async function stopAllAdapters() {
+    cancelAllInflight();
     await stopAdapter('telegram');
     await stopAdapter('feishu');
     emitChange();
@@ -313,6 +401,7 @@ function createBotChannelManager({
   async function dispose() {
     if (disposed) return;
     disposed = true;
+    cancelAllInflight();
     offBotEvent?.();
     await stopAdapter('telegram');
     await stopAdapter('feishu');

@@ -182,7 +182,9 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
     if (id) {
       existing = findById(id);
       if (!existing) throw memoryError('MEMORY_NOT_FOUND', '未找到该记忆，可能已被删除。');
-      if (expectedVersion === null) expectedVersion = Number(existing.version);
+      if (expectedVersion === null || !Number.isFinite(expectedVersion)) {
+        throw memoryError('MEMORY_VERSION_REQUIRED', '缺少记忆版本，请刷新列表后再修改。', { current: serialize(existing) });
+      }
       if (expectedVersion !== Number(existing.version)) throw memoryError('MEMORY_CONFLICT', '记忆已被其他窗口修改，请重新查看。', { current: serialize(existing) });
       if (action === 'enable' && existing.state === 'forgotten') throw memoryError('MEMORY_FORGOTTEN', '已忘记的记忆不能恢复，请重新确认保存。');
       scope = { scopeKind: existing.scope_kind, scopeId: existing.scope_id };
@@ -201,6 +203,9 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
           return { noop: true, memory: serialize(current) };
         }
         if (input.confirmReplace !== true) throw memoryError('MEMORY_CONFLICT', '相同范围已有同一主题的记忆。请先查看差异并确认替换。', { current: serialize(current) });
+        if (input.expectedVersion === undefined || input.expectedVersion === null || Number(input.expectedVersion) !== Number(current.version)) {
+          throw memoryError('MEMORY_CONFLICT', '记忆已被其他窗口修改，请确认你看到的最新版本后再替换。', { current: serialize(current) });
+        }
         existing = current;
         action = 'update';
         expectedVersion = Number(current.version);
@@ -263,8 +268,8 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
 
   function commit({ draftId, windowKey = 'default-window', operationId } = {}) {
     if (!draftId) throw memoryError('MEMORY_DRAFT_MISSING', '缺少待确认的记忆变更。');
-    const opKey = operationId ? String(operationId).slice(0, 120) : null;
-    if (opKey && operations.has(opKey)) return operations.get(opKey);
+    const draftKey = operationId ? `${String(windowKey)}:${String(operationId).slice(0, 120)}` : null;
+    if (draftKey && operations.has(draftKey)) return operations.get(draftKey);
     const draft = drafts.get(String(draftId));
     if (!draft) throw memoryError('MEMORY_DRAFT_EXPIRED', '确认草稿已使用或已过期，请重新确认。');
     if (draft.windowKey !== windowKey) throw memoryError('MEMORY_WINDOW_INVALID', '确认草稿不属于当前窗口。');
@@ -352,9 +357,9 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
       historyFacade.purgeMigrationBackups?.();
       emit();
     }
-    if (opKey) {
+    if (draftKey) {
       while (operations.size >= 256) operations.delete(operations.keys().next().value);
-      operations.set(opKey, result);
+      operations.set(draftKey, result);
     }
     return result;
   }

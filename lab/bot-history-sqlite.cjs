@@ -262,8 +262,8 @@ function insertMessageRow(database, message, { activeSessionId, findSession } = 
   let scopeId;
   let generation = 0;
   if (desktop) {
-    const chosen = input.sessionId && findSession(input.sessionId) ? input.sessionId : activeSessionId();
-    if (input.sessionId && input.sessionId !== chosen && input.strictSession) throw new Error('未找到该对话。');
+    if (input.sessionId && !findSession(input.sessionId)) throw new Error('未找到该对话。');
+    const chosen = input.sessionId || activeSessionId();
     scopeId = chosen;
     generation = Number(findSession(scopeId)?.generation || 0);
   } else {
@@ -315,6 +315,10 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
   if (!file) throw new Error('缺少 Bot 历史库位置。');
   let db = openDatabase(file);
   try {
+    const existingVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version || 0);
+    if (existingVersion > SCHEMA_VERSION) {
+      throw new Error(`本地历史库版本 ${existingVersion} 高于当前支持的 ${SCHEMA_VERSION}，拒绝降级写入。`);
+    }
     schema(db);
     ensureColumn(db, 'requests', 'assistant_message_id', 'TEXT');
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
@@ -519,8 +523,8 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
       requireDb().prepare('DELETE FROM checkpoints WHERE session_id = ?').run(sessionId);
       requireDb().prepare("DELETE FROM requests WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
       requireDb().prepare("DELETE FROM tool_results WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
-      requireDb().prepare(`UPDATE sessions SET title = ?, updated_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?`)
-        .run(DEFAULT_TITLE, stamp, sessionId);
+      requireDb().prepare(`UPDATE sessions SET updated_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?`)
+        .run(stamp, sessionId);
       requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(sessionId);
     });
   }
@@ -547,7 +551,15 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
   }
 
   function markRequestStale() {
-    requireDb().prepare("UPDATE requests SET status = 'interrupted', ended_at = ? WHERE status = 'running'").run(new Date().toISOString());
+    const db = requireDb();
+    const running = db.prepare("SELECT request_id, scope_id, user_seq FROM requests WHERE status = 'running'").all();
+    for (const row of running) {
+      if (row.user_seq != null) {
+        db.prepare(`UPDATE messages SET status = 'interrupted' WHERE scope_kind = 'desktop' AND scope_id = ?
+          AND request_id = ? AND role = 'user'`).run(row.scope_id, row.request_id);
+      }
+    }
+    db.prepare("UPDATE requests SET status = 'interrupted', ended_at = ? WHERE status = 'running'").run(new Date().toISOString());
   }
   markRequestStale();
 

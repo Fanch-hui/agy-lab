@@ -68,6 +68,36 @@
     const ChatView = ui.createNativeChat({ R, B, Icon, ErrorBoundary, isReactComponent, NativeMenuSelect, ToolTraceBlock });
     const NativeBotConversation = ui.createNativeBotConversation?.({ R, h, ToolTraceBlock }) || null;
 
+    function BotInlineHost({ snapshot, controller, txt, activeSessionId, deleteTarget, onDeleteConfirm, onDeleteCancel }) {
+      const hostRef = R.useRef(null);
+      const auth = snapshot.authorization || null;
+      const receipts = snapshot.localReceipts || [];
+      const temporary = Boolean(snapshot.state?.temporary);
+      const targetSession = deleteTarget ? (snapshot.state?.sessions || []).find(item => item.id === deleteTarget) : null;
+      R.useEffect(() => {
+        const node = hostRef.current;
+        if (!node) return;
+        const panel = typeof ui.buildBotInlinePanel === 'function' ? ui.buildBotInlinePanel({
+          authorization: auth, receipts, temporary,
+          deleteConfirm: deleteTarget ? { title: targetSession?.title || deleteTarget, removeMemories: false } : null,
+          txt,
+          onAuth: choice => controller.confirmAuthorization(choice),
+          onMemoryResolve: (draftId, accept) => { void controller.resolveMemoryDraft(activeSessionId, draftId, accept); },
+          onDismissReceipt: requestId => controller.dismissReceipt(activeSessionId, requestId),
+          onDeleteConfirm: removeMemories => onDeleteConfirm?.(deleteTarget, removeMemories),
+          onDeleteCancel: () => onDeleteCancel?.(),
+          onEndTemporary: () => {
+            void controller.deleteSession(activeSessionId).then(res => {
+              if (res?.ok && !res.state?.activeSessionId) void controller.newSession();
+            });
+          },
+        }) : null;
+        node.replaceChildren?.();
+        if (panel) node.appendChild(panel);
+      }, [auth, receipts, temporary, deleteTarget, activeSessionId, txt, controller]);
+      return h('div', { ref: hostRef, className: 'agy-lab-bot-inline-host' });
+    }
+
     function normalizeView(v) {
       if (v === 'tasks') return 'tasks';
       if (v === 'channels' || v === 'settings') return 'settings';
@@ -96,6 +126,7 @@
       const controller = controllerRef.current;
       const [sessionSnapshot, setSessionSnapshot] = R.useState(() => controller.getSnapshot());
       const [nativeFailed, setNativeFailed] = R.useState(false);
+      const [deleteTarget, setDeleteTarget] = R.useState(null);
       const botState = sessionSnapshot.state || {
         config: { connectionId: '' }, connections: [], messages: [], sessions: [], events: [], revision: 0,
       };
@@ -207,8 +238,8 @@
                     activeSessionId,
                     api,
                     txt,
-                    onSwitch: id => controller.switchSession(id),
-                    onDelete: id => controller.deleteSession(id),
+                    onSwitch: id => { setDeleteTarget(null); return controller.switchSession(id); },
+                    onDelete: id => { setDeleteTarget(id); return null; },
                     onRefresh: next => { if (next) controller.replaceState(next); },
                   }),
                   h(Uy, {
@@ -217,8 +248,16 @@
                     'aria-label': txt('新建对话', 'New chat'),
                     'data-testid': 'agy-lab-bot-new-session',
                     disabled: sending,
-                    onClick: () => void controller.newSession(),
+                    onClick: () => { setDeleteTarget(null); void controller.newSession(); },
                   }, Icon('add', 15)),
+                  h(Uy, {
+                    variant: 'ghost', size: 'icon', type: 'button',
+                    tooltip: txt('临时对话', 'Temporary chat'),
+                    'aria-label': txt('临时对话', 'Temporary chat'),
+                    'data-testid': 'agy-lab-bot-new-temp',
+                    disabled: sending,
+                    onClick: () => { setDeleteTarget(null); void controller.newSession({ temporary: true }); },
+                  }, Icon('bolt', 15)),
                   nativeAvailable && (sessionSnapshot.messages || []).length > 0 && !sending
                     ? h(Uy, {
                         variant: 'ghost', size: 'icon', type: 'button',
@@ -242,6 +281,18 @@
           h('div', { className: 'agy-lab-ws-main' },
             view === 'chat' && AlertStrip
               ? h(AlertStrip, { api, txt, events: sessionSnapshot.events || [], onDismiss: () => void controller.dismissEvents() })
+              : null,
+            view === 'chat'
+              ? h(BotInlineHost, {
+                  snapshot: sessionSnapshot, controller, txt, activeSessionId,
+                  deleteTarget: deleteTarget === activeSessionId ? deleteTarget : null,
+                  onDeleteConfirm: (id, removeMemories) => {
+                    void controller.deleteSession(id, { removeMemories }).then(res => {
+                      if (res?.ok) setDeleteTarget(null);
+                    });
+                  },
+                  onDeleteCancel: () => setDeleteTarget(null),
+                })
               : null,
             view === 'chat' ? (() => {
               const errorMsg = sessionSnapshot.errorMsg

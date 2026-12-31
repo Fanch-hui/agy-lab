@@ -2056,3 +2056,26 @@ html[data-agy-user-bubble][data-agy-bubble-fg] .pt-ext-user-bubble-inner {
 .agy-lab-memory-item-content { overflow-wrap: anywhere; }
 .agy-lab-memory-check { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
 @media (max-width: 600px) { .agy-lab-memory-grid { grid-template-columns: 1fr; } }
+
+/* Shared Bot inline confirmations, authorization, local receipts and temporary notice */
+.agy-lab-bot-inline-host:empty { display: none; }
+.agy-lab-bot-inline { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; font-size: 12px; }
+.agy-lab-bot-inline-card {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px; border: 1px solid var(--lab-border); border-left: 2px solid var(--lab-primary);
+  border-radius: 7px; background: color-mix(in srgb, var(--lab-bg) 65%, transparent);
+}
+.agy-lab-bot-inline-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 10px; border: 1px dashed var(--lab-border); border-radius: 7px;
+  color: var(--lab-muted);
+}
+.agy-lab-bot-inline-text { line-height: 1.5; overflow-wrap: anywhere; }
+.agy-lab-bot-inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.agy-lab-bot-inline-receipts { display: flex; flex-direction: column; gap: 5px; padding: 6px 10px; border-top: 1px solid var(--lab-border); }
+.agy-lab-bot-inline-receipt { display: flex; flex-direction: column; gap: 3px; }
+.agy-lab-bot-inline-receipt-user { color: var(--lab-muted); }
+.agy-lab-bot-inline-receipt-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.agy-lab-bot-inline-role { font-weight: 600; font-size: 11px; color: var(--lab-muted); }
+.agy-lab-bot-inline-draft { display: flex; flex-direction: column; gap: 4px; padding-top: 4px; border-top: 1px solid var(--lab-border); }
+.agy-lab-bot-inline-error { color: var(--lab-error, #dc2626); }

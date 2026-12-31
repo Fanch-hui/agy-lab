@@ -182,6 +182,12 @@ function createBotTools({
     return { projects };
   }
 
+  async function listCloneTargets() {
+    if (!clonesActive() || !cloneManager) return [];
+    const state = await cloneManager.getState();
+    return (state?.clones || []).map(clone => ({ id: clone.id, name: clone.name }));
+  }
+
   const handlers = {
     list_clones: async () => {
       const state = await cloneManager.getState();
@@ -272,7 +278,7 @@ function createBotTools({
   }
 
   return {
-    getDeclarations, execute, getQuotaOverview, listTasks, listProjects,
+    getDeclarations, execute, getQuotaOverview, listTasks, listProjects, listCloneTargets,
     dispatchTask, getTaskProgress, handoffTask, workspaceGuard, scheduler,
   };
 }

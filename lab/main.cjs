@@ -235,14 +235,23 @@ function isAuthorizedSettingsWindow(event) {
     event.senderFrame.url === pathToFileURL(settingsFile).href);
 }
 
-function register(command, fn, { withWindow = false } = {}) {
+function register(command, fn, { withWindow = false, withEvent = false } = {}) {
   ipcMain.handle('agy-lab:' + command, async (event, ...args) => {
     if (!isAuthorizedSettingsWindow(event) && !labShell.isEligibleHubSender(event)) {
       throw new Error('此操作仅限 AGY Lab 本地主窗口或设置窗口。');
     }
+    if (withEvent) return fn({ webContents: event.sender, window: BrowserWindow.fromWebContents(event.sender) }, ...args);
     if (withWindow) return fn(BrowserWindow.fromWebContents(event.sender), ...args);
     return fn(...args);
   });
+}
+
+function sendToBotSender(webContents, channel, payload) {
+  if (!webContents || webContents.isDestroyed?.()) return false;
+  const event = { sender: webContents, senderFrame: webContents.mainFrame };
+  if (!isAuthorizedSettingsWindow(event) && !labShell.isEligibleHubSender(event)) return false;
+  try { webContents.send(channel, payload); return true; }
+  catch { return false; }
 }
 
 async function runSiwcSignIn(operation) {
@@ -797,6 +806,8 @@ const cloneStack = cloneEnv.CLONES_ENABLED
   ? require('./clone-ipc.cjs').createCloneStack({
       cloneCtx,
       register,
+      registerBot: (name, fn) => register(name, fn, { withEvent: true }),
+      sendToBotEvent: sendToBotSender,
       broadcastUiEvent,
       cloneManager,
       cloneRuntime,

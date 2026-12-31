@@ -20,33 +20,18 @@ const { createSessionRegistry, normalizeWindowKey } = require('./bot-sessions.cj
 const { createBotGeneration, isAbortError, stoppedReply } = require('./bot-generation.cjs');
 const { isMemoryCommand, runMemoryCommand } = require('./bot-memory-commands.cjs');
 const { assembleMessageList, fitContents, inputBudget, estimateTokens } = require('./bot-context.cjs');
+const {
+  RECIPIENT_CHOICES, digest, recipientHashOf, cacheFor, dataVersionOf,
+  createRecipientChallenges,
+} = require('./bot-recipient-auth.cjs');
+const {
+  normalizeSessionOptions, normalizeContextHint, buildContextHintPrefix,
+} = require('./bot-request-context.cjs');
 
 const CONFIG_FILE = 'bot-config.json';
 const MAX_EVENTS = 50;
 const QUOTA_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
 const MONITOR_INTERVAL_MS = 15_000;
-const CHALLENGE_TTL_MS = 2 * 60 * 1000;
-const RECIPIENT_CHOICES = new Set(['once', 'session', 'cancel']);
-
-function digest(...parts) {
-  return crypto.createHash('sha256').update(parts.map(value => String(value ?? '')).join('\u0000')).digest('hex').slice(0, 24);
-}
-
-function recipientHashOf(connection) {
-  return digest(
-    'bot-recipient', connection?.id || connection?.connectionId || '', connection?.authType || 'api',
-    connection?.siwcAccountId || '', connection?.baseUrl || '', connection?.wireApi || '',
-  );
-}
-
-function cacheFor(connection, recipientHash, scopeKey, isolated) {
-  if (isolated) return undefined;
-  const modelKey = digest('bot-cache-model', recipientHash, connection?.model || '', connection?.wireApi || '', connection?.authType || 'api');
-  return {
-    session: `agy-bot-${digest('bot-cache-session', modelKey, scopeKey)}`,
-    key: `agy-bot-${digest('bot-cache-key', modelKey, scopeKey)}`,
-  };
-}
 
 function createBotEngine({
   masterDir, botTools, listConnections = null, resolveConnection = null, generateFn = null,
@@ -65,7 +50,7 @@ function createBotEngine({
   const rateAlerts = new Map();
   const lastRunStates = new Map();
   const lastUsageBySession = new Map();
-  const challenges = new Map();
+  const recipientChallenges = createRecipientChallenges();
   const localMarkers = new Map();
   let monitorTimer = null;
   let revision = 0;
@@ -76,6 +61,7 @@ function createBotEngine({
       try { return (botTools?.listProjects?.().projects || []).some(project => project.id === id); }
       catch { return false; }
     },
+    onChange: () => { try { emitStateChanged(); } catch { /* during shutdown */ } },
   });
 
   function nextRevision() { revision += 1; return revision; }
@@ -168,7 +154,7 @@ function createBotEngine({
     };
   }
 
-  function setConfig(patch = {}) {
+  function setConfig(patch = {}, windowKey = undefined) {
     if (Object.hasOwn(patch, 'connectionId')) {
       const value = patch.connectionId;
       if (value === null || value === '') { config.connectionId = null; config.commandsOnly = true; }
@@ -192,7 +178,7 @@ function createBotEngine({
     }
     writeJsonAtomic(configFile, config);
     emitStateChanged();
-    return getState();
+    return getState(windowKey);
   }
 
   function clearHistory(sessionId = null, windowKey = undefined) {
@@ -208,15 +194,11 @@ function createBotEngine({
   function createSession(title = '', options = {}, windowKey = undefined) {
     assertIdle();
     const key = normalizeWindowKey(windowKey ?? options?.windowKey);
-    const opts = { ...(options || {}) };
-    if (opts.temporary !== true && ['project', 'projectOnly'].includes(opts.mode)) {
-      if (typeof opts.projectId !== 'string' || !opts.projectId) throw new Error('请先选择已核验的项目。');
-      const projects = botTools?.listProjects?.().projects || [];
-      const match = projects.find(project => project.id === opts.projectId);
-      if (!match) throw new Error('该项目不存在或不可用。');
-      opts.projectName = match.name || match.id;
-    }
-    sessions.create(title, opts, key);
+    const normalized = normalizeSessionOptions(options, {
+      hasSqlite: historyStore.getStorageStatus?.().kind === 'sqlite',
+      listProjects: () => botTools?.listProjects?.() || { projects: [] },
+    });
+    sessions.create(title, normalized, key);
     emitStateChanged();
     return getState(key);
   }
@@ -233,6 +215,7 @@ function createBotEngine({
     assertIdle();
     const key = normalizeWindowKey(windowKey);
     sessions.remove(sessionId, options || {}, key);
+    clearLocalMarkers((_markerKey, marker) => marker?.sessionId === sessionId);
     toolResultStore.clearAll();
     requestStore.clearLegacySession(sessionId);
     emitStateChanged();
@@ -254,7 +237,7 @@ function createBotEngine({
     return { events: events.slice() };
   }
 
-  function abort(target = undefined) { return desktopRequests.abort(target); }
+  function abort(target = undefined, windowKey = undefined) { return desktopRequests.abort(target, windowKey); }
 
   function refreshLastUsage(sessionId, requestId) {
     if (!sessionId || !requestId) return;
@@ -272,14 +255,15 @@ function createBotEngine({
     });
   }
 
-  function buildContextHintPrefix(contextHint) {
-    if (!contextHint || typeof contextHint !== 'object') return '';
-    const parts = [];
-    if (contextHint.targetCloneId) parts.push(`目标=${contextHint.targetCloneId}`);
-    if (contextHint.projectId) parts.push(`项目=${contextHint.projectId}`);
-    if (contextHint.workspacePath) parts.push(`路径=${contextHint.workspacePath}`);
-    if (contextHint.useWorktree) parts.push('useWorktree=true');
-    return parts.length ? `[调度偏好: ${parts.join(', ')}]` : '';
+  function ownerKeyFor(key, scope, targetSessionId, temporary, thread) {
+    if (scope === 'desktop') return `w:${key}:${temporary ? 'tmp' : 's'}:${targetSessionId}`;
+    return `remote:${thread}`;
+  }
+
+  function clearLocalMarkers(predicate) {
+    for (const [markerKey, marker] of [...localMarkers]) {
+      if (predicate(markerKey, marker)) localMarkers.delete(markerKey);
+    }
   }
 
   function duplicateResult(existing, sessionId) {
@@ -302,46 +286,6 @@ function createBotEngine({
       };
     }
     return { ...base, localOnly: true, reply: existing.status === 'running' ? '该请求仍在处理中。' : '该请求已处理，未重复执行。' };
-  }
-
-  function pruneChallenges() {
-    const now = Date.now();
-    for (const [token, item] of challenges) if (item.expiresAt <= now) challenges.delete(token);
-    while (challenges.size >= 64) challenges.delete(challenges.keys().next().value);
-  }
-
-  function issueChallenge(binding) {
-    pruneChallenges();
-    const token = `rc-${crypto.randomUUID()}`;
-    challenges.set(token, { ...binding, expiresAt: Date.now() + CHALLENGE_TTL_MS });
-    return token;
-  }
-
-  function consumeChallenge(token, binding, choice) {
-    if (typeof token !== 'string' || !token || !RECIPIENT_CHOICES.has(choice)) return false;
-    pruneChallenges();
-    const saved = challenges.get(token);
-    if (!saved) return false;
-    const matches = saved.recipientHash === binding.recipientHash
-      && saved.windowKey === binding.windowKey && saved.sessionId === binding.sessionId
-      && saved.requestId === binding.requestId && saved.questionHash === binding.questionHash
-      && saved.dataVersion === binding.dataVersion && saved.generation === binding.generation;
-    if (!matches) return false;
-    challenges.delete(token);
-    return true;
-  }
-
-  function dataVersionOf(sessionId, session, priorMessages, memoryEntries) {
-    const last = priorMessages[priorMessages.length - 1];
-    return digest(
-      'bot-data', sessionId, session?.generation || 0, session?.revision || 0,
-      priorMessages.length, last?.messageId || '', memoryEntries.map(entry => `${entry.id}:${entry.version}`).join(','),
-    );
-  }
-
-  function ownerKeyFor(key, scope, targetSessionId, temporary, thread) {
-    if (scope === 'desktop') return `w:${key}:${temporary ? 'tmp' : 's'}:${targetSessionId}`;
-    return `remote:${thread}`;
   }
 
   async function sendMessage({
@@ -376,7 +320,7 @@ function createBotEngine({
       const markerKey = `${markerScopeKind}\u0000${markerScopeId}\u0000${reqId}`;
       if (temporary) {
         if (localMarkers.has(markerKey)) return { localOnly: true, duplicate: true, reply: '该请求已处理，未重复执行。', requestId: reqId, sessionId: targetSessionId };
-        localMarkers.set(markerKey, true);
+        localMarkers.set(markerKey, { windowKey: key, sessionId: targetSessionId });
       } else {
         const reservation = requestStore.reserve({ requestId: reqId, scopeKind: markerScopeKind, scopeId: markerScopeId });
         if (!reservation.created) return duplicateResult(reservation.request, targetSessionId);
@@ -384,7 +328,7 @@ function createBotEngine({
       try {
         let result;
         if (isMemoryCommand(clean)) {
-          const session = temporary ? null : sessions.info(targetSessionId, key);
+          const session = scope === 'desktop' && !temporary ? sessions.info(targetSessionId, key) : null;
           result = runMemoryCommand({
             text: clean, memoryService, session, sessionId: persistent ? targetSessionId : null,
             windowKey: key, requestId: reqId, scopeKind: temporary ? 'temporary' : scope, temporary,
@@ -434,6 +378,7 @@ function createBotEngine({
 
     const appendDirect = (role, value, extra = {}) => {
       if (scope === 'desktop' && temporary) {
+        if (!tempSessions.has(targetSessionId)) return null;
         return tempSessions.append(targetSessionId, {
           role, text: value, requestId: reqId, timestamp: new Date().toISOString(), ...extra,
         });
@@ -470,6 +415,12 @@ function createBotEngine({
         ? sessions.messages(targetSessionId, key)
         : historyStore.getRemoteThreadMessages(thread);
       const session = scope === 'desktop' ? sessions.info(targetSessionId, key) : null;
+      const sanitizedHint = await normalizeContextHint({
+        rawHint: contextHint, session, scope, temporary,
+        listProjects: () => botTools?.listProjects?.() || { projects: [] },
+        listClones: () => botTools?.listCloneTargets?.() || [],
+        listJobs: () => botTools?.scheduler?.list?.() || [],
+      });
       let memoryEntries = [];
       if (persistent && session && session.mode !== 'temporary') {
         memoryEntries = memoryService.contextEntries({
@@ -513,7 +464,7 @@ function createBotEngine({
       let isolated = false;
       let implicitGrant = false;
       if (persistent && session) {
-        const oldMessages = priorMessages.filter(message => message.status === 'complete' && !message.replayBlocked);
+        const oldMessages = priorMessages.filter(message => (!message.status || message.status === 'complete') && !message.replayBlocked);
         const hasOldData = oldMessages.length > 0 || memoryEntries.length > 0;
         const alreadyGranted = requestStore.hasGrant(targetSessionId, rHash);
         if (hasOldData && !alreadyGranted) {
@@ -523,7 +474,7 @@ function createBotEngine({
             questionHash: digest('bot-question', clean), dataVersion, generation: Number(session.generation || 0),
           };
           const choice = RECIPIENT_CHOICES.has(recipientChoice) ? recipientChoice : null;
-          if (consumeChallenge(recipientChallenge, binding, choice)) {
+          if (recipientChallenges.consume(recipientChallenge, binding, choice)) {
             if (choice === 'cancel') {
               if (desktopEntry) desktopRequests.finish(desktopEntry);
               return { cancelled: true, requestId: reqId, sessionId: targetSessionId };
@@ -531,7 +482,7 @@ function createBotEngine({
             if (choice === 'once') isolated = true;
             else implicitGrant = true;
           } else {
-            const challenge = issueChallenge(binding);
+            const challenge = recipientChallenges.issue(binding);
             if (desktopEntry) desktopRequests.finish(desktopEntry);
             return {
               needsAuthorization: true, requestId: reqId, sessionId: targetSessionId, challenge,
@@ -555,7 +506,7 @@ function createBotEngine({
         }
       }
 
-      const hintPrefix = buildContextHintPrefix(contextHint);
+      const hintPrefix = buildContextHintPrefix(sanitizedHint);
       const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
       const preflight = assembleMessageList({
         priorMessages: isolated ? [] : priorMessages, currentText: modelInput,
@@ -602,14 +553,60 @@ function createBotEngine({
         }
       };
       const cache = cacheFor(resolved, rHash, targetSessionId || thread, isolated);
+      const startMemoryRevision = memoryService.getRevision();
+      const startGeneration = session?.generation || 0;
+      const validateBeforeRound = async () => {
+        if (effectiveSignal.aborted) return;
+        if (persistent && memoryService.getRevision() !== startMemoryRevision) {
+          const error = new Error('长期记忆已变更，本请求已停止发送，请重新提问。');
+          error.code = 'BOT_CONTEXT_STALE';
+          throw error;
+        }
+        if (persistent) {
+          const latest = historyStore.sessionInfo(targetSessionId);
+          if (!latest || Number(latest.generation || 0) !== Number(startGeneration)) {
+            const error = new Error('当前对话已变更或清空，本请求已停止。');
+            error.code = 'BOT_CONTEXT_STALE';
+            throw error;
+          }
+          if (session?.projectId) {
+            const projects = botTools?.listProjects?.()?.projects || [];
+            if (!projects.some(project => project.id === session.projectId)) {
+              const error = new Error('当前对话绑定的项目已不存在或不可用，本请求已停止。');
+              error.code = 'BOT_CONTEXT_STALE';
+              throw error;
+            }
+          }
+        } else if (temporary && !tempSessions.has(targetSessionId)) {
+          const error = new Error('临时对话已结束，本请求已停止。');
+          error.code = 'BOT_CONTEXT_STALE';
+          throw error;
+        }
+        const latestConns = typeof listConnections === 'function' ? (listConnections() || []) : [];
+        if (connectionState(latestConns).id !== activeConnId) {
+          const error = new Error('模型连接已变更，本请求已停止；请重新选择后发送。');
+          error.code = 'BOT_CONNECTION_CHANGED';
+          throw error;
+        }
+        const latestResolved = await resolveConnection(activeConnId, effectiveSignal);
+        const latestHash = recipientHashOf({ ...latestResolved, id: latestResolved?.id || activeConnId });
+        if (latestHash !== rHash) {
+          const error = new Error('模型账号已变更，本请求已停止；请重新确认接收方后发送。');
+          error.code = 'BOT_RECIPIENT_CHANGED';
+          throw error;
+        }
+      };
       const result = await generation.runToolRounds({
         connection: resolved, clean: modelInput, ctx, signal: effectiveSignal, onDelta: wrappedDelta,
-        priorMessages, hint: contextHint, memoryEntries, isolated, cache, maxToolRounds: config.maxToolRounds,
+        priorMessages, hint: sanitizedHint, memoryEntries, isolated, cache, maxToolRounds: config.maxToolRounds,
         systemInstruction: SYSTEM_INSTRUCTION,
         updateRequest: desktopEntry ? patch => desktopRequests.update(desktopEntry, patch) : null,
-        emitChat,
+        emitChat, validateBeforeRound,
         recordUsage: persistent ? row => { usageStore.record(row); refreshLastUsage(targetSessionId, row.requestId); } : null,
       });
+      if (scope !== 'desktop' && result.aborted) {
+        return { ...result, toolTrace: [], requestId: reqId };
+      }
       const trace = compactToolTrace(result.toolTrace);
       const assistantPayload = {
         text: result.reply, status: result.aborted ? 'aborted' : 'complete',
@@ -734,10 +731,22 @@ function createBotEngine({
     return result;
   }
 
+  function releaseWindow(windowKey) {
+    const key = normalizeWindowKey(windowKey);
+    const snapshot = desktopRequests.snapshot();
+    if (snapshot && snapshot.windowKey === key && tempSessions.has(snapshot.sessionId)) {
+      desktopRequests.abort({ sessionId: snapshot.sessionId, requestId: snapshot.requestId }, key);
+    }
+    recipientChallenges.deleteForWindow(key);
+    clearLocalMarkers((_markerKey, marker) => marker?.windowKey === key);
+    sessions.releaseWindow(key);
+    toolResultStore.deleteWhere(row => String(row.ownerKey).startsWith(`w:${key}:`));
+  }
+
   return {
     getState, setConfig, clearHistory, sendMessage, pollEvents, startMonitor, stopMonitor,
     abort, createSession, switchSession, deleteSession, dismissEvents,
-    releaseWindow: windowKey => { sessions.releaseWindow(windowKey); toolResultStore.clearAll(); },
+    releaseWindow,
     close: () => { stopMonitor(); tempSessions.close(); historyStore.close(); },
     upgradeHistory: (windowKey = undefined) => {
       assertIdle();

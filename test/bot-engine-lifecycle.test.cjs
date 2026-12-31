@@ -132,8 +132,9 @@ test('first send of old data to a new recipient requires a bound one-time challe
   assert.ok(sent.reply);
   assert.equal(calls.length, 2);
   assert.match(JSON.stringify(calls[1].request.contents), /第一段旧历史内容/);
-  assert.match(calls[1].cache.key, /^agy-bot-[0-9a-f]+$/);
-  assert.equal(calls[1].cache.key.includes('c2'), false);
+  assert.match(calls[1].cache.key, /^agy-bot-[0-9a-f]{24}$/);
+  assert.notEqual(calls[1].cache.key, calls[0].cache.key, 'different recipient bindings use different opaque cache keys');
+  assert.notEqual(calls[1].cache.session, calls[0].cache.session);
   const afterSession = engine.getState();
   await engine.sendMessage({ text: '已授权后的下一问', requestId: 'r-new-2' });
   assert.equal(calls.length, 3, 'session grant should avoid re-prompting for the same recipient');
@@ -263,6 +264,79 @@ test('temporary conversations stay in memory, reject tools/commands, and clear o
   assert.equal(engine.getState('win-temp').activeSessionId, 'default');
   assert.equal(engine.getState('win-temp').sessions.some(s => s.temporary), false);
   assert.equal(storage.kind, 'sqlite');
+});
+
+test('session creation validates mode and project binding; commands never borrow desktop memory for temp or remote', async t => {
+  const dir = tempDir(t);
+  const projects = path.join(dir, 'gemini', 'config', 'projects');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.writeFileSync(path.join(projects, 'p1.json'), JSON.stringify({ id: 'p1', name: 'Project 1', path: '/work/p1' }));
+  const { engine, calls } = makeEngine(t, dir, { config: { commandsOnly: true } });
+  const saved = await engine.sendMessage({ text: '/remember personal.language = 桌面私密偏好' });
+  assert.match(saved.reply, /已保存/);
+
+  const temp = engine.createSession('临时测试', { temporary: true, mode: 'project', projectId: 'p1' }, 'win-t');
+  const tempSession = temp.sessions.find(session => session.id === temp.activeSessionId);
+  assert.equal(tempSession.temporary, true);
+  assert.equal(tempSession.projectId || null, null, 'temporary chat never inherits a project binding');
+  assert.equal(temp.temporary, true);
+  const tempCmd = await engine.sendMessage({ text: '/memory', windowKey: 'win-t' });
+  assert.match(tempCmd.reply, /长期记忆仅在桌面持久对话中可用/);
+  assert.equal(tempCmd.reply.includes('桌面私密偏好'), false);
+  const remoteCmd = await engine.sendMessage({ text: '/memory', channel: 'telegram', senderId: 'u', chatId: 'c' });
+  assert.match(remoteCmd.reply, /长期记忆仅在桌面持久对话中可用/);
+  assert.equal(remoteCmd.reply.includes('桌面私密偏好'), false);
+
+  const normal = engine.createSession('普通对话', { mode: 'normal', projectId: 'p1' }, 'win-n');
+  const normalSession = normal.sessions.find(session => session.id === normal.activeSessionId);
+  assert.equal(normalSession.mode, 'normal');
+  assert.equal(normalSession.projectId || null, null, 'normal mode ignores unverified projectId');
+  assert.throws(() => engine.createSession('坏模式', { mode: 'invalid' }), /无效的对话模式/);
+  assert.throws(() => engine.createSession('坏项目', { mode: 'project', projectId: 'missing' }), /不存在或不可用/);
+  const project = engine.createSession('项目对话', { mode: 'project', projectId: 'p1' }, 'win-p');
+  const projectSession = project.sessions.find(session => session.id === project.activeSessionId);
+  assert.equal(projectSession.projectId, 'p1');
+  assert.equal(projectSession.projectName, 'Project 1');
+  assert.equal(calls.length, 0);
+});
+
+test('remote abort during pre-tool validation stops before executing any tool', async t => {
+  const dir = tempDir(t);
+  const tools = createBotTools({
+    masterDir: dir, cloneManager: null, googleQuota: null, chatgptQuota: null,
+    conversationClient: null, workspaceGuard: createWorkspaceGuard(), enabled: () => false,
+  });
+  let toolExecuted = 0;
+  tools.execute = async () => { toolExecuted += 1; return { ok: true }; };
+  const controller = new AbortController();
+  let resolveCalls = 0;
+  let generateCalls = 0;
+  const engine = createBotEngine({
+    masterDir: dir, botTools: tools,
+    listConnections: () => [{ id: 'c1', displayName: 'C1', model: 'm1' }],
+    resolveConnection: async id => {
+      resolveCalls += 1;
+      if (resolveCalls === 2) {
+        controller.abort();
+        await new Promise(resolve => setImmediate(resolve));
+      }
+      return { id, model: 'm1', baseUrl: 'https://example.test/v1', apiKey: 'test' };
+    },
+    generateFn: async ({ signal, onChunk }) => {
+      generateCalls += 1;
+      if (generateCalls === 1 && !signal.aborted) {
+        onChunk({ candidates: [{ content: { parts: [{ functionCall: { name: 'get_quota_overview', args: {} } }] } }] });
+      }
+    },
+  });
+  t.after(() => engine.close());
+  engine.setConfig({ connectionId: 'c1' });
+  const res = await engine.sendMessage({
+    channel: 'telegram', senderId: 'u', chatId: 'c', text: '执行远程操作', signal: controller.signal,
+  });
+  assert.equal(res.aborted, true);
+  assert.equal(toolExecuted, 0, 'aborted remote request must not execute tools');
+  assert.equal(generateCalls, 1);
 });
 
 test('per-window selections and request ownership do not leak or jump to another window', async t => {
