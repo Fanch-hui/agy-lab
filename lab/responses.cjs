@@ -382,6 +382,7 @@ async function generateResponses({
     return outcome;
   }
   const wsScope = capabilityScope(connection);
+  let wsEmitted = false;
   const downgraded = [];
   for (;;) {
     try {
@@ -389,7 +390,6 @@ async function generateResponses({
         includeSummary, includeEncrypted,
       });
       let outcome;
-      let wsEmitted = false;
       if (connection?.responsesWebSocket === true && !unsupportedWsScopes.has(wsScope)) {
         lastStatus = undefined;
         try {
@@ -419,7 +419,7 @@ async function generateResponses({
       }
       return outcome;
     } catch (error) {
-      if (signal?.aborted) throw error;
+      if (signal?.aborted || wsEmitted) throw error;
       const capability = downgradableCapability(error, lastStatus ?? error?.httpStatus, { includeSummary, includeEncrypted });
       if (!capability) throw error;
       if (capability === 'summary') includeSummary = false;

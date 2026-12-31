@@ -601,3 +601,42 @@ test('route reset retires both busy and still opening sockets without closing cu
   }
   pool.resetIdle();
 });
+
+test('idle Responses sockets allow CLI exit but keep a reused request alive', TIME_LIMIT, async t => {
+  const server = await responsesServer(t, {
+    onRequest: (_, conn) => conn.sendEvent(completed('resp_ok', [messageItem('msg', 'Done')])),
+  });
+  const run = require('node:util').promisify(require('node:child_process').execFile);
+  const script = `
+    const { generateResponses } = require(process.argv[1]);
+    const connection = { baseUrl: process.argv[2], model: 'test', wireApi: 'responses', responsesWebSocket: true };
+    const request = { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
+    const send = () => generateResponses({ connection, request, onChunk() {} });
+    send().then(send).then(() => console.log('complete'));
+  `;
+  const { stdout } = await run(process.execPath, [
+    '-e', script, require.resolve('../lab/responses.cjs'), server.baseUrl,
+  ], { timeout: 5000 });
+  assert.equal(stdout.trim(), 'complete');
+  assert.equal(server.wsConnections.length, 1);
+  assert.equal(server.wsMessages.length, 2);
+});
+
+test('Responses does not downgrade and resend after WebSocket output', TIME_LIMIT, async t => {
+  const server = await responsesServer(t, {
+    onRequest: (_, conn) => {
+      conn.sendEvent({ type: 'response.output_text.delta', delta: 'partial', output_index: 0, content_index: 0 });
+      conn.sendEvent({ type: 'error', status: 400, error: {
+        code: 'invalid_request_error', param: 'reasoning.summary', message: 'Unsupported parameter: reasoning.summary',
+      } });
+    },
+  });
+  const connection = { baseUrl: server.baseUrl, model: 'gpt-5.4', wireApi: 'responses', responsesWebSocket: true };
+  const request = { contents: [{ role: 'user', parts: [{ text: 'Hello' }] }] };
+  const chunks = [];
+  await assert.rejects(collect(connection, request, {
+    reasoningEffort: 'high', onChunk: chunk => chunks.push(chunk),
+  }), error => error.httpStatus === 400);
+  assert.equal(chunks.length, 1);
+  assert.equal(server.wsMessages.length, 1);
+});

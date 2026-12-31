@@ -150,16 +150,21 @@ function createResponsesWsPool({ maxSockets = MAX_SOCKETS, idleMs = IDLE_MS, max
     }
   }
 
+  function reuse(entry) {
+    clearIdle(entry);
+    entry.ws.socket?.ref();
+    entry.busy = true;
+    entries.delete(entry.key);
+    entries.set(entry.key, entry);
+    return entry;
+  }
+
   async function acquire(key, openFn) {
     const openingGeneration = generation;
     const existing = entries.get(key);
     if (existing) {
       if (!existing.busy && existing.ws.readyState === 1 && now() - existing.openedAt < maxAgeMs) {
-        clearIdle(existing);
-        existing.busy = true;
-        entries.delete(key);
-        entries.set(key, existing);
-        return existing;
+        return reuse(existing);
       }
       if (existing.busy) {
         const ws = await openFn();
@@ -178,11 +183,7 @@ function createResponsesWsPool({ maxSockets = MAX_SOCKETS, idleMs = IDLE_MS, max
     if (raced && raced.ws.readyState === 1 && now() - raced.openedAt < maxAgeMs) {
       if (!raced.busy) {
         try { ws.close?.(1000); ws.terminate?.(); } catch { /* ignore */ }
-        clearIdle(raced);
-        raced.busy = true;
-        entries.delete(key);
-        entries.set(key, raced);
-        return raced;
+        return reuse(raced);
       }
       entry.ephemeral = true;
       return entry;
@@ -202,6 +203,8 @@ function createResponsesWsPool({ maxSockets = MAX_SOCKETS, idleMs = IDLE_MS, max
       closeEntry(entry, !reusable || ws.readyState !== 1);
       return;
     }
+    // An idle connection must not keep a completed CLI invocation alive.
+    entry.ws.socket?.unref();
     entry.busy = false;
     entry.chain = chain;
     clearIdle(entry);
