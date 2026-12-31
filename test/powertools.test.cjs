@@ -432,6 +432,7 @@ async function checkBundledIsolation(t, stagedDir) {
   assert.equal(panelsSrc.match(/\['quota',globalThis\.__agyLabManaged\?text\('账号与模型','Accounts & Models'\)/g)?.length, 2);
   assert.match(panelsSrc, /h\(LabModelsHost,\{lang,scope:isRemoteSsh\?'all':'api'\}\)/);
   await t.test('legacy Models selection and links open Accounts & Models', () => {
+    let enabled = true;
     let savedTab = 'models';
     let requestedTab;
     const pageSandbox = {
@@ -448,7 +449,7 @@ async function checkBundledIsolation(t, stagedDir) {
     };
     vm.runInNewContext(panelsSrc, pageSandbox, { filename: 'native-panels.js' });
     const panels = pageSandbox.__agyPanels({
-      options: () => ({ enabled: true, language: 'en' }),
+      options: () => ({ enabled, language: 'en' }),
       dashboard: () => null,
       consumeRequestedTab: () => requestedTab,
     });
@@ -467,6 +468,18 @@ async function checkBundledIsolation(t, stagedDir) {
     const labPage = panels.Page();
     assert.equal(labPage.props['data-page-tab'], 'lab');
     assert.ok(flatten(labPage).some(node => node.type?.name === 'LabSettingsTab'));
+
+    enabled = false;
+    const disabled = panels.Page();
+    const toolbar = flatten(disabled).find(node => node.props?.testId === 'agy-page-tabs');
+    assert.deepEqual(Array.from(toolbar.props.items, ([id]) => id), ['lab', 'settings']);
+    assert.equal(toolbar.props.value, 'lab');
+    assert.ok(flatten(disabled).some(node => node.type?.name === 'LabSettingsTab'));
+    assert.ok(!flatten(disabled).some(node => node.props?.testId === 'agy-refresh-dashboard'));
+    requestedTab = 'overview';
+    const fallback = panels.Page();
+    assert.equal(fallback.props['data-page-tab'], 'settings');
+    assert.ok(flatten(fallback).some(node => node.type?.name === 'Settings'));
   });
   assert.match(panelsSrc, /standaloneOfflineSnapshots=useMemo\(\(\)=>\{\s*if\(opts\.multiAccount\|\|\(globalThis\.__agyLabManaged&&!isRemoteSsh\)/);
   assert.ok(panelsSrc.includes('agy-lab-risky-banner'));

@@ -222,6 +222,28 @@ function patchPanels(src, replaceOnce) {
     "        ['pricing','价格'],\n        ...(globalThis.__agyLabManaged&&!isLabClone?[['lab','AGY Lab']]:[]),\n        ['settings','设置']",
     'native-panels.js Page top-bar AGY Lab tab',
   );
+  // Disabling Powertools must not hide Lab's independent environment settings.
+  src = replaceOnce(
+    src,
+    "      const pageTabIds=pageTabs.map(([id])=>id);",
+    `      const canShowLab=globalThis.__agyLabManaged&&!isLabClone;
+      const visibleTabs=enabled?pageTabs:pageTabs.filter(([id])=>id==='lab'||id==='settings');
+      const visibleTab=enabled||(canShowLab&&tab==='lab')?tab:'settings';
+      const pageTabIds=visibleTabs.map(([id])=>id);`,
+    'native-panels.js keep Lab settings available without dashboards',
+  );
+  src = replaceOnce(src, "'data-page-tab':enabled?tab:'settings'", "'data-page-tab':visibleTab", 'Page active tab');
+  src = replaceOnce(
+    src,
+    `enabled&&h('div',{className:'pt-toolbar'},
+            h(Tabs,{value:tab,onChange:handleTabChange,testId:'agy-page-tabs',items:pageTabs}),
+            h(Refresh,`,
+    `(enabled||canShowLab)&&h('div',{className:'pt-toolbar'},
+            h(Tabs,{value:visibleTab,onChange:handleTabChange,testId:'agy-page-tabs',items:visibleTabs}),
+            enabled&&h(Refresh,`,
+    'native-panels.js limit disabled toolbar to settings tabs',
+  );
+  src = replaceOnce(src, '!enabled?h(Settings)', "visibleTab==='settings'?h(Settings)", 'Page disabled settings fallback');
   src = replaceOnce(
     src,
     "              :tab==='pricing'?h(Pricing,{dashboard})\n              :h(Settings))));",

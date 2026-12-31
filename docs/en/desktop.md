@@ -7,7 +7,7 @@
 | Task | Default Native UI | AGY Lab enhanced UI |
 | --- | --- | --- |
 | Accounts, quota, adding and testing models | Sidebar **AGY Lab** (below **Customizations**) → **Accounts & Models** | **AGY Lab → Accounts & Models** |
-| Proxy, external model idle timeout, subagent model policy, conversation/project & MCP sync, diagnostics, updates | Sidebar **AGY Lab → Environment & Tools** | **AGY Lab → Settings → AGY Lab** |
+| Proxy, external model idle timeout, subagent model policy, conversation/project & MCP sync, diagnostics, updates | Sidebar **AGY Lab → Environment & Tools** | **AGY Lab** tab at the top right of the management page |
 
 You can also open **Accounts & Model Connections…** (*账号与模型连接…*) from the AGY Lab menu, the Windows/Linux system tray, or the Linux application launcher context menu.
 
@@ -59,11 +59,11 @@ New models default to all reasoning levels genuinely supported by that model: pr
 - **Per-Conversation Picker**: In the model picker's **Orchestrator** menu, pick **Orchestrator Model** (planner) and **Executor Model** (executor) independently for the current conversation. In custom mode, the composer button and menu row show `Planner / Executor` (hover for full names). Picked roles persist per conversation across reopens and restarts; unpicked roles and new conversations follow **Orchestrator Settings**. **Default (Gemini Pro)** resets both roles to official defaults. Lab holds sending with a notice if settings are still loading or a selected model is unavailable.
 - Orchestrator stores role choices as numbers. Lab assigns IDs in `M800–M1650`, keeps disabled variants’ IDs and avoids known official IDs. Picker choices take priority over execution contexts. When capacity runs out, each connection shows how many variants failed to load and how many lack some execution contexts. If you removed connections, hid levels or changed speeds in an older build, verify both saved roles after upgrading.
 - **Model Selector Display**: The composer trigger hides the provider suffix (keeping the full name in its hover tooltip). Dropdown rows and the Orchestrator submenu also omit the provider suffix when there is no name collision while attaching the full name as a tooltip, preserving canonical labels underneath for Powertools attribution and pricing.
-- **Scheduled Review Cadence**: Supported desktop builds (2.41.1, 2.41.2, 2.42.0, 2.43.0, 2.43.1) expose Orchestrator scheduled review under **AGY Lab → Environment & Tools** (**AGY Lab → Settings → AGY Lab** in Powertools mode). The interval counts executions from 30–60 (default 30, recommended 45). Applying restarts the language service; restart the remote language service separately for SSH.
+- **Scheduled Review Cadence**: Supported desktop builds (2.41.1, 2.41.2, 2.42.0, 2.43.0, 2.43.1) expose Orchestrator scheduled review under **AGY Lab → Environment & Tools** (**AGY Lab** tab at the top right of the management page in Powertools mode). The interval counts executions from 30–60 (default 30, recommended 45). Applying restarts the language service; restart the remote language service separately for SSH.
 
 ### Subagent Model Policy
 
-Configure globally allowed subagent models as needed under **Accounts & Models / Environment & Tools** (**AGY Lab → Environment & Tools** in native UI; **AGY Lab → Settings → AGY Lab** in Powertools mode).
+Configure globally allowed subagent models as needed under **Accounts & Models / Environment & Tools** (**AGY Lab → Environment & Tools** in native UI; **AGY Lab** tab at the top right of the management page in Powertools mode).
 
 - Off by default, preserving standard subagent behavior. When enabled, select at least one model (grouped into Official, ChatGPT Subscription, and API Access, with filtering) or enable **Allow inherit parent model** (*允许跟随主代理 (inherit)*).
 - Saved to `subagent-models.json` in Lab’s data directory and applied immediately to subsequent requests at both request-build and experiment-flag layers without restarting Lab. Saved models that become unavailable show an **Unavailable** badge and are skipped on live requests until they return.
