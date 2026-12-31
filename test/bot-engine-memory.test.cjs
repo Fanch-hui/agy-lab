@@ -76,7 +76,8 @@ test('project and personal memories enter real model requests in scope, with pro
     assert.match(text, /已确认的长期记忆/);
     assert.match(text, /本项目用英文回答/);
     assert.match(text, /本项目回归用分身三/);
-    assert.match(text, /用户当前问题：\n(?:\[调度偏好: 项目=proj-a\]\n)?继续回归/);
+    assert.match(text, /^\[调度偏好: 项目=proj-a\]/);
+    assert.match(text, /用户消息：\n继续回归$/);
     assert.equal(text.includes('用中文回答我'), false);
     assert.equal(text.includes('项目 B 用分身六'), false);
 
@@ -105,7 +106,7 @@ test('forgetting a memory removes it from later requests and blocks its source t
     content: '本轮只测试不发布', sourceMessageId: source.messageId,
   });
   await engine.sendMessage({ text: '下一轮包含记忆和旧原文吗' });
-  const withMemory = requests[1].contents.at(-1).parts[0].text;
+  const withMemory = requests[1].contents[0].parts[0].text;
   assert.match(withMemory, /本轮只测试不发布/);
   assert.match(JSON.stringify(requests[1].contents), /alpha-marker/);
   const forget = engine.memoryForget({ windowKey: 'w1', id: saved.memory.id, expectedVersion: saved.memory.version, operationId: 'forget-release' });

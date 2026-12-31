@@ -146,12 +146,18 @@ function createUsageStore({ historyStore } = {}) {
       const values = list.map(row => row[field]).filter(value => value !== null && value !== undefined);
       return values.length ? values.reduce((a, b) => a + b, 0) : null;
     };
+    const completeCache = mainRows.length > 0 && mainRows.every(row =>
+      !row.estimated && Number.isSafeInteger(row.inputTokens) && Number.isSafeInteger(row.cachedTokens)
+      && row.cachedTokens <= row.inputTokens);
+    const input = sumField(mainRows, 'inputTokens');
+    const cached = sumField(mainRows, 'cachedTokens');
     const mainSummary = {
       calls: mainRows.length,
       rounds: new Set(mainRows.map(row => row.round)).size,
-      inputTokens: sumField(mainRows, 'inputTokens'),
+      inputTokens: input,
+      cacheHitRatio: completeCache && input > 0 ? cached / input : null,
       outputTokens: sumField(mainRows, 'outputTokens'),
-      cachedTokens: sumField(mainRows, 'cachedTokens'),
+      cachedTokens: cached,
       cacheWriteTokens: sumField(mainRows, 'cacheWriteTokens'),
       thoughtsTokens: sumField(mainRows, 'thoughtsTokens'),
       reportedCalls: mainRows.filter(row => row.status === 'reported' || row.status === 'partial').length,

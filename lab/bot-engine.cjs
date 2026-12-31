@@ -11,6 +11,7 @@ const {
   HISTORY_FILE, writeJsonAtomic, readJson, sanitizeText, compactToolTrace,
 } = require('./bot-history.cjs');
 const { createBotHistoryFacade } = require('./bot-history-storage.cjs');
+const { createBotCache } = require('./bot-cache.cjs');
 const { createBotMemoryService } = require('./bot-memory.cjs');
 const { createTemporarySessionStore } = require('./bot-temp-sessions.cjs');
 const { createToolResultStore } = require('./bot-tool-results.cjs');
@@ -59,7 +60,8 @@ function createBotEngine({
     listProjects: () => botTools?.listProjects?.() || { projects: [] },
   });
   const sessions = createSessionRegistry({ historyStore, tempSessions, historyAccess });
-  const generation = createBotGeneration({ botTools, generateFn, toolResultStore });
+  const botCache = createBotCache();
+  const generation = createBotGeneration({ botTools, generateFn, toolResultStore, botCache });
 
   const listeners = new Set();
   const events = [];
@@ -77,7 +79,7 @@ function createBotEngine({
       try { return (botTools?.listProjects?.().projects || []).some(project => project.id === id); }
       catch { return false; }
     },
-    onChange: () => { try { emitStateChanged(); } catch { /* during shutdown */ } },
+    onChange: () => { botCache.clear(); try { emitStateChanged(); } catch { /* during shutdown */ } },
   });
 
   function nextRevision() { revision += 1; return revision; }
@@ -259,6 +261,7 @@ function createBotEngine({
     assertIdle();
     const key = normalizeWindowKey(windowKey);
     const target = sessions.clear(sessionId, key);
+    botCache.clear({ sessionId: target });
     lastUsageBySession.delete(target);
     taskLinks.deleteForSession(target);
     toolResultStore.clearAll();
@@ -291,6 +294,7 @@ function createBotEngine({
     assertIdle();
     const key = normalizeWindowKey(windowKey);
     sessions.remove(sessionId, options || {}, key);
+    botCache.clear({ sessionId });
     lastUsageBySession.delete(sessionId);
     taskLinks.deleteForSession(sessionId);
     clearLocalMarkers((_markerKey, marker) => marker?.sessionId === sessionId);
@@ -677,13 +681,17 @@ function createBotEngine({
           referenceState = freshRefs;
         }
       }
-      const modelInput = composeModelInput({ clean, sanitizedHint, isolated });
+      const modelInput = composeModelInput({ clean, sanitizedHint, isolated, boundProjectId: session?.projectId });
       ctx.dispatchBlockReason = !isolated && taskInfo.dispatchBlockReason ? taskInfo.dispatchBlockReason : '';
       ctx.isolated = isolated;
       const toolDeclarations = temporary || isolated ? [] : (botTools.getDeclarations(scope) || []);
+      const namespace = JSON.stringify([scope, targetSessionId || thread, session?.createdAt, startGeneration]);
+      const cache = cacheFor(resolved, rHash, namespace, isolated);
+      const replay = referenceState.references.length ? null : botCache.bind(ctx, resolved, cache, toolDeclarations, baselineSignature);
       const buildContextPlanFor = cp => buildRequestContext({
+        replay,
         priorMessages: isolated ? [] : priorMessages,
-        currentText: modelInput,
+        currentText: modelInput, boundProjectId: isolated ? null : session?.projectId,
         memoryEntries: isolated ? [] : memoryEntries,
         references: isolated ? [] : referenceState.references,
         checkpoint: isolated ? null : summarySession.rendered(cp),
@@ -734,12 +742,13 @@ function createBotEngine({
           emitChat(ctx, { type: 'stream_delta', delta: chunk }, { persist: false });
         }
       };
-      const cache = cacheFor(resolved, rHash, targetSessionId || thread, isolated);
       const validateBeforeRound = () => validator.validateBeforeRound();
       const recordUsage = persistent ? row => {
         try {
           usageStore.record({ sessionId: targetSessionId, ...row });
           refreshLastUsage(targetSessionId, row.requestId);
+          const usage = lastUsageBySession.get(targetSessionId);
+          if (ctx.prefix && usage?.requestId === row.requestId) usage.prefix = ctx.prefix;
         } catch (error) {
           console.warn('[agy-lab] Bot usage:', error?.message || error);
         }
@@ -747,7 +756,7 @@ function createBotEngine({
       if (sqliteHistory && !isolated && summaryEnabledFor(activeConnId)
           && contextPlan.plan?.overThreshold && Number(contextPlan.plan?.prefixEndSeq || 0) > 0) {
         const summaryOutcome = await summarySession.maybeSummarize({
-          sessionId: targetSessionId,
+          sessionId: targetSessionId, namespace,
           generation: Number(startGeneration),
           connection: resolved,
           rHash,
@@ -787,6 +796,9 @@ function createBotEngine({
         ...(trace.length ? { toolTrace: trace } : {}),
       };
       const res = finishRequest(result.aborted ? 'aborted' : 'completed', '', assistantPayload);
+      if (!result.aborted && res.assistantMessage && ctx.toolBatch && startMemoryRevision === memoryService.getRevision()) {
+        replay?.remember(ctx.toolBatch);
+      }
       return { ...result, toolTrace: trace, requestId: reqId, ...(targetSessionId ? { sessionId: targetSessionId } : {}),
         ...(temporary ? { temporary: true } : {}), ...(isolated ? { isolated: true } : {}),
         assistantMessage: res.assistantMessage?.messageId || null };
@@ -902,6 +914,8 @@ function createBotEngine({
       : null;
     const projection = buildPreviewProjection({
       session, temporary, draft, connection: conn, sanitizedHint,
+      previewReplay: conn && !temporary && !refs.references.length
+        ? declarations => botCache.preview(sid, key, connectionSignature(conn), declarations) : null,
       priorMessages,
       memoryService, taskLinks, scheduler: botTools?.scheduler, botTools,
       references: refs.references, checkpoint: summarySession.rendered(checkpoint),
@@ -1015,6 +1029,7 @@ function createBotEngine({
     }
     recipientChallenges.deleteForWindow(key);
     clearLocalMarkers((_markerKey, marker) => marker?.windowKey === key);
+    botCache.clear({ windowKey: key });
     sessions.releaseWindow(key);
     toolResultStore.deleteWhere(row => String(row.ownerKey).startsWith(`w:${key}:`));
   }
@@ -1023,7 +1038,7 @@ function createBotEngine({
     getState, setConfig, clearHistory, sendMessage, pollEvents, startMonitor, stopMonitor,
     abort, createSession, switchSession, deleteSession, dismissEvents,
     releaseWindow,
-    close: () => { stopMonitor(); tempSessions.close(); historyStore.close(); },
+    close: () => { stopMonitor(); botCache.clear(); tempSessions.close(); historyStore.close(); },
     upgradeHistory: (windowKey = undefined) => {
       assertIdle();
       const result = historyStore.upgradeHistory();

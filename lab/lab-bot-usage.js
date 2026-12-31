@@ -207,7 +207,25 @@
             ? ui.el('span', { className: 'agy-lab-bot-usage-badge' }, (summaryUse.inputTokens == null && summaryUse.outputTokens == null)
               ? t('未上报', 'Not reported') : t('部分上报', 'Partially reported')) : null),
         ui.el('div', { className: 'agy-lab-bot-usage-usage-line' }, summaryParts));
-      return [section(t('实际用量', 'Actual usage'), [mainNode, summaryNode])];
+      const details = [mainNode];
+      if (Number.isFinite(main.cacheHitRatio)) {
+        details.push(row(t('主请求缓存命中率', 'Main cache hit rate'),
+          `${(main.cacheHitRatio * 100).toFixed(1)}%`, 'usage-cache-rate'));
+      }
+      const prefix = usage.prefix;
+      if (prefix?.incremental) {
+        details.push(note(t('最近一次发送采用增量续接', 'Last send used incremental continuation')));
+      } else if (prefix?.previousCount > 0) {
+        const labels = {
+          history: t('历史', 'history'), tools: t('工具', 'tools'), choice: t('工具限制', 'tool choice'),
+          routing: t('路由', 'routing'), options: t('参数', 'options'), field: t('协议', 'protocol'),
+        };
+        details.push(row(t('最近一次输入前缀匹配', 'Last input prefix match'),
+          `${prefix.matched}${prefix.truncated ? '+' : ''} / ${prefix.previousCount}`, 'usage-prefix'));
+        if (prefix.changes.length) details.push(note(t('变化项：', 'Changed: ') +
+          prefix.changes.map(key => labels[key]).join(t('、', ', '))));
+      }
+      return [section(t('实际用量', 'Actual usage'), [...details, summaryNode])];
     }
 
     function renderSummarySection(snap) {

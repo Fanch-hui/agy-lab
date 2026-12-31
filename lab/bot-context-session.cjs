@@ -44,22 +44,24 @@ function loadTaskInfo({ taskLinks, scheduler, session, temporary = false, clean 
   });
 }
 
-function composeModelInput({ clean, sanitizedHint, isolated = false }) {
-  const hintPrefix = isolated ? '' : buildContextHintPrefix(sanitizedHint);
+function composeModelInput({ clean, sanitizedHint, isolated = false, boundProjectId }) {
+  const dynamic = boundProjectId && sanitizedHint ? { ...sanitizedHint, projectId: undefined } : sanitizedHint;
+  const hintPrefix = isolated ? '' : buildContextHintPrefix(dynamic);
   return hintPrefix ? `${hintPrefix}\n${clean}` : clean;
 }
 
 function buildPreviewProjection({
   session, temporary = false, draft = '', connection = null, sanitizedHint = null,
-  priorMessages = [], memoryService, taskLinks, scheduler, botTools, references = [], checkpoint = null,
+  priorMessages = [], previewReplay, memoryService, taskLinks, scheduler, botTools, references = [], checkpoint = null,
 }) {
   const clean = String(draft || '');
   const memoryEntries = memoryEntriesFor({ memoryService, session, temporary });
   const taskInfo = loadTaskInfo({ taskLinks, scheduler, session, temporary, clean });
-  const modelInput = composeModelInput({ clean, sanitizedHint });
+  const modelInput = composeModelInput({ clean, sanitizedHint, boundProjectId: session?.projectId });
+  const toolDeclarations = temporary ? [] : (botTools?.getDeclarations?.('desktop') || []);
   const built = buildRequestContext({
-    priorMessages,
-    currentText: modelInput,
+    priorMessages, replay: previewReplay?.(toolDeclarations),
+    currentText: modelInput, boundProjectId: session?.projectId,
     memoryEntries,
     references,
     checkpoint,
@@ -67,7 +69,7 @@ function buildPreviewProjection({
     connection,
     systemInstruction: SYSTEM_INSTRUCTION,
     temporary,
-    toolDeclarations: temporary ? [] : (botTools?.getDeclarations?.('desktop') || []),
+    toolDeclarations,
   });
   return {
     built, memoryEntries, taskInfo, modelInput,

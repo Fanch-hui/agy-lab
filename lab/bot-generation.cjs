@@ -1,10 +1,11 @@
 'use strict';
 
 // Model/tool loop orchestration separated from the Bot engine state facade.
+const { pruneReplay } = require('./bot-cache.cjs');
 const { randomUUID } = require('node:crypto');
 const { formatArgsSummary, sanitizeText } = require('./bot-history.cjs');
 const { fitContents } = require('./bot-context.cjs');
-const { createBudgetWire } = require('./bot-context-request.cjs');
+const { createBudgetWire, withOpening } = require('./bot-context-request.cjs');
 const { createUsageCallbacks } = require('./bot-usage.cjs');
 
 function isAbortError(error, signal) {
@@ -23,7 +24,7 @@ function contextTooLarge(estimate, budget, stage = 'round') {
   return error;
 }
 
-function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
+function createBotGeneration({ botTools, generateFn, toolResultStore, botCache } = {}) {
   async function runToolRounds({
     connection, clean, ctx, signal, onDelta, hint, cache,
     maxToolRounds, updateRequest, emitChat, recordUsage, validateBeforeRound, contextPlan,
@@ -37,8 +38,9 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
     if (budget <= 0) {
       throw contextTooLarge(contextPlan.stats?.totalEstimate || 0, budget, 'preflight');
     }
-    let contents = JSON.parse(JSON.stringify(contextPlan.contents || []));
+    let contents = JSON.parse(JSON.stringify(contextPlan.roundContents || contextPlan.contents || []));
     const toolTrace = [];
+    let intact = Boolean(contextPlan.replayEnabled);
 
     for (let round = 0; round < maxToolRounds; round++) {
       if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
@@ -48,6 +50,7 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
       }
       const fitted = fitContents(contents, budget, { fixedTokens });
       contents = fitted.contents;
+      if (fitted.trimmedTools || fitted.compactedUnits) intact = false;
       if (fitted.overBudget) throw contextTooLarge(fitted.estimate, budget, 'round');
       let textOut = '';
       const fnCalls = [];
@@ -57,11 +60,12 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
       }
       const request = {
         systemInstruction: { parts: [{ text: systemText }] },
-        contents,
+        contents: withOpening(contents, contextPlan.opening),
         ...(declarations.length ? { tools: [{ functionDeclarations: declarations }] } : {}),
         ...(generationConfig ? { generationConfig } : {}),
       };
       const wire = createBudgetWire({ budget });
+      botCache?.watch(wire, ctx, cache);
       const usageCallbacks = createUsageCallbacks({
         ctx, purpose: 'main', round, recordUsage,
       });
@@ -95,7 +99,10 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
         throw error;
       }
       if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
-      if (!fnCalls.length) return { reply: textOut.trim() || '（模型未返回文本内容）', toolTrace };
+      if (!fnCalls.length) {
+        if (intact && round && textOut.trim()) ctx.toolBatch = contents.slice(-2 * round);
+        return { reply: textOut.trim() || '（模型未返回文本内容）', toolTrace };
+      }
       if (ctx.temporary || ctx.isolated) {
         return {
           reply: textOut.trim() || (ctx.temporary
@@ -108,7 +115,10 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
       if (textOut.trim()) modelParts.push({ text: textOut });
       for (const call of fnCalls) {
         modelParts.push({
-          functionCall: { ...(call.id ? { id: call.id } : {}), name: call.name, args: call.args },
+          functionCall: {
+            ...(call.id ? { id: call.id } : {}), name: call.name,
+            args: call.name === 'dispatch_task' ? { ...call.args } : call.args,
+          },
           ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
         });
       }
@@ -200,6 +210,7 @@ function createBotGeneration({ botTools, generateFn, toolResultStore } = {}) {
       }
       if (signal?.aborted) return { reply: stoppedReply(textOut), toolTrace, aborted: true };
       contents.push({ role: 'user', parts: resultParts });
+      if (contextPlan.hasReplay) contents = pruneReplay(contents, fnCalls, budget, fixedTokens);
     }
     return { reply: '已达到最大工具调用轮次上限，请缩小范围或继续追问。', toolTrace };
   }

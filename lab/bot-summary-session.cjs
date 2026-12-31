@@ -82,7 +82,7 @@ function createSummarySession({ checkpoints, historyStore } = {}) {
   }
 
   async function maybeSummarize({
-    sessionId, generation, connection, rHash, signal = null, requestId = '',
+    sessionId, generation, namespace = sessionId, connection, rHash, signal = null, requestId = '',
     generateFn, ctx = {}, priorMessages = [], checkpoint = null, contextPlan,
     isEnabled = () => false, assemblePlan, recordUsage = null,
     emitProgress = () => {}, updateRequest = () => {}, validator = null,
@@ -124,7 +124,7 @@ function createSummarySession({ checkpoints, historyStore } = {}) {
     }
 
     notify('running', { startSeq, endSeq });
-    const summaryCache = cacheFor(connection, rHash, `summary:${sessionId}`, false);
+    const summaryCache = cacheFor(connection, rHash, JSON.stringify(['summary', namespace, generation]), false);
     const summaryResult = await generateSummaryCandidate({
       generateFn, connection, signal, messages: priorMessages, sessionId,
       generation, previousCheckpoint: checkpoint, budget: contextPlan.budget,

@@ -132,6 +132,7 @@ function createBotHistoryStore(historyFile) {
         .filter(s => s && typeof s.id === 'string' && s.id)
         .map(s => ({
           id: s.id,
+          generation: Number.isSafeInteger(s.generation) ? s.generation : 0,
           title: typeof s.title === 'string' && s.title.trim() ? s.title.trim() : DEFAULT_TITLE,
           createdAt: typeof s.createdAt === 'string' ? s.createdAt : now,
           updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : (typeof s.createdAt === 'string' ? s.createdAt : now),
@@ -192,7 +193,7 @@ function createBotHistoryStore(historyFile) {
 
   function save() {
     pruneMessages();
-    const slimSessions = sessions.map(({ id, title, createdAt, updatedAt }) => ({ id, title, createdAt, updatedAt }));
+    const slimSessions = sessions.map(({ id, title, createdAt, updatedAt, generation }) => ({ id, title, createdAt, updatedAt, generation }));
     writeJsonAtomic(historyFile, {
       version: 2,
       activeSessionId,
@@ -216,6 +217,7 @@ function createBotHistoryStore(historyFile) {
     return sortSessions(sessions).map(s => ({
       id: s.id,
       title: s.title,
+      generation: s.generation || 0,
       createdAt: s.createdAt,
       updatedAt: s.updatedAt,
       messageCount: counts.get(s.id) || 0,
@@ -309,6 +311,7 @@ function createBotHistoryStore(historyFile) {
     messages = messages.filter(msg => !isDesktopMessage(msg) || (msg.sessionId || DEFAULT_SESSION_ID) !== target);
     const session = findSession(target);
     if (session) {
+      session.generation = (session.generation || 0) + 1;
       session.title = DEFAULT_TITLE;
       session.updatedAt = new Date().toISOString();
     }

@@ -119,6 +119,7 @@ function schema(database) {
       UNIQUE(scope_kind, scope_id, seq)
     );
     CREATE INDEX IF NOT EXISTS messages_scope_seq ON messages(scope_kind, scope_id, seq DESC);
+    CREATE INDEX IF NOT EXISTS messages_scope_request ON messages(scope_kind, scope_id, request_id);
 
     CREATE TABLE IF NOT EXISTS requests (
       request_id TEXT NOT NULL,
@@ -195,6 +196,7 @@ function schema(database) {
     );
     CREATE INDEX IF NOT EXISTS task_links_session ON task_links(session_id, updated_at DESC);
     CREATE INDEX IF NOT EXISTS task_links_job ON task_links(job_id);
+    CREATE INDEX IF NOT EXISTS task_links_source ON task_links(source_message_id);
 
     CREATE TABLE IF NOT EXISTS checkpoints (
       id TEXT PRIMARY KEY,

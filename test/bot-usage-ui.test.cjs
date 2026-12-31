@@ -512,6 +512,7 @@ test('Bot usage mount renders composer indicator, read-only breakdown, summary c
   const inputNode = makeNode('input', doc);
   doc.body.append(inputNode);
   let previewValue = richPreview();
+  previewValue.lastUsage.prefix = { previousCount: 5000, matched: 4096, truncated: true, changes: ['tools'] };
   let summaryText = '<b>旧摘要</b>';
   let summaryPresent = true;
   const configCalls = [];
@@ -579,6 +580,9 @@ test('Bot usage mount renders composer indicator, read-only breakdown, summary c
   assert.match(byTest(popover, 'usage-references-included').textContent, /#2/);
   assert.match(popover.textContent, /项目甲/);
   assert.match(popover.textContent, /部分历史消息已截断/);
+  assert.match(byTest(popover, 'usage-prefix').textContent, /4096\+ \/ 5000/);
+  assert.match(popover.textContent, /变化项：工具/);
+  assert.ok(!byTest(popover, 'usage-cache-rate'));
   assert.match(byTest(popover, 'usage-main').textContent, /部分上报/);
   assert.match(byTest(popover, 'usage-main').textContent, /未上报 1 次/);
   assert.match(byTest(popover, 'usage-summary').textContent, /未上报/);

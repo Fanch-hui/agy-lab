@@ -3,7 +3,7 @@
 // Shared Bot request assembly for preview, preflight, and every tool round.
 const {
   estimateTokens, inputBudget, fitContents, truncateForBudget,
-  MEMORY_TOKEN_CAP, MEMORY_RATIO, MEMORY_HEADER,
+  MEMORY_TOKEN_CAP, MEMORY_RATIO, MEMORY_HEADER, TOOL_SHRINK_RATIO,
   HISTORY_TRUNCATION_NOTE, COMPACT_RATIO, COMPACT_TARGET_RATIO, RECENT_TURNS_KEPT,
 } = require('./bot-context.cjs');
 const { outputTokensFor } = require('./output-tokens.cjs');
@@ -193,8 +193,10 @@ function completeTurnUnits(messages = []) {
   return { units, blockedHistorySkipped };
 }
 
-function selectHistory(units, limit) {
+function selectHistory(units, limit, replay, replayRoom) {
   const selected = [];
+  const callIds = new Set();
+  let previewTokens = 0;
   let used = 0;
   let truncated = false;
   const costOf = message => estimateTokens(message) + 2;
@@ -208,7 +210,16 @@ function selectHistory(units, limit) {
     const modelMessage = { role: 'model', parts: [{ text: answerText }] };
     const fullCost = costOf(userMessage) + costOf(modelMessage);
     if (fullCost <= room) {
-      selected.push({ user: userMessage, model: modelMessage });
+      const entry = replayRoom > 0 && unit.requestId && replay?.read(unit.requestId);
+      if (entry && entry.cost <= replayRoom && entry.cost + fullCost <= room && !entry.ids.some(id => callIds.has(id))) {
+        for (const id of entry.ids) callIds.add(id);
+        selected.push({ user: userMessage, model: modelMessage, batch: entry.batch });
+        if (!entry.batch) previewTokens += entry.cost;
+        replayRoom -= entry.cost;
+        used += entry.cost;
+      } else {
+        selected.push({ user: userMessage, model: modelMessage });
+      }
       used += fullCost;
       continue;
     }
@@ -240,8 +251,8 @@ function selectHistory(units, limit) {
     }
   }
   selected.reverse();
-  const messages = selected.flatMap(item => [item.user, item.model]);
-  return { messages, used, count: selected.length, truncated };
+  const messages = selected.flatMap(item => [item.user, ...(item.batch || []), item.model]);
+  return { messages, used, count: selected.length, truncated, previewTokens, hasReplay: callIds.size > 0 };
 }
 
 function formatTaskContext(taskContext) {
@@ -253,14 +264,22 @@ function formatTaskContext(taskContext) {
   return { text, used: estimateTokens(text) };
 }
 
-function buildCurrentBlocks({ memoryText, summaryText, referenceText, taskText, hardText }, currentText) {
-  const blocks = [memoryText, summaryText, referenceText, taskText, hardText].filter(Boolean);
+// Keep reference data at user priority. Reattach after fitting so later tool rounds
+// cannot drop it when an earlier turn is removed or condensed.
+function withOpening(contents, opening) {
+  if (!opening) return contents;
+  const [first, ...tail] = contents;
+  return [{ role: 'user', parts: [{ text: opening + first.parts[0].text }] }, ...tail];
+}
+
+function buildCurrentBlocks({ referenceText, taskText, hardText }, currentText) {
+  const blocks = [referenceText, taskText, hardText].filter(Boolean);
   if (!blocks.length) return String(currentText || '');
   return `${blocks.join('\n\n')}\n\n${CURRENT_LABEL}\n${currentText}`;
 }
 
 function buildRequestContext({
-  priorMessages = [], currentText = '', memoryEntries = [], references = [], summary = null,
+  priorMessages = [], currentText = '', boundProjectId = null, replay = null, memoryEntries = [], references = [], summary = null,
   checkpoint = null, hardConstraints = [], taskContext = '', connection = null,
   systemInstruction = '', temporary = false, toolDeclarations = [], generationConfig = undefined,
 } = {}) {
@@ -276,13 +295,14 @@ function buildRequestContext({
   const fixedTokens = estimateTokens({ ...wrapper, contents: [] });
   const budgetInfo = inputBudget(connection);
   const budget = budgetInfo.availableInput;
+  const project = boundProjectId && !temporary ? `[调度偏好: 项目=${boundProjectId}]` : '';
   const hard = formatHardConstraints(hardConstraints);
   const task = formatTaskContext(taskContext);
   const { units, blockedHistorySkipped } = completeTurnUnits(priorMessages);
 
   function assembleOnce(useReferences) {
     const hardFrame = { role: 'user', parts: [{ text: buildCurrentBlocks({ taskText: task.text, hardText: hard.text }, currentText) }] };
-    let optionalRoom = Math.max(0, budget - fixedTokens - (estimateTokens(hardFrame) + 2));
+    let optionalRoom = Math.max(0, budget - fixedTokens - (estimateTokens(hardFrame) + 2) - (project ? estimateTokens(project) : 0));
     const memoryLimit = Math.min(MEMORY_TOKEN_CAP, Math.floor(budget * MEMORY_RATIO_MAX), optionalRoom);
     const memory = selectMemory(memoryEntries, memoryLimit);
     optionalRoom = Math.max(0, optionalRoom - memory.used);
@@ -302,18 +322,21 @@ function buildRequestContext({
           return !(maxSeq > 0 && maxSeq <= coveredEnd);
         })
       : units;
+    const stable = [project, memory.text, summarySel.text].filter(Boolean);
+    const opening = stable.length ? stable.join('\n\n') + '\n\n用户消息：\n' : '';
+    const reserved = opening ? estimateTokens(JSON.stringify(opening)) : 0;
     const currentUserText = buildCurrentBlocks({
-      memoryText: memory.text, summaryText: summarySel.text, referenceText: refs.text,
+      referenceText: refs.text,
       taskText: task.text, hardText: hard.text,
     }, currentText);
     const currentMessage = { role: 'user', parts: [{ text: currentUserText }] };
     const currentFrameTokens = estimateTokens(currentMessage) + 2;
-    const historyLimit = Math.max(0, budget - fixedTokens - currentFrameTokens);
+    const historyLimit = Math.max(0, budget - fixedTokens - reserved - currentFrameTokens);
     const toRaw = unit => [
       { role: 'user', parts: [{ text: String(unit.user?.text || '') }] },
       { role: 'model', parts: [{ text: String(unit.assistant?.text || '') }] },
     ];
-    const fullEstimate = envelope([...activeUnits.flatMap(toRaw), currentMessage]);
+    const fullEstimate = reserved + envelope([...activeUnits.flatMap(toRaw), currentMessage]);
     const threshold = Math.floor(budget * COMPACT_RATIO);
     const compactTarget = Math.floor(budget * COMPACT_TARGET_RATIO);
     const overThreshold = fullEstimate > threshold;
@@ -322,24 +345,31 @@ function buildRequestContext({
     if (overThreshold) {
       const maxPrefix = Math.max(0, activeUnits.length - RECENT_TURNS_KEPT);
       const summaryReserve = summarySel.included ? 0 : Math.min(SUMMARY_TOKEN_CAP, Math.floor(budget * SUMMARY_RATIO));
-      for (let count = 1; count <= maxPrefix; count++) {
-        prefixUnits = count;
-        const candidate = activeUnits[count - 1];
-        prefixEndSeq = Number(candidate?.assistant?.seq ?? candidate?.user?.seq ?? 0) || null;
-        const remaining = activeUnits.slice(count).flatMap(toRaw);
-        if (envelope([...remaining, currentMessage]) + summaryReserve <= compactTarget) break;
+      // Starting at the tail bounds work by the window instead of rescanning every suffix.
+      let cost = reserved + envelope([currentMessage]) + summaryReserve;
+      prefixUnits = activeUnits.length;
+      while (prefixUnits > 1) {
+        const next = estimateTokens(toRaw(activeUnits[prefixUnits - 1]));
+        if (cost + next > compactTarget && prefixUnits <= maxPrefix) break;
+        cost += next;
+        prefixUnits--;
       }
+      prefixUnits = Math.min(prefixUnits, maxPrefix);
+      const candidate = activeUnits[prefixUnits - 1];
+      prefixEndSeq = Number(candidate?.assistant?.seq ?? candidate?.user?.seq ?? 0) || null;
     }
     const compactionPlan = {
       overThreshold, fullEstimate, threshold, target: compactTarget,
       prefixUnits, prefixEndSeq, preserveRecent: RECENT_TURNS_KEPT,
       budget, activeUnits: activeUnits.length, coveredEnd: coveredEnd || null,
     };
-    const history = selectHistory(activeUnits, historyLimit);
+    // Tool replay is optional and must not evict conversation text or trigger compaction.
+    const replayRoom = Math.floor(budget * TOOL_SHRINK_RATIO) - fullEstimate;
+    const history = selectHistory(activeUnits, historyLimit, replay, replayRoom);
     const contents = [...history.messages, currentMessage];
-    const fitted = fitContents(contents, budget, { fixedTokens });
+    const fitted = fitContents(contents, budget, { fixedTokens: fixedTokens + reserved });
     return {
-      contents: fitted.contents, fitted, memory, refs, summary: summarySel, currentUserText,
+      opening, reserved, contents: withOpening(fitted.contents, opening), fitted, memory, refs, summary: summarySel, currentUserText,
       history, currentFrameTokens, historyLimit, compactionPlan,
     };
   }
@@ -357,18 +387,18 @@ function buildRequestContext({
     }
   }
   const finalContents = assembled.contents;
-  const finalEstimate = envelope(finalContents);
+  const finalEstimate = envelope(finalContents) + assembled.history.previewTokens;
   const fitted = assembled.fitted;
   const overBudget = finalEstimate > budget;
   const historyMessages = Math.max(0, finalContents.length - 1);
-  const historyTokens = historyMessages ? estimateTokens(finalContents.slice(0, -1)) : 0;
+  const historyTokens = historyMessages ? estimateTokens(assembled.fitted.contents.slice(0, -1)) : 0;
   const systemAndTools = wrapperTokens({ systemText, toolDeclarations: declarations, generationConfig: resolvedGenerationConfig });
   const stats = {
     ...budgetInfo,
     systemAndTools,
     currentInput: estimateTokens(currentText),
     currentFrame: assembled.currentFrameTokens,
-    history: historyTokens,
+    history: historyTokens + assembled.history.previewTokens,
     historyLimit: assembled.historyLimit,
     memory: assembled.memory.used,
     summary: assembled.summary.used,
@@ -396,7 +426,9 @@ function buildRequestContext({
   };
   return {
     contents: finalContents, stats, budgetInfo, budget,
-    fixedTokens, systemText, toolDeclarations: declarations, generationConfig: resolvedGenerationConfig,
+    replayEnabled: Boolean(replay), hasReplay: assembled.history.hasReplay,
+    opening: assembled.opening, roundContents: assembled.fitted.contents,
+    fixedTokens: fixedTokens + assembled.reserved, systemText, toolDeclarations: declarations, generationConfig: resolvedGenerationConfig,
     plan: assembled.compactionPlan,
     checkpoint: checkpoint && assembled.summary.included ? {
       id: checkpoint.id, endSeq: checkpoint.endSeq, sourceVersion: checkpoint.sourceVersion,
@@ -427,7 +459,7 @@ function createBudgetWire({ budget, estimateTokens: estimate = estimateTokens } 
 }
 
 module.exports = {
-  buildRequestContext, composeSystemText, generationConfigFor, createBudgetWire,
+  buildRequestContext, withOpening, composeSystemText, generationConfigFor, createBudgetWire,
   completeTurnUnits, selectMemory, selectReferences, selectSummary,
   REFERENCE_TOKEN_CAP, REFERENCE_RATIO, SUMMARY_TOKEN_CAP, SUMMARY_RATIO, MAX_REFERENCES,
   SUMMARY_HEADER, REFERENCE_HEADER, HARD_HEADER, TASK_HEADER, selectCheckpoint,
