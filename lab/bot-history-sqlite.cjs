@@ -1,0 +1,523 @@
+'use strict';
+
+// Private, single-writer Bot history storage on the runtime's built-in SQLite.
+// Existing JSON history is never rewritten unless an explicit migration succeeds.
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const DB_FILE = 'bot-history.sqlite3';
+const SCHEMA_VERSION = 1;
+const PAGE_LIMIT = 50;
+const DEFAULT_TITLE = '新对话';
+const DEFAULT_SESSION_ID = 'default';
+
+function databaseClass() {
+  return process.getBuiltinModule?.('node:sqlite')?.DatabaseSync || null;
+}
+
+function sqliteAvailable() {
+  return Boolean(databaseClass());
+}
+
+function normalizeTitle(value) {
+  const title = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
+  return title ? (title.length > 40 ? `${title.slice(0, 39)}…` : title) : DEFAULT_TITLE;
+}
+
+function titleFromText(text) {
+  const clean = typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
+  if (!clean) return DEFAULT_TITLE;
+  return clean.length > 26 ? `${clean.slice(0, 25)}…` : clean;
+}
+
+function privateFile(file) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  try { fs.chmodSync(path.dirname(file), 0o700); } catch { /* user-managed directory */ }
+  const fd = fs.openSync(file, 'a', 0o600);
+  try { fs.fchmodSync(fd, 0o600); } finally { fs.closeSync(fd); }
+}
+
+function newId(prefix) {
+  return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
+}
+
+function transact(database, fn) {
+  database.exec('BEGIN IMMEDIATE');
+  try {
+    const result = fn();
+    database.exec('COMMIT');
+    return result;
+  } catch (error) {
+    try { database.exec('ROLLBACK'); } catch { /* preserve the original failure */ }
+    throw error;
+  }
+}
+
+function openDatabase(file, { create = true } = {}) {
+  const DatabaseSync = databaseClass();
+  if (!DatabaseSync) throw new Error('当前运行环境缺少内置 SQLite，无法打开本地记忆库。');
+  if (!create && !fs.existsSync(file)) throw new Error('记忆库尚未建立。');
+  privateFile(file);
+  const db = new DatabaseSync(file);
+  try {
+    db.exec('PRAGMA busy_timeout = 2000; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function schema(database) {
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      mode TEXT NOT NULL DEFAULT 'normal',
+      project_id TEXT,
+      project_name TEXT,
+      title TEXT NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 0,
+      revision INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS sessions_updated ON sessions(updated_at DESC, id DESC);
+
+    CREATE TABLE IF NOT EXISTS messages (
+      message_id TEXT PRIMARY KEY,
+      scope_kind TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      role TEXT NOT NULL,
+      text TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'complete',
+      request_id TEXT,
+      created_at TEXT NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 0,
+      channel TEXT NOT NULL DEFAULT 'desktop',
+      thread TEXT,
+      tool_trace_json TEXT,
+      replay_blocked INTEGER NOT NULL DEFAULT 0,
+      UNIQUE(scope_kind, scope_id, seq)
+    );
+    CREATE INDEX IF NOT EXISTS messages_scope_seq ON messages(scope_kind, scope_id, seq DESC);
+
+    CREATE TABLE IF NOT EXISTS requests (
+      request_id TEXT NOT NULL,
+      scope_kind TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      status TEXT NOT NULL,
+      user_seq INTEGER,
+      started_at TEXT NOT NULL,
+      ended_at TEXT,
+      error TEXT,
+      PRIMARY KEY(request_id, scope_kind, scope_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS memories (
+      id TEXT PRIMARY KEY,
+      owner_scope TEXT NOT NULL,
+      scope_kind TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      topic_key TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_message_id TEXT,
+      source_version INTEGER NOT NULL DEFAULT 0,
+      state TEXT NOT NULL,
+      version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      expires_at TEXT,
+      UNIQUE(owner_scope, scope_kind, scope_id, topic_key)
+    );
+    CREATE INDEX IF NOT EXISTS memories_scope ON memories(owner_scope, scope_kind, scope_id, state);
+
+    CREATE TABLE IF NOT EXISTS source_links (
+      derived_kind TEXT NOT NULL,
+      derived_id TEXT NOT NULL,
+      source_kind TEXT NOT NULL,
+      source_id TEXT NOT NULL,
+      source_version INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY(derived_kind, derived_id, source_kind, source_id)
+    );
+    CREATE INDEX IF NOT EXISTS source_links_source ON source_links(source_kind, source_id);
+
+    CREATE TABLE IF NOT EXISTS tombstones (
+      object_kind TEXT NOT NULL,
+      object_id TEXT NOT NULL,
+      version INTEGER NOT NULL,
+      reason TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(object_kind, object_id)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE IF NOT EXISTS quarantine (
+      id TEXT PRIMARY KEY,
+      source_kind TEXT NOT NULL,
+      source_index INTEGER NOT NULL,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS deleted_scopes (
+      scope_kind TEXT NOT NULL,
+      scope_id TEXT NOT NULL,
+      deleted_at TEXT NOT NULL,
+      PRIMARY KEY(scope_kind, scope_id)
+    ) WITHOUT ROWID;
+  `);
+}
+
+function sessionIdOf(row) {
+  return row.id;
+}
+
+function rowToSession(row) {
+  return {
+    id: sessionIdOf(row),
+    title: row.title,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    projectId: row.project_id || null,
+    projectName: row.project_name || null,
+    mode: row.mode || 'normal',
+    generation: Number(row.generation || 0),
+    revision: Number(row.revision || 1),
+  };
+}
+
+function parseTrace(value) {
+  if (!value) return undefined;
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : undefined;
+  } catch { return undefined; }
+}
+
+function rowToMessage(row) {
+  const trace = parseTrace(row.tool_trace_json);
+  return {
+    messageId: row.message_id,
+    seq: Number(row.seq),
+    role: row.role,
+    text: row.text,
+    status: row.status,
+    requestId: row.request_id || undefined,
+    timestamp: row.created_at,
+    generation: Number(row.generation || 0),
+    ...(row.scope_kind === 'desktop' ? { channel: 'desktop', sessionId: row.scope_id } : { channel: row.channel || 'remote', thread: row.thread || row.scope_id }),
+    ...(trace?.length ? { toolTrace: trace } : {}),
+    ...(row.replay_blocked ? { replayBlocked: true } : {}),
+  };
+}
+
+function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false } = {}) {
+  if (!file) throw new Error('缺少 Bot 历史库位置。');
+  let db = openDatabase(file);
+  try {
+    schema(db);
+    db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  } catch (error) {
+    try { db.close(); } catch { /* ignore */ }
+    throw error;
+  }
+
+  function close() {
+    if (!db) return;
+    try { db.close(); } finally { db = null; }
+  }
+
+  function requireDb() {
+    if (!db) throw new Error('本地历史库已关闭。');
+    return db;
+  }
+
+  function meta(key) {
+    return requireDb().prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value;
+  }
+
+  function setMeta(key, value) {
+    requireDb().prepare('INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+      .run(key, String(value));
+  }
+
+  function ensureDefaultIfEmpty() {
+    const row = requireDb().prepare('SELECT COUNT(*) AS n FROM sessions').get();
+    if (Number(row?.n || 0) > 0) return;
+    const stamp = new Date().toISOString();
+    requireDb().prepare(`INSERT INTO sessions(id, mode, title, generation, revision, created_at, updated_at)
+      VALUES (?, 'normal', ?, 0, 1, ?, ?)`).run(DEFAULT_SESSION_ID, DEFAULT_TITLE, stamp, stamp);
+    requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+      .run(DEFAULT_SESSION_ID);
+  }
+  ensureDefaultIfEmpty();
+
+  function findSession(sessionId) {
+    if (typeof sessionId !== 'string' || !sessionId) return null;
+    return requireDb().prepare('SELECT * FROM sessions WHERE id = ?').get(sessionId) || null;
+  }
+
+  function sessionInfo(sessionId) {
+    const row = findSession(sessionId);
+    return row ? rowToSession(row) : null;
+  }
+
+  function findMessage(messageId) {
+    if (typeof messageId !== 'string' || !messageId) return null;
+    return requireDb().prepare('SELECT * FROM messages WHERE message_id = ?').get(messageId) || null;
+  }
+
+  function searchMessages({ query, sessionId = null, projectId = null, limit = 8 } = {}) {
+    const terms = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 8);
+    if (!terms.length) return [];
+    const size = Math.max(1, Math.min(30, Math.floor(Number(limit) || 8)));
+    const clauses = ["m.scope_kind = 'desktop'"];
+    const params = [];
+    if (sessionId) {
+      clauses.push('m.scope_id = ?');
+      params.push(String(sessionId));
+    } else if (projectId) {
+      clauses.push("s.project_id = ?");
+      params.push(String(projectId));
+    } else {
+      return [];
+    }
+    for (const term of terms) {
+      clauses.push('instr(lower(m.text), ?) > 0');
+      params.push(term);
+    }
+    const rows = requireDb().prepare(`SELECT m.*, s.project_id, s.project_name FROM messages m
+      JOIN sessions s ON s.id = m.scope_id
+      WHERE ${clauses.join(' AND ')} ORDER BY m.created_at DESC, m.seq DESC LIMIT ?`).all(...params, size * 3);
+    const lower = terms;
+    return rows.map(row => {
+      const text = String(row.text || '');
+      const low = text.toLowerCase();
+      const first = Math.min(...lower.map(term => { const at = low.indexOf(term); return at < 0 ? low.length : at; }));
+      const start = Math.max(0, first - 60);
+      const snippet = `${start > 0 ? '…' : ''}${text.slice(start, start + 170)}${start + 170 < text.length ? '…' : ''}`;
+      return {
+        messageId: row.message_id, sessionId: row.scope_id, seq: Number(row.seq), role: row.role,
+        snippet, createdAt: row.created_at, replayBlocked: Boolean(row.replay_blocked),
+        projectId: row.project_id || null, projectName: row.project_name || null,
+        score: terms.reduce((n, term) => n + low.split(term).length - 1, 0),
+      };
+    }).sort((a, b) => b.score - a.score || b.createdAt.localeCompare(a.createdAt)).slice(0, size)
+      .map(({ score, ...row }) => row);
+  }
+
+  function currentRequest(requestId, scopeKind, scopeId) {
+    if (!requestId) return null;
+    return requireDb().prepare('SELECT * FROM requests WHERE request_id = ? AND scope_kind = ? AND scope_id = ?')
+      .get(String(requestId), scopeKind, scopeId) || null;
+  }
+
+  function activeSessionId() {
+    const saved = meta('activeSessionId');
+    return saved && findSession(saved) ? saved : (requireDb().prepare('SELECT id FROM sessions ORDER BY updated_at DESC, id DESC LIMIT 1').get()?.id || DEFAULT_SESSION_ID);
+  }
+
+  function listSessions() {
+    return requireDb().prepare(`SELECT s.*, (SELECT COUNT(*) FROM messages m WHERE m.scope_kind = 'desktop' AND m.scope_id = s.id) AS message_count
+      FROM sessions s ORDER BY s.updated_at DESC, s.id DESC`).all().map(row => ({
+      ...rowToSession(row),
+      messageCount: Number(row.message_count || 0),
+    }));
+  }
+
+  function messagesOfSession(sessionId = activeSessionId()) {
+    return requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'desktop' AND scope_id = ? ORDER BY seq ASC`)
+      .all(sessionId).map(rowToMessage);
+  }
+
+  function remoteMessages(thread) {
+    return requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'remote' AND scope_id = ? ORDER BY seq ASC`)
+      .all(thread).map(rowToMessage);
+  }
+
+  function appendMessage(message) {
+    const input = message && typeof message === 'object' ? { ...message } : null;
+    if (!input || typeof input.text !== 'string') throw new Error('消息格式无效。');
+    return transact(requireDb(), () => {
+      const desktop = input.channel === 'desktop' || (!input.channel && (input.thread === 'desktop' || !input.thread));
+      const scopeKind = desktop ? 'desktop' : 'remote';
+      let scopeId;
+      let generation = 0;
+      if (desktop) {
+        const chosen = input.sessionId && findSession(input.sessionId) ? input.sessionId : activeSessionId();
+        if (input.sessionId && input.sessionId !== chosen && input.strictSession) throw new Error('未找到该对话。');
+        scopeId = chosen;
+        const session = findSession(scopeId);
+        generation = Number(session.generation || 0);
+      } else {
+        scopeId = String(input.thread ?? input.channel ?? '');
+        if (!scopeId) throw new Error('远程会话标识无效。');
+      }
+      const what = requireDb().prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM messages WHERE scope_kind = ? AND scope_id = ?')
+        .get(scopeKind, scopeId);
+      const seq = Number(what?.seq || 0) + 1;
+      const stamp = input.timestamp || new Date().toISOString();
+      const messageId = input.messageId && typeof input.messageId === 'string' ? input.messageId : newId('msg');
+      const trace = Array.isArray(input.toolTrace) && input.toolTrace.length ? JSON.stringify(input.toolTrace) : null;
+      requireDb().prepare(`INSERT OR IGNORE INTO messages(message_id, scope_kind, scope_id, seq, role, text, status, request_id,
+        created_at, generation, channel, thread, tool_trace_json, replay_blocked)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        messageId, scopeKind, scopeId, seq, String(input.role || 'user'), input.text,
+        String(input.status || 'complete'), input.requestId || null, stamp, generation,
+        desktop ? 'desktop' : String(input.channel || 'remote'), input.thread || null, trace,
+        input.replayBlocked ? 1 : 0,
+      );
+      if (desktop) {
+        const session = requireDb().prepare('SELECT * FROM sessions WHERE id = ?').get(scopeId);
+        const nextTitle = input.role === 'user' && (!session.title || session.title === DEFAULT_TITLE)
+          ? titleFromText(input.text) : session.title;
+        requireDb().prepare('UPDATE sessions SET updated_at = ?, title = ?, revision = revision + 1 WHERE id = ?')
+          .run(stamp, nextTitle, scopeId);
+      }
+      return rowToMessage(requireDb().prepare('SELECT * FROM messages WHERE message_id = ?').get(messageId));
+    });
+  }
+
+  function createSession(title = '', { projectId = null, projectName = null, mode: sessionMode = mode } = {}) {
+    return transact(requireDb(), () => {
+      let id = newId('s');
+      while (findSession(id)) id = newId('s');
+      const stamp = new Date().toISOString();
+      requireDb().prepare(`INSERT INTO sessions(id, mode, project_id, project_name, title, generation, revision, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?)`).run(id, sessionMode || 'normal', projectId || null, projectName || null, normalizeTitle(title), stamp, stamp);
+      requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(id);
+      return { ...rowToSession(findSession(id)), messageCount: 0 };
+    });
+  }
+
+  function switchSession(sessionId) {
+    if (typeof sessionId !== 'string' || !findSession(sessionId)) throw new Error('未找到该对话。');
+    requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(sessionId);
+    return sessionId;
+  }
+
+  function deleteSession(sessionId, { removeMemories = false } = {}) {
+    if (typeof sessionId !== 'string' || !findSession(sessionId)) return false;
+    return transact(requireDb(), () => {
+      const messageIds = requireDb().prepare("SELECT message_id FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?")
+        .all(sessionId).map(row => row.message_id);
+      const sourceMemoryIds = [];
+      for (const messageId of messageIds) {
+        for (const row of requireDb().prepare(`SELECT derived_id FROM source_links WHERE derived_kind = 'memory' AND source_id = ?`).all(messageId)) {
+          sourceMemoryIds.push(row.derived_id);
+        }
+      }
+      if (removeMemories) {
+        for (const id of sourceMemoryIds) {
+          requireDb().prepare("UPDATE memories SET state = 'forgotten', content = '', version = version + 1, updated_at = ? WHERE id = ?")
+            .run(new Date().toISOString(), id);
+        }
+      } else {
+        for (const id of sourceMemoryIds) {
+          requireDb().prepare('UPDATE memories SET source_message_id = NULL, source_version = 0, version = version + 1, updated_at = ? WHERE id = ?')
+            .run(new Date().toISOString(), id);
+        }
+      }
+      for (const messageId of messageIds) {
+        requireDb().prepare(`DELETE FROM source_links WHERE source_kind = 'message' AND source_id = ?`).run(messageId);
+      }
+      requireDb().prepare("DELETE FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+      requireDb().prepare("INSERT INTO deleted_scopes(scope_kind, scope_id, deleted_at) VALUES ('desktop', ?, ?) ON CONFLICT(scope_kind, scope_id) DO UPDATE SET deleted_at = excluded.deleted_at")
+        .run(sessionId, new Date().toISOString());
+      const remaining = requireDb().prepare('SELECT id FROM sessions ORDER BY updated_at DESC, id DESC LIMIT 1').get();
+      if (!remaining) {
+        const stamp = new Date().toISOString();
+        requireDb().prepare(`INSERT INTO sessions(id, mode, title, generation, revision, created_at, updated_at)
+          VALUES (?, 'normal', ?, 0, 1, ?, ?)`).run(DEFAULT_SESSION_ID, DEFAULT_TITLE, stamp, stamp);
+        requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(DEFAULT_SESSION_ID);
+      } else if (activeSessionId() === sessionId) {
+        requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(remaining.id);
+      }
+      return true;
+    });
+  }
+
+  function clearSession(sessionId = activeSessionId()) {
+    if (typeof sessionId !== 'string' || !findSession(sessionId)) throw new Error('未找到该对话。');
+    return transact(requireDb(), () => {
+      const stamp = new Date().toISOString();
+      requireDb().prepare("DELETE FROM source_links WHERE derived_id IN (SELECT message_id FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?)").run(sessionId);
+      requireDb().prepare("DELETE FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?").run(sessionId);
+      requireDb().prepare(`UPDATE sessions SET title = ?, updated_at = ?, generation = generation + 1, revision = revision + 1 WHERE id = ?`)
+        .run(DEFAULT_TITLE, stamp, sessionId);
+      requireDb().prepare("INSERT INTO meta(key, value) VALUES ('activeSessionId', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(sessionId);
+    });
+  }
+
+  function pageMessages(sessionId = activeSessionId(), { beforeSeq = null, limit = PAGE_LIMIT } = {}) {
+    if (!findSession(sessionId)) throw new Error('未找到该对话。');
+    const bounded = Math.max(1, Math.min(PAGE_LIMIT, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : PAGE_LIMIT));
+    const boundary = beforeSeq === null || beforeSeq === undefined ? null : Math.max(1, Math.floor(Number(beforeSeq)));
+    const rows = boundary === null
+      ? requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'desktop' AND scope_id = ? ORDER BY seq DESC LIMIT ?`).all(sessionId, bounded)
+      : requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'desktop' AND scope_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`).all(sessionId, boundary, bounded);
+    const messages = rows.slice().reverse().map(rowToMessage);
+    return {
+      sessionId, messages,
+      nextBeforeSeq: rows.length === bounded ? Number(rows[rows.length - 1].seq) : null,
+      hasMore: rows.length === bounded,
+      total: Number(requireDb().prepare(`SELECT COUNT(*) AS n FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?`).get(sessionId)?.n || 0),
+    };
+  }
+
+  function sessionMetadata() {
+    return requireDb().prepare('SELECT id, mode, project_id, project_name, generation, revision FROM sessions ORDER BY updated_at DESC, id DESC').all()
+      .map(rowToSession);
+  }
+
+  function markRequestStale() {
+    requireDb().prepare("UPDATE requests SET status = 'interrupted', ended_at = ? WHERE status = 'running'").run(new Date().toISOString());
+  }
+  markRequestStale();
+
+  function exportSnapshot() {
+    const sessions = requireDb().prepare('SELECT * FROM sessions ORDER BY created_at ASC, id ASC').all().map(rowToSession);
+    const messages = requireDb().prepare(`SELECT * FROM messages WHERE scope_kind IN ('desktop', 'remote') ORDER BY
+      CASE scope_kind WHEN 'desktop' THEN 0 ELSE 1 END, scope_id ASC, seq ASC`).all().map(rowToMessage);
+    return { activeSessionId: activeSessionId(), sessions, messages };
+  }
+
+  return {
+    kind: 'sqlite', file,
+    getActiveSessionId: activeSessionId,
+    hasSession: id => Boolean(findSession(id)),
+    sessionInfo,
+    findMessage,
+    searchMessages,
+    getDatabase: () => requireDb(),
+    listSessions, listSessionsPage: ({ page = 0, limit = 30 } = {}) => {
+      const all = listSessions();
+      const size = Math.max(1, Math.min(100, Math.floor(Number(limit) || 30)));
+      const start = Math.max(0, Math.floor(Number(page) || 0)) * size;
+      return { sessions: all.slice(start, start + size), hasMore: start + size < all.length };
+    },
+    sessionMetadata,
+    getDesktopMessages: messagesOfSession,
+    getRemoteThreadMessages: remoteMessages,
+    messagesPage: pageMessages,
+    appendMessage, createSession, switchSession, deleteSession, clearSession,
+    getMeta: meta,
+    setMeta,
+    exportSnapshot,
+    close,
+    _unsafeDatabaseForTests: () => requireDb(),
+  };
+}
+
+function historyDatabasePath(historyFile) {
+  return path.join(path.dirname(historyFile), DB_FILE);
+}
+
+module.exports = {
+  DB_FILE, SCHEMA_VERSION, PAGE_LIMIT, DEFAULT_TITLE, DEFAULT_SESSION_ID,
+  sqliteAvailable, openDatabase, schema, transact, newId, normalizeTitle, titleFromText,
+  rowToSession, rowToMessage, createBotHistorySqlite, historyDatabasePath,
+};

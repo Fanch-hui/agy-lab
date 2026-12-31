@@ -17,6 +17,7 @@ const {
   compactToolTrace,
   createBotHistoryStore,
 } = require('./bot-history.cjs');
+const { createBotHistoryFacade } = require('./bot-history-storage.cjs');
 
 const CONFIG_FILE = 'bot-config.json';
 const MAX_EVENTS = 50;
@@ -61,7 +62,7 @@ function createBotEngine({
 } = {}) {
   const configFile = path.join(masterDir, CONFIG_FILE);
   const historyFile = path.join(masterDir, HISTORY_FILE);
-  const historyStore = createBotHistoryStore(historyFile);
+  const historyStore = createBotHistoryFacade({ masterDir });
 
   const listeners = new Set();
   const events = [];
@@ -156,6 +157,7 @@ function createBotEngine({
     return {
       revision,
       config: { ...config, connectionId: connection.id, connectionUnavailable: connection.unavailable },
+      storage: historyStore.getStorageStatus?.() || null,
       jobs: botTools.scheduler?.list().map(({ id, title, status }) => ({ id, title, status })) || [],
       connections: conns.map(c => {
         const iconDetails = iconDetailsFor(c);
@@ -590,6 +592,7 @@ function createBotEngine({
   return {
     getState, setConfig, clearHistory, sendMessage, pollEvents, startMonitor, stopMonitor,
     abort, createSession, switchSession, deleteSession, dismissEvents,
+    close: () => historyStore.close(),
     getRecentEvents: () => events.slice(),
     onEvent: listener => {
       listeners.add(listener);

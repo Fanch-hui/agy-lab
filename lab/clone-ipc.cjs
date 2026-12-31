@@ -189,6 +189,7 @@ function createCloneStack({
       offBotEvent?.();
       offChannels?.();
       botEngine.stopMonitor();
+      botEngine.close?.();
       await botChannels.dispose?.();
     },
   };
