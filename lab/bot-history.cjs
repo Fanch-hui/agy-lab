@@ -108,6 +108,16 @@ function titleFromText(text) {
   return clean.length > 26 ? `${clean.slice(0, 25)}…` : clean;
 }
 
+
+function stableLegacyMessageId(sessionId, message, index) {
+  if (message?.messageId) return String(message.messageId);
+  const digest = crypto.createHash('sha256').update([
+    String(sessionId || ''), String(index), String(message?.role || ''),
+    String(message?.timestamp || ''), String(message?.text || ''),
+  ].join('\u0000')).digest('hex').slice(0, 10);
+  return `legacy-${sessionId}-${index + 1}-${digest}`;
+}
+
 function isDesktopMessage(msg) {
   return msg?.channel === 'desktop' || (!msg?.channel && (msg?.thread === 'desktop' || !msg?.thread));
 }
@@ -331,5 +341,6 @@ module.exports = {
   sanitizeText,
   formatArgsSummary,
   compactToolTrace,
+  stableLegacyMessageId,
   createBotHistoryStore,
 };

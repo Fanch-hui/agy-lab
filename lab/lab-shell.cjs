@@ -16,6 +16,8 @@ const CLONE_SCRIPTS = [
 
 const SHARED_SCRIPTS = [
   'lab-panel-core.js',
+  'lab-bot-history-state.js',
+  'lab-bot-history.js',
   'lab-bot-memory.js',
   'lab-bot-inline.js',
   'lab-panel-google.js',

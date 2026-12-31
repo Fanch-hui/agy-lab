@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   HISTORY_FILE, MAX_SESSIONS, MAX_MESSAGES_PER_SESSION, MAX_REMOTE_MESSAGES,
-  createBotHistoryStore, writeJsonAtomic,
+  createBotHistoryStore, writeJsonAtomic, stableLegacyMessageId,
 } = require('./bot-history.cjs');
 const { createBotHistorySqlite, historyDatabasePath, sqliteAvailable } = require('./bot-history-sqlite.cjs');
 const { activateMigration, readLegacyStrict } = require('./bot-history-migration.cjs');
@@ -30,6 +30,9 @@ function degradedStore(error) {
     getDesktopMessages: () => [],
     getRemoteThreadMessages: () => [],
     messagesPage: () => ({ sessionId: '', messages: [], nextBeforeSeq: null, hasMore: false, total: 0 }),
+    searchMessages: () => [],
+    searchMessagesPage: () => ({ results: [], nextCursor: null, hasMore: false }),
+    getMessage: () => null,
     appendMessage: fail, createSession: fail, switchSession: fail, deleteSession: fail, clearSession: fail,
     close: () => {},
   };
@@ -222,7 +225,7 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
     const all = current.getDesktopMessages(id).map((message, index) => ({
       ...message,
       seq: Number.isFinite(Number(message.seq)) ? Number(message.seq) : index + 1,
-      messageId: message.messageId || `legacy-${id}-${index + 1}`,
+      messageId: stableLegacyMessageId(id, message, index),
     })).reverse();
     const bounded = Math.max(1, Math.min(50, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 50));
     const boundary = beforeSeq === null || beforeSeq === undefined ? Infinity : Math.max(1, Math.floor(Number(beforeSeq)));
@@ -235,17 +238,40 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
     };
   }
 
-  function legacySearch({ query, sessionId = null, limit = 8 } = {}) {
+  function legacySearchPage({ query, sessionId = null, limit = 8, cursor = null } = {}) {
     const terms = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 8);
-    if (!terms.length || !sessionId || !current.hasSession(sessionId)) return [];
+    if (!terms.length || !sessionId || !current.hasSession(sessionId)) return { results: [], nextCursor: null, hasMore: false };
     const size = Math.max(1, Math.min(30, Math.floor(Number(limit) || 8)));
-    return current.getDesktopMessages(sessionId).map((message, index) => ({ message, index }))
-      .filter(({ message }) => terms.every(term => String(message.text || '').toLowerCase().includes(term)))
-      .slice(-size).reverse().map(({ message, index }) => ({
-        messageId: message.messageId || `legacy-${sessionId}-${index + 1}`, sessionId, seq: message.seq ?? index + 1,
-        role: message.role, snippet: String(message.text || '').slice(0, 170), createdAt: message.timestamp || '',
-        replayBlocked: false, projectId: null, projectName: null,
-      }));
+    let offset = 0;
+    if (cursor) {
+      try {
+        const parsed = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
+        offset = Math.max(0, Math.floor(Number(parsed?.offset) || 0));
+      } catch { offset = 0; }
+    }
+    const session = legacySessionInfo(sessionId);
+    const matches = current.getDesktopMessages(sessionId).map((message, index) => ({ message, index }))
+      .filter(({ message }) => (message.role === 'user' || message.role === 'assistant')
+        && !message.replayBlocked && (!message.status || message.status === 'complete')
+        && terms.every(term => String(message.text || '').toLowerCase().includes(term)))
+      .reverse();
+    const pageRows = matches.slice(offset, offset + size + 1);
+    const hasMore = pageRows.length > size;
+    const results = pageRows.slice(0, size).map(({ message, index }) => ({
+      messageId: stableLegacyMessageId(sessionId, message, index), sessionId, seq: Number.isFinite(Number(message.seq)) ? Number(message.seq) : index + 1,
+      role: message.role, snippet: String(message.text || '').replace(/\s+/g, ' ').slice(0, 170), createdAt: message.timestamp || '',
+      replayBlocked: false, projectId: session?.projectId || null, projectName: session?.projectName || null,
+      sessionTitle: session?.title || '', temporary: false,
+    }));
+    return {
+      results,
+      nextCursor: hasMore ? Buffer.from(JSON.stringify({ offset: offset + size }), 'utf8').toString('base64url') : null,
+      hasMore,
+    };
+  }
+
+  function legacySearch(opts = {}) {
+    return legacySearchPage(opts).results;
   }
 
   const facade = {
@@ -262,9 +288,12 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
       ? invoke('messagesPage', [id, opts]) : legacyMessagesPage(id, opts)),
     searchMessages: opts => (typeof current?.searchMessages === 'function'
       ? invoke('searchMessages', [opts]) : legacySearch(opts)),
+    searchMessagesPage: opts => (typeof current?.searchMessagesPage === 'function'
+      ? invoke('searchMessagesPage', [opts]) : legacySearchPage(opts)),
     sessionInfo: id => (typeof current?.sessionInfo === 'function'
       ? invoke('sessionInfo', [id]) : legacySessionInfo(id)),
     findMessage: id => (typeof current?.findMessage === 'function' ? invoke('findMessage', [id]) : null),
+    getMessage: id => (typeof current?.getMessage === 'function' ? invoke('getMessage', [id]) : null),
     appendMessage: message => invoke('appendMessage', [message]),
     createSession: (...args) => invoke('createSession', args),
     switchSession: id => invoke('switchSession', [id]),

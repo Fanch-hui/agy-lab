@@ -33,6 +33,8 @@
       else scopeBits.push(txt('全局对话', 'Global chat'));
       if (scope.historyMessages) scopeBits.push(`${txt('历史', 'History')} ${scope.historyMessages} ${txt('条', 'messages')}`);
       if (scope.memoryEntries) scopeBits.push(`${txt('长期记忆', 'Memory')} ${scope.memoryEntries} ${txt('条', 'entries')}`);
+      if (scope.taskCount) scopeBits.push(`${txt('任务', 'Tasks')} ${scope.taskCount}`);
+      if (scope.references) scopeBits.push(`${txt('引用原文', 'References')} ${scope.references}`);
       children.push(el('div', { className: 'agy-lab-bot-inline-card', role: 'region', 'data-testid': 'agy-lab-bot-auth-prompt' },
         el('strong', null, txt('确认向该模型连接发送旧资料？', 'Send existing data to this model connection?')),
         el('div', { className: 'agy-lab-bot-inline-text' },

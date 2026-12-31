@@ -53,6 +53,23 @@
     let pendingAuth = null;
     let deleteConfirm = null;
     const localReceipts = new Map();
+    let lastChatMessageSig = '';
+    let syncingHistory = false;
+    let historyWasOpen = false;
+    let historyPreviousFocus = null;
+    const historyUi = typeof ui.createBotHistoryUi === 'function'
+      ? ui.createBotHistoryUi({
+          api,
+          onChange: () => {
+            if (destroyed || syncingHistory) return;
+            renderHistory();
+            const sid = state.activeSessionId || '';
+            const merged = historyUi ? historyUi.getMessages(sid) : (state.messages || []);
+            const sig = `${sid}:${merged.length}:${merged[0]?.messageId || ''}:${merged.at(-1)?.messageId || ''}`;
+            if (sig !== lastChatMessageSig && view === 'chat') renderChat();
+          },
+        })
+      : null;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack agy-lab-bot-root', dataset: { testid: 'agy-lab-bot-section' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
@@ -75,6 +92,7 @@
     const clearBtn = btn(icon(TRASH_ICON, 14), () => {
       const sid = state.activeSessionId || '';
       void api.botClear(sid).then(next => {
+        historyUi?.invalidateSession(sid);
         if (next) state = next; else state.messages = [];
         localReceipts.delete(sid);
         if (pendingAuth?.sessionId === sid) pendingAuth = null;
@@ -98,6 +116,21 @@
         void Promise.resolve(api.botSwitchSession?.(value))
           .then(next => { if (next) { state = next; renderViews(); } })
           .catch(error => { statusEl.textContent = cleanError(error); });
+      },
+      getActions: () => {
+        if (!historyUi) return [];
+        const sessions = Array.isArray(state.sessions) ? state.sessions : [];
+        const active = sessions.find(item => item.id === (state.activeSessionId || ''));
+        if (!active) return [];
+        const actions = [{
+          label: txt('搜索本会话', 'Search this chat'), testid: 'agy-lab-bot-search-session',
+          onClick: () => { historyUi?.openSearch('session'); },
+        }];
+        if (active.projectId) actions.push({
+          label: txt('搜索本项目', 'Search this project'), testid: 'agy-lab-bot-search-project',
+          onClick: () => { historyUi?.openSearch('project'); },
+        });
+        return actions;
       },
     });
     sessionMenu.element.dataset.testid = 'agy-lab-bot-session-menu';
@@ -141,6 +174,9 @@
     const feedScroll = el('div', { className: 'agy-lab-bot-scroll-stage' }, feedEl);
     const progressEl = el('div', { className: 'agy-lab-bot-progress', hidden: true, dataset: { testid: 'agy-lab-bot-progress' } });
     const inlineHost = el('div', { className: 'agy-lab-bot-inline-host', dataset: { testid: 'agy-lab-bot-inline-host' } });
+    const historyEarlierHost = el('div', { className: 'agy-lab-bot-history-earlier-host', dataset: { testid: 'agy-lab-bot-history-earlier-host' } });
+    const historyRefsHost = el('div', { className: 'agy-lab-bot-history-refs-host', dataset: { testid: 'agy-lab-bot-history-refs-host' } });
+    const historyOverlayHost = el('div', { className: 'agy-lab-bot-history-overlay-host', dataset: { testid: 'agy-lab-bot-history-overlay-host' } });
 
     const inputEl = el('textarea', {
       rows: 1,
@@ -212,8 +248,9 @@
         }, label))));
 
     const composerDock = el('div', { className: 'agy-lab-bot-dock' },
-      el('div', { className: 'agy-lab-bot-dock-inner' }, progressEl, inlineHost, composerCard));
-    const chatView = el('div', { className: 'agy-lab-bot-view agy-lab-bot-console' }, sessionBar, alertEl, feedScroll, composerDock);
+      el('div', { className: 'agy-lab-bot-dock-inner' }, historyRefsHost, progressEl, inlineHost, composerCard));
+    const chatView = el('div', { className: 'agy-lab-bot-view agy-lab-bot-console' },
+      sessionBar, alertEl, historyEarlierHost, feedScroll, composerDock, historyOverlayHost);
 
     // Settings view (Automation + collapsible Telegram/Feishu channels)
     const autoBox = el('input', {
@@ -339,12 +376,21 @@
             onAuth: choice => {
               const current = pendingAuth;
               if (!current) return;
+              const currentRefs = historyUi ? historyUi.getReferenceIds() : [];
+              const authRefs = Array.isArray(current.referenceIds) ? current.referenceIds : [];
+              if (JSON.stringify(currentRefs) !== JSON.stringify(authRefs)) {
+                pendingAuth = null;
+                statusEl.textContent = txt('引用内容已变更，请重新发送并确认。', 'References changed; send again to confirm.');
+                renderInline();
+                return;
+              }
               pendingAuth = null;
               renderInline();
               if (choice === 'once' || choice === 'session') {
                 void submitSend(current.text, {
                   requestId: current.requestId, recipientChallenge: current.challenge,
                   recipientChoice: choice, fromAuth: true,
+                  referenceIds: Array.isArray(current.referenceIds) ? current.referenceIds : undefined,
                 });
               }
             },
@@ -385,6 +431,7 @@
               if (!target) { renderInline(); return; }
               void Promise.resolve(api.botDeleteSession?.(target, { removeMemories: Boolean(removeMemories) }))
                 .then(next => {
+                  historyUi?.invalidateSession(target);
                   localReceipts.delete(target);
                   if (pendingAuth?.sessionId === target) pendingAuth = null;
                   if (next) state = next;
@@ -398,6 +445,7 @@
               if (!target) return;
               void Promise.resolve(api.botDeleteSession?.(target))
                 .then(next => {
+                  historyUi?.invalidateSession(target);
                   localReceipts.delete(target);
                   if (pendingAuth?.sessionId === target) pendingAuth = null;
                   if (next && next.activeSessionId) { state = next; renderViews(); return null; }
@@ -449,20 +497,94 @@
       alertEl.replaceChildren(...nodes);
     }
 
+    function allDescendants(node, found = []) {
+      for (const child of node?.children || []) { found.push(child); allDescendants(child, found); }
+      return found;
+    }
+
+    function currentProjectName() {
+      const sid = state.activeSessionId || '';
+      const session = (state.sessions || []).find(item => item.id === sid);
+      return session?.projectName || session?.projectId || '';
+    }
+
+    function syncHistoryFromState() {
+      if (!historyUi) return;
+      const sid = state.activeSessionId || '';
+      const info = (state.sessions || []).find(item => item.id === sid);
+      const generation = Number(state.history?.generation ?? info?.generation ?? 0);
+      syncingHistory = true;
+      try {
+        historyUi.syncSession({
+          sessionId: sid, generation,
+          messages: Array.isArray(state.messages) ? state.messages : [],
+          history: state.history || null,
+          sessions: Array.isArray(state.sessions) ? state.sessions : [],
+          memoryRevision: state.memoryRevision === undefined ? null : state.memoryRevision,
+        });
+      } finally { syncingHistory = false; }
+    }
+
+    function renderHistory() {
+      if (destroyed || !historyUi) return;
+      const current = historyUi.getState();
+      const isOpen = Boolean(current.search.open || current.reader.open);
+      const doc = globalThis.document;
+      const active = doc?.activeElement || null;
+      const activeInside = Boolean(active && historyOverlayHost.contains?.(active));
+      const activeTestId = activeInside ? (active.getAttribute?.('data-testid') || '') : '';
+      const oldOverlay = historyOverlayHost.children?.[0];
+      const overlayScroll = oldOverlay?.scrollTop || 0;
+      const earlierBar = ui.buildBotHistoryBar({ history: historyUi, txt, part: 'earlier' });
+      const refsBar = ui.buildBotHistoryBar({ history: historyUi, txt, part: 'references' });
+      const overlay = ui.buildBotHistoryOverlay({ history: historyUi, txt, projectName: currentProjectName() });
+      historyEarlierHost.replaceChildren(...(earlierBar ? [earlierBar] : []));
+      historyRefsHost.replaceChildren(...(refsBar ? [refsBar] : []));
+      historyOverlayHost.replaceChildren(...(overlay ? [overlay] : []));
+      const newOverlay = historyOverlayHost.children?.[0];
+      if (newOverlay && overlayScroll) newOverlay.scrollTop = overlayScroll;
+      if (activeInside && activeTestId) {
+        const replacement = allDescendants(historyOverlayHost).find(node => node.getAttribute?.('data-testid') === activeTestId);
+        if (replacement?.focus) { try { replacement.focus({ preventScroll: true }); } catch { /* ignore */ } }
+      }
+      if (isOpen && !historyWasOpen) {
+        historyPreviousFocus = activeInside ? active : (doc?.activeElement || null);
+        if (!current.reader.open) {
+          try { allDescendants(historyOverlayHost).find(node => node.tagName === 'INPUT')?.focus?.(); } catch { /* ignore */ }
+        }
+      } else if (!isOpen && historyWasOpen) {
+        try { historyPreviousFocus?.focus?.(); } catch { /* ignore */ }
+        historyPreviousFocus = null;
+      }
+      historyWasOpen = isOpen;
+    }
+
     function renderChat() {
+      syncHistoryFromState();
       renderSessionMenu();
       renderAlerts();
-      const messages = state.messages || [];
+      renderHistory();
+      const sid = state.activeSessionId || '';
+      const messages = historyUi ? historyUi.getMessages(sid) : (state.messages || []);
+      lastChatMessageSig = `${sid}:${messages.length}:${messages[0]?.messageId || ''}:${messages.at(-1)?.messageId || ''}`;
       const hasMessages = messages.length > 0 || Boolean(pendingUserText) || Boolean(streamingText);
       clearBtn.disabled = !hasMessages || sending;
       syncSendButton();
       if (!hasMessages) {
         feedEl.dataset.empty = 'true';
         feedEl.replaceChildren(emptyHeroEl);
+        feedEl.dataset.rendercount = '0';
+        feedEl.dataset.firstid = '';
         feedScroll.scrollTop = 0;
         feedEl.scrollTop = 0;
         return;
       }
+      const previousCount = Number(feedEl.dataset.rendercount || 0);
+      const previousFirst = feedEl.dataset.firstid || '';
+      const previousHeight = feedScroll.scrollHeight || 0;
+      const previousTop = feedScroll.scrollTop || 0;
+      const previousClient = feedScroll.clientHeight || 0;
+      const wasNearBottom = previousCount === 0 || (previousHeight - previousTop - previousClient < 60);
       feedEl.dataset.empty = 'false';
       const nodes = messages.map(msg => {
         if (msg.role === 'user') {
@@ -486,8 +608,14 @@
           el('span', { className: 'agy-lab-stream-caret', 'aria-hidden': 'true' })));
       }
       feedEl.replaceChildren(...nodes);
-      feedScroll.scrollTop = feedScroll.scrollHeight;
-      feedEl.scrollTop = feedEl.scrollHeight;
+      feedEl.dataset.rendercount = String(messages.length);
+      feedEl.dataset.firstid = messages[0]?.messageId || '';
+      const newHeight = feedScroll.scrollHeight || 0;
+      const addedEarlier = messages.length > previousCount && previousFirst && (messages[0]?.messageId || '') !== previousFirst;
+      if (addedEarlier) feedScroll.scrollTop = previousTop + Math.max(0, newHeight - previousHeight);
+      else if (wasNearBottom || sending || pendingUserText || streamingText) feedScroll.scrollTop = newHeight;
+      else feedScroll.scrollTop = previousTop;
+      if (typeof feedEl.scrollTop === 'number') feedEl.scrollTop = feedScroll.scrollTop;
     }
 
     function buildChannelCard(type, title, fields) {
@@ -628,6 +756,9 @@
       if (!clean) return;
       const requestId = extra.requestId || `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const sessionId = state.activeSessionId || '';
+      const referenceIds = Array.isArray(extra.referenceIds)
+        ? extra.referenceIds.slice()
+        : (historyUi ? historyUi.getReferenceIds() : []);
       activeRequestId = requestId;
       sending = true;
       pendingUserText = clean;
@@ -645,12 +776,15 @@
         const result = await api.botSend(clean, undefined, {
           ...(sessionId ? { sessionId } : {}),
           requestId,
+          ...(referenceIds.length ? { referenceIds } : {}),
           ...(extra.recipientChallenge ? { recipientChallenge: extra.recipientChallenge } : {}),
           ...(extra.recipientChoice ? { recipientChoice: extra.recipientChoice } : {}),
         });
         if (destroyed) return;
         if (result?.needsAuthorization) {
-          pendingAuth = { ...result, sessionId: result.sessionId || sessionId, text: clean };
+          pendingAuth = {
+            ...result, sessionId: result.sessionId || sessionId, text: clean, referenceIds,
+          };
           if (!inputEl.value.trim()) { inputEl.value = clean; resizeInput(); }
           statusEl.textContent = '';
           return;
@@ -676,22 +810,24 @@
           return;
         }
         clearSentInput();
-        const now = new Date().toISOString();
-        const sessions = Array.isArray(state.sessions)
-          ? state.sessions.map(s => {
-              if (s.id !== (state.activeSessionId || sessionId)) return s;
-              const needsTitle = !s.title || s.title === '新对话' || s.title === '默认对话';
-              return { ...s, title: needsTitle ? (clean.replace(/\s+/g, ' ').trim().slice(0, 26) || s.title) : s.title, updatedAt: now };
-            })
-          : state.sessions;
-        state = {
-          ...state,
-          sessions,
-          messages: [...(state.messages || []),
-            { role: 'user', text: clean, timestamp: now },
-            { role: 'assistant', text: result?.reply || '', timestamp: now,
-              ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}) }],
-        };
+        if (!result?.aborted && !result?.error && referenceIds.length) historyUi?.clearReferences();
+        let refreshed = null;
+        try { refreshed = typeof api.botState === 'function' ? await api.botState() : null; } catch { refreshed = null; }
+        const reflected = Boolean(refreshed && Array.isArray(refreshed.messages)
+          && refreshed.messages.some(item => item.requestId === requestId || (item.role === 'user' && item.text === clean)));
+        if (reflected) {
+          state = refreshed;
+        } else {
+          const now = new Date().toISOString();
+          const base = refreshed && typeof refreshed === 'object' ? refreshed : state;
+          state = {
+            ...base,
+            messages: [...(base.messages || []),
+              { role: 'user', text: clean, timestamp: now, requestId },
+              { role: 'assistant', text: result?.reply || '', timestamp: now, requestId,
+                ...(Array.isArray(result?.toolTrace) && result.toolTrace.length ? { toolTrace: result.toolTrace } : {}) }],
+          };
+        }
         statusEl.textContent = '';
       } catch (error) {
         statusEl.textContent = cleanError(error);
@@ -733,6 +869,15 @@
       }
     }
 
+    const onHistoryKey = event => {
+      if (destroyed || event?.key !== 'Escape' || event.defaultPrevented) return;
+      const current = historyUi?.getState();
+      if (!current || (!current.search.open && !current.reader.open)) return;
+      event.preventDefault?.();
+      if (current.reader.open) historyUi.closeSource();
+      else historyUi.closeSearch();
+    };
+    document.addEventListener?.('keydown', onHistoryKey);
     const offEvent = api.onBotEvent?.(event => {
       if (!event || destroyed) return;
       if (String(event.type || '').startsWith('task_') || event.type === 'quota_alert') {
@@ -770,6 +915,7 @@
         try { memoryMount?.destroy?.(); } catch { /* ignore */ }
         memoryMount = null;
         try { offEvent?.(); } catch { /* ignore */ }
+        try { document.removeEventListener?.('keydown', onHistoryKey); } catch { /* ignore */ }
         try { offChannels?.(); } catch { /* ignore */ }
         try { modelMenu.destroy?.(); } catch { /* ignore */ }
         try { sessionMenu.destroy?.(); } catch { /* ignore */ }

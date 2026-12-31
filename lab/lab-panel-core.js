@@ -104,6 +104,7 @@
         botHistoryUpgrade: () => call('bot-history-upgrade'),
         botHistoryPage: (sessionId, beforeSeq, limit) => call('bot-history-page', sessionId, beforeSeq, limit),
         botHistorySearch: input => call('bot-history-search', input),
+        botHistorySource: input => call('bot-history-source', input),
         botContextPreview: input => call('bot-context-preview', input),
         botMemoryList: input => call('bot-memory-list', input),
         botMemoryPrepare: input => call('bot-memory-prepare', input),
@@ -207,7 +208,7 @@
   const CHEVRON_ICON = ['M6 9l6 6 6-6'];
   const CHECK_ICON = ['M20 6L9 17l-5-5'];
 
-  function menuSelect({ value = '', options = [], placeholder = '', ariaLabel = '', title = '', placement = 'bottom', className = '', onChange = null } = {}) {
+  function menuSelect({ value = '', options = [], placeholder = '', ariaLabel = '', title = '', placement = 'bottom', className = '', onChange = null, getActions = null } = {}) {
     let currentValue = value;
     let currentOptions = Array.isArray(options) ? options : [];
     let open = false;
@@ -253,7 +254,21 @@
     }
 
     function renderList() {
-      list.replaceChildren(...currentOptions.map(opt => {
+      const actionDefs = typeof getActions === 'function' ? (getActions() || []) : [];
+      const actionNodes = actionDefs.filter(Boolean).map(action => el('button', {
+        type: 'button',
+        className: 'agy-lab-menu-action',
+        disabled: Boolean(action.disabled),
+        title: action.title || action.label || undefined,
+        dataset: { testid: action.testid || '' },
+        onClick: event => {
+          event?.stopPropagation?.();
+          if (action.disabled) return;
+          setOpen(false);
+          action.onClick?.();
+        },
+      }, action.label));
+      const optionNodes = currentOptions.map(opt => {
         const selected = String(opt.value ?? '') === String(currentValue ?? '');
         const item = el('button', {
           type: 'button',
@@ -279,7 +294,8 @@
           opt.meta ? el('span', { className: 'agy-lab-menu-item-meta' }, String(opt.meta)) : null,
           selected ? el('span', { className: 'agy-lab-menu-check', 'aria-hidden': 'true' }, svgIcon(CHECK_ICON, 13)) : null);
         return item;
-      }));
+      });
+      list.replaceChildren(...actionNodes, ...optionNodes);
     }
 
     function onDocClick(event) {

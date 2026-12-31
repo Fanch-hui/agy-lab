@@ -98,6 +98,88 @@
       return h('div', { ref: hostRef, className: 'agy-lab-bot-inline-host' });
     }
 
+    function HistoryHost({ controller, snapshot, txt, part = 'overlay' }) {
+      const hostRef = R.useRef(null);
+      const openRef = R.useRef(false);
+      const previousFocusRef = R.useRef(null);
+      const historyState = snapshot.historyUi || null;
+      const historyStateKey = JSON.stringify(historyState);
+      const historyOpen = Boolean(historyState?.search?.open || historyState?.reader?.open);
+      const activeId = snapshot.activeSessionId || '';
+      const activeSession = (snapshot.sessions || snapshot.state?.sessions || []).find(item => item.id === activeId);
+      const projectName = activeSession?.projectName || activeSession?.projectId || '';
+      R.useEffect(() => {
+        const node = hostRef.current;
+        if (!node) return;
+        const history = controller.getHistoryController?.();
+        const wasOpen = openRef.current;
+        const doc = globalThis.document;
+        const active = doc?.activeElement || null;
+        const activeInside = Boolean(active && node.contains?.(active));
+        const activeTestId = activeInside ? (active.getAttribute?.('data-testid') || '') : '';
+        const selectionStart = activeInside && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+        const selectionEnd = activeInside && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+        const previousOverlay = node.querySelector?.('.agy-lab-bot-history-overlay');
+        const previousResults = node.querySelector?.('.agy-lab-bot-history-results');
+        const overlayScroll = previousOverlay?.scrollTop || 0;
+        const resultsScroll = previousResults?.scrollTop || 0;
+        let built = null;
+        if (history) {
+          built = part === 'overlay'
+            ? ui.buildBotHistoryOverlay({ history, txt, projectName })
+            : ui.buildBotHistoryBar({ history, txt, part });
+        }
+        node.replaceChildren?.();
+        if (built) node.appendChild(built);
+        const newOverlay = node.querySelector?.('.agy-lab-bot-history-overlay');
+        const newResults = node.querySelector?.('.agy-lab-bot-history-results');
+        if (newOverlay && overlayScroll) newOverlay.scrollTop = overlayScroll;
+        if (newResults && resultsScroll) newResults.scrollTop = resultsScroll;
+        if (activeInside && activeTestId) {
+          const nodes = Array.from(node.querySelectorAll?.('[data-testid]') || []);
+          const replacement = nodes.find(item => item.getAttribute?.('data-testid') === activeTestId);
+          if (replacement?.focus) {
+            try {
+              replacement.focus({ preventScroll: true });
+              if (selectionStart !== null && typeof replacement.setSelectionRange === 'function') {
+                replacement.setSelectionRange(selectionStart, selectionEnd ?? selectionStart);
+              }
+            } catch { /* focus restore is best-effort */ }
+          }
+        }
+        if (part === 'overlay') {
+          if (historyOpen && !wasOpen) {
+            try { previousFocusRef.current = doc?.activeElement || null; } catch { /* ignore */ }
+            if (!historyState?.reader?.open) {
+              try { node.querySelector?.('input')?.focus?.(); } catch { /* ignore */ }
+            }
+          } else if (!historyOpen && wasOpen) {
+            try { previousFocusRef.current?.focus?.(); } catch { /* ignore */ }
+            previousFocusRef.current = null;
+          }
+          openRef.current = historyOpen;
+        }
+      }, [historyStateKey, activeId, projectName, controller, txt, part]);
+      R.useEffect(() => {
+        if (part !== 'overlay' || !historyOpen) return undefined;
+        const onKey = event => {
+          if (event?.key !== 'Escape' || event.defaultPrevented) return;
+          event.preventDefault?.();
+          const history = controller.getHistoryController?.();
+          const live = history?.getState?.() || historyState;
+          if (live?.reader?.open) history?.closeSource();
+          else history?.closeSearch();
+        };
+        window.addEventListener?.('keydown', onKey);
+        return () => window.removeEventListener?.('keydown', onKey);
+      }, [part, historyOpen, historyStateKey, controller]);
+      return h('div', {
+        ref: hostRef,
+        className: part === 'overlay' ? 'agy-lab-bot-history-overlay-host'
+          : (part === 'earlier' ? 'agy-lab-bot-history-earlier-host' : 'agy-lab-bot-history-refs-host'),
+      });
+    }
+
     function normalizeView(v) {
       if (v === 'tasks') return 'tasks';
       if (v === 'channels' || v === 'settings') return 'settings';
@@ -138,6 +220,16 @@
         && ui.canUseNativeBotConversation?.()
         && !nativeFailed
       );
+      const validDeleteTarget = deleteTarget && (botState.sessions || []).some(item => item.id === deleteTarget)
+        ? deleteTarget : null;
+
+      R.useEffect(() => {
+        setDeleteTarget(null);
+      }, [activeSessionId]);
+
+      R.useEffect(() => {
+        if (deleteTarget && !(botState.sessions || []).some(item => item.id === deleteTarget)) setDeleteTarget(null);
+      }, [deleteTarget, botState.sessions]);
 
       R.useEffect(() => {
         setViewExternal = setView;
@@ -240,6 +332,7 @@
                     txt,
                     onSwitch: id => { setDeleteTarget(null); return controller.switchSession(id); },
                     onDelete: id => { setDeleteTarget(id); return null; },
+                    onSearch: scope => controller.openHistorySearch(scope),
                     onRefresh: next => { if (next) controller.replaceState(next); },
                   }),
                   h(Uy, {
@@ -285,7 +378,7 @@
             view === 'chat'
               ? h(BotInlineHost, {
                   snapshot: sessionSnapshot, controller, txt, activeSessionId,
-                  deleteTarget: deleteTarget === activeSessionId ? deleteTarget : null,
+                  deleteTarget: validDeleteTarget,
                   onDeleteConfirm: (id, removeMemories) => {
                     void controller.deleteSession(id, { removeMemories }).then(res => {
                       if (res?.ok) setDeleteTarget(null);
@@ -303,7 +396,7 @@
                 key: `${activeSessionId || 'default'}:${restoreNonce}`,
                 api,
                 txt,
-                messages: botState.messages || [],
+                messages: sessionSnapshot.messages || [],
                 pendingUserText: sessionSnapshot.pendingUserText || '',
                 streamingText: sessionSnapshot.streamingText || '',
                 sending,
@@ -318,24 +411,31 @@
                 onSend: text => controller.send(text, { sessionId: activeSessionId }),
                 onStop: () => void controller.stop(),
                 onClear: () => void controller.clearCurrent(),
+                historyEarlier: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'earlier' }),
+                historyReferences: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'references' }),
+                historyOverlay: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'overlay' }),
               });
               if (!nativeAvailable) return chatNode;
               return h(ErrorBoundary, {
                 text: `${activeSessionId || 'default'}:${restoreNonce}`,
                 onError: () => setNativeFailed(true),
                 fallback: () => chatNode,
-              }, h('div', { className: 'agy-lab-bot-native-host' },
-                h(NativeBotConversation, {
-                  key: activeSessionId || 'default',
-                  controller,
-                  snapshot: sessionSnapshot,
-                  api,
-                  txt,
-                  onManageModels: () => {
-                    if (typeof window === 'undefined') return;
-                    queueMicrotask(() => window.dispatchEvent(new CustomEvent('agy-lab-bot-manage-models')));
-                  },
-                })));
+              }, h('div', { className: 'agy-lab-bot-native-stage' },
+                h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'earlier' }),
+                h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'references' }),
+                h('div', { className: 'agy-lab-bot-native-host' },
+                  h(NativeBotConversation, {
+                    key: activeSessionId || 'default',
+                    controller,
+                    snapshot: sessionSnapshot,
+                    api,
+                    txt,
+                    onManageModels: () => {
+                      if (typeof window === 'undefined') return;
+                      queueMicrotask(() => window.dispatchEvent(new CustomEvent('agy-lab-bot-manage-models')));
+                    },
+                  })),
+                h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'overlay' })));
             })() : null,
             view === 'tasks' && TasksBridgeView ? h(TasksBridgeView, {
               api,

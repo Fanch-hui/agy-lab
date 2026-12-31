@@ -45,6 +45,8 @@ function makeContents({ id, session, url, type = 'window' }) {
 test('all shared Lab UI browser scripts and combined injection bundles parse cleanly', () => {
   for (const name of [
     'lab-panel-core.js',
+    'lab-bot-history-state.js',
+    'lab-bot-history.js',
     'lab-bot-memory.js',
     'lab-bot-inline.js',
     'lab-clone-badge.js',

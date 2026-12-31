@@ -5,7 +5,7 @@ function normalizeWindowKey(windowKey) {
   return typeof windowKey === 'string' && windowKey ? windowKey : 'default';
 }
 
-function createSessionRegistry({ historyStore, tempSessions } = {}) {
+function createSessionRegistry({ historyStore, tempSessions, historyAccess = null } = {}) {
   const selections = new Map();
 
   function isOwnedTemporary(sessionId, windowKey) {
@@ -109,20 +109,49 @@ function createSessionRegistry({ historyStore, tempSessions } = {}) {
     return scopeId;
   }
 
-  function page(sessionId, opts, windowKey) {
+  function currentTarget(sessionId, windowKey) {
     const key = normalizeWindowKey(windowKey);
-    const target = resolve(sessionId, key);
-    if (isOwnedTemporary(target, key)) return tempSessions.page(target, opts || {});
-    return historyStore.messagesPage(target, opts || {});
+    const active = activeSessionId(key);
+    if (!active) throw new Error('请先选择或新建对话。');
+    if (sessionId !== undefined && sessionId !== null && sessionId !== '' && sessionId !== active) {
+      const error = new Error('只能操作当前对话。');
+      error.code = 'BOT_SESSION_MISMATCH';
+      throw error;
+    }
+    return { key, active };
+  }
+
+  function page(sessionId, opts, windowKey) {
+    const { key, active } = currentTarget(sessionId, windowKey);
+    if (isOwnedTemporary(active, key)) return tempSessions.page(active, opts || {});
+    return historyStore.messagesPage(active, opts || {});
   }
 
   function search(opts, windowKey) {
+    if (!historyAccess) throw new Error('历史检索不可用。');
     const key = normalizeWindowKey(windowKey);
-    const sid = opts?.sessionId ? String(opts.sessionId) : null;
-    if (sid && isOwnedTemporary(sid, key)) return tempSessions.search(sid, { query: opts.query, limit: opts.limit });
-    return historyStore.searchMessages({
-      ...(opts || {}), ...(sid ? { sessionId: sid } : {}),
-      ...(sid ? {} : { projectId: opts?.projectId || null }),
+    return historyAccess.search({
+      activeSessionId: activeSessionId(key), windowKey: key,
+      sessionId: opts?.sessionId || null,
+      scope: opts?.scope === 'project' ? 'project' : 'session',
+      query: opts?.query, cursor: opts?.cursor || null, limit: opts?.limit,
+    });
+  }
+
+  function source(input, windowKey) {
+    if (!historyAccess) throw new Error('历史原文不可用。');
+    const key = normalizeWindowKey(windowKey);
+    return historyAccess.source({
+      activeSessionId: activeSessionId(key), windowKey: key,
+      messageId: input?.messageId || null, sessionId: input?.sessionId || null, seq: input?.seq ?? null,
+    });
+  }
+
+  function resolveReferences(referenceIds, windowKey, sessionId = null) {
+    if (!historyAccess) return { references: [], version: '' };
+    const key = normalizeWindowKey(windowKey);
+    return historyAccess.resolveReferences(referenceIds, {
+      activeSessionId: activeSessionId(key), windowKey: key, sessionId,
     });
   }
 
@@ -134,7 +163,7 @@ function createSessionRegistry({ historyStore, tempSessions } = {}) {
 
   return {
     normalizeWindowKey, isOwnedTemporary, activeSessionId, resolve, info, messages, list,
-    create, switchTo, clear, remove, page, search, releaseWindow,
+    create, switchTo, clear, remove, page, search, source, resolveReferences, releaseWindow,
   };
 }
 

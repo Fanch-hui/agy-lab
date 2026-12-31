@@ -83,25 +83,51 @@ function createTemporarySessionStore({ now = () => new Date().toISOString() } = 
     const bounded = Math.max(1, Math.min(50, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 50));
     const boundary = beforeSeq === null || beforeSeq === undefined ? Infinity : Math.max(1, Math.floor(Number(beforeSeq)));
     const filtered = session.messages.filter(message => message.seq < boundary);
-    const slice = filtered.slice(Math.max(0, filtered.length - bounded));
-    const nextBeforeSeq = slice.length === bounded ? slice[0].seq : null;
+    const hasMore = filtered.length > bounded;
+    const slice = hasMore ? filtered.slice(filtered.length - bounded) : filtered;
     return {
       sessionId: id, messages: slice.map(message => ({ ...message })),
-      nextBeforeSeq, hasMore: slice.length === bounded && filtered.length > slice.length, total: session.messages.length,
+      nextBeforeSeq: hasMore ? slice[0].seq : null, hasMore, total: session.messages.length,
+    };
+  }
+
+  function searchPage(id, { query = '', limit = 8, cursor = null } = {}) {
+    const terms = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 8);
+    const session = sessions.get(id);
+    if (!session || !terms.length) return { results: [], nextCursor: null, hasMore: false };
+    const size = Math.max(1, Math.min(30, Number(limit) || 8));
+    let offset = 0;
+    if (cursor !== null && cursor !== undefined && cursor !== '') {
+      try {
+        const parsed = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
+        offset = Math.max(0, Math.floor(Number(parsed?.offset) || 0));
+      } catch { offset = 0; }
+    }
+    const matches = session.messages
+      .filter(message => (message.role === 'user' || message.role === 'assistant')
+        && !message.replayBlocked && (!message.status || message.status === 'complete')
+        && terms.every(term => String(message.text || '').toLowerCase().includes(term)))
+      .slice().reverse();
+    const pageRows = matches.slice(offset, offset + size + 1);
+    const hasMore = pageRows.length > size;
+    const results = pageRows.slice(0, size).map(message => {
+      const text = String(message.text || '').replace(/\s+/g, ' ');
+      return {
+        messageId: message.messageId, sessionId: id, seq: message.seq, role: message.role,
+        snippet: text.length > 170 ? `${text.slice(0, 169)}…` : text,
+        createdAt: message.timestamp, replayBlocked: false,
+        projectId: null, projectName: null, sessionTitle: session.title, temporary: true,
+      };
+    });
+    return {
+      results,
+      nextCursor: hasMore ? Buffer.from(JSON.stringify({ offset: offset + size }), 'utf8').toString('base64url') : null,
+      hasMore,
     };
   }
 
   function search(id, { query = '', limit = 8 } = {}) {
-    const terms = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 8);
-    const session = sessions.get(id);
-    if (!session || !terms.length) return [];
-    const size = Math.max(1, Math.min(20, Number(limit) || 8));
-    return session.messages.filter(message => terms.every(term => message.text.toLowerCase().includes(term)))
-      .slice(-size).reverse().map(message => ({
-        messageId: message.messageId, sessionId: id, seq: message.seq, role: message.role,
-        snippet: message.text.slice(0, 170), createdAt: message.timestamp, replayBlocked: false,
-        projectId: null, projectName: null, temporary: true,
-      }));
+    return searchPage(id, { query, limit }).results;
   }
 
   function clear(id) {
@@ -126,7 +152,7 @@ function createTemporarySessionStore({ now = () => new Date().toISOString() } = 
     sessions.clear();
   }
 
-  return { kind: 'temporary', create, has, get, ownerOf, list, messages, append, page, search, clear, remove, deleteWhere, close };
+  return { kind: 'temporary', create, has, get, ownerOf, list, messages, append, page, search, searchPage, clear, remove, deleteWhere, close };
 }
 
 module.exports = { createTemporarySessionStore };

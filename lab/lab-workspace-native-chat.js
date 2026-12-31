@@ -63,6 +63,7 @@
       api: labApi, txt, messages, pendingUserText, streamingText, sending, liveStep, errorMsg,
       modelValue, connections, clonesEnabled: clonesOn, onModelChange, onSend, onStop, onClear,
       draftText = '', onDraftChange = null,
+      historyEarlier = null, historyReferences = null, historyOverlay = null,
     }) {
       const scrollRef = R.useRef(null);
       const inputRef = R.useRef(null);
@@ -105,6 +106,7 @@
 
       const isEmpty = !messages.length && !pendingUserText && !streamingText && !errorMsg && !sending;
       return h(R.Fragment, null,
+        historyEarlier,
         h('div', {
           ref: scrollRef, className: 'agy-lab-bot-scroll-stage',
           onScroll: ({ currentTarget: el }) => {
@@ -156,6 +158,7 @@
                   ? `${txt('正在调用', 'Running')} ${liveStep.name}…`
                   : `${liveStep.ok ? '✓' : '✗'} ${liveStep.name}`)) : null,
             errorMsg ? h('div', { className: 'agy-lab-status agy-lab-bot-error', role: 'alert' }, errorMsg) : null)),
+        historyReferences,
         h('div', { className: 'agy-lab-bot-dock' },
           h('div', { className: 'agy-lab-bot-dock-inner' },
             h(Composer, composerProps,
@@ -214,7 +217,8 @@
                         'data-testid': 'agy-lab-bot-stop',
                         onClick: onStop,
                       }, Icon('stop_circle', 15))
-                    : sendButton(txt, draft, submit)))))));
+                    : sendButton(txt, draft, submit)))))),
+        historyOverlay);
     }
 
     return ChatView;

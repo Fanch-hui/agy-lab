@@ -100,7 +100,7 @@
         h('div', { className: 'agy-lab-tool-list' }, ...rows));
     }
 
-    function SessionPicker({ disabled = false, sessions = [], activeSessionId = '', api, txt, onRefresh, onSwitch = null, onDelete = null }) {
+    function SessionPicker({ disabled = false, sessions = [], activeSessionId = '', api, txt, onRefresh, onSwitch = null, onDelete = null, onSearch = null }) {
       const [open, setOpen] = R.useState(false);
       const list = sessions.length ? sessions : [{ id: 'default', title: txt('新对话', 'New chat') }];
       const active = list.find(s => s.id === activeSessionId) || list[0];
@@ -120,7 +120,22 @@
       const trigger = hasNativePopover
         ? h('button', triggerProps, ...triggerContent)
         : h('button', { ...triggerProps, onClick: () => setOpen(v => !v) }, ...triggerContent);
-      const body = h('div', { className: 'agy-lab-session-list', role: 'listbox', 'aria-label': txt('对话列表', 'Conversations') },
+      const searchActions = onSearch
+        ? h('div', { className: 'agy-lab-session-search-actions' },
+            h('button', {
+              type: 'button', className: 'agy-lab-session-search-action',
+              'data-testid': 'agy-lab-bot-search-session',
+              onClick: () => { setOpen(false); onSearch('session'); },
+            }, txt('搜索本会话', 'Search this chat')),
+            active?.projectId ? h('button', {
+              type: 'button', className: 'agy-lab-session-search-action',
+              'data-testid': 'agy-lab-bot-search-project',
+              onClick: () => { setOpen(false); onSearch('project'); },
+            }, txt('搜索本项目', 'Search this project')) : null)
+        : null;
+      const body = h('div', { className: 'agy-lab-session-popover-body' },
+        searchActions,
+        h('div', { className: 'agy-lab-session-list', role: 'listbox', 'aria-label': txt('对话列表', 'Conversations') },
         ...list.map(s => {
           const selected = s.id === activeSessionId;
           return h('div', {
@@ -155,6 +170,7 @@
                   'data-testid': `agy-lab-bot-session-del-${s.id}`,
                   onClick: e => {
                     e?.stopPropagation?.();
+                    setOpen(false);
                     const action = onDelete
                       ? Promise.resolve(onDelete(s.id)).then(res => res?.state)
                       : Promise.resolve(api.botDeleteSession?.(s.id));
@@ -162,7 +178,7 @@
                   },
                 }, Icon('close', 13))
               : null);
-        }));
+        })));
       if (hasNativePopover) {
         return h(HC, { open, onOpenChange: next => setOpen(Boolean(next)), placement: 'bottom-start', disableMobileSheet: false },
           h(IC, { asChild: true }, trigger),

@@ -454,43 +454,104 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
     return requireDb().prepare('SELECT * FROM messages WHERE message_id = ?').get(messageId) || null;
   }
 
-  function searchMessages({ query, sessionId = null, projectId = null, limit = 8 } = {}) {
-    const terms = String(query || '').toLowerCase().trim().split(/\s+/).filter(Boolean).slice(0, 8);
-    if (!terms.length) return [];
+  function getMessage(messageId) {
+    if (typeof messageId !== 'string' || !messageId) return null;
+    const row = requireDb().prepare(`SELECT m.*, s.project_id, s.project_name, s.title AS session_title,
+      s.generation AS session_generation, r.status AS request_status
+      FROM messages m JOIN sessions s ON s.id = m.scope_id
+      LEFT JOIN requests r ON r.request_id = m.request_id AND r.scope_kind = 'desktop' AND r.scope_id = m.scope_id
+      WHERE m.message_id = ? AND m.scope_kind = 'desktop' AND m.channel = 'desktop'
+        AND m.role IN ('user', 'assistant') AND m.status = 'complete' AND m.replay_blocked = 0
+        AND m.generation = COALESCE(s.generation, 0)
+        AND (m.request_id IS NULL OR r.request_id IS NULL OR r.status = 'completed')
+        AND (m.request_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM messages x WHERE x.request_id = m.request_id AND x.scope_kind = 'desktop'
+            AND x.scope_id = m.scope_id AND (x.replay_blocked = 1 OR x.status <> 'complete')
+        ))`).get(messageId);
+    if (!row) return null;
+    return {
+      ...rowToMessage(row),
+      projectId: row.project_id || null, projectName: row.project_name || null,
+      sessionTitle: row.session_title || '', requestStatus: row.request_status || null,
+      generation: Number(row.generation || 0),
+    };
+  }
+
+  function snippetFor(text, terms) {
+    const compact = String(text || '').replace(/\s+/g, ' ');
+    const low = compact.toLowerCase();
+    const first = Math.min(...terms.map(term => { const at = low.indexOf(term); return at < 0 ? low.length : at; }));
+    const start = Math.max(0, first - 60);
+    return `${start > 0 ? '…' : ''}${compact.slice(start, start + 170)}${start + 170 < compact.length ? '…' : ''}`;
+  }
+
+  function decodeSearchCursor(cursor) {
+    if (!cursor) return 0;
+    try {
+      const parsed = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
+      return Math.max(0, Math.floor(Number(parsed?.offset) || 0));
+    } catch { return 0; }
+  }
+
+  function searchMessagesPage({ query, sessionId = null, projectId = null, limit = 8, cursor = null } = {}) {
+    const rawQuery = String(query || '').trim();
+    const terms = rawQuery.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 8);
+    if (!rawQuery) return { results: [], nextCursor: null, hasMore: false };
     const size = Math.max(1, Math.min(30, Math.floor(Number(limit) || 8)));
-    const clauses = ["m.scope_kind = 'desktop'", 'm.replay_blocked = 0'];
+    const offset = decodeSearchCursor(cursor);
+    const clauses = ["m.scope_kind = 'desktop'", "m.channel = 'desktop'", "m.role IN ('user', 'assistant')",
+      'm.replay_blocked = 0', "m.status = 'complete'", 'm.generation = COALESCE(s.generation, 0)'];
     const params = [];
     if (sessionId) {
       clauses.push('m.scope_id = ?');
       params.push(String(sessionId));
     } else if (projectId) {
-      clauses.push("s.project_id = ?");
+      clauses.push('s.project_id = ?');
       params.push(String(projectId));
     } else {
-      return [];
+      return { results: [], nextCursor: null, hasMore: false };
     }
-    for (const term of terms) {
-      clauses.push('instr(lower(m.text), ?) > 0');
-      params.push(term);
+    const matchParts = [];
+    if (rawQuery.length <= 160) {
+      matchParts.push('m.message_id = ?');
+      params.push(rawQuery);
+      matchParts.push(`EXISTS (SELECT 1 FROM task_links tl WHERE tl.source_message_id = m.message_id
+        AND (tl.job_id = ? OR tl.operation_id = ?))`);
+      params.push(rawQuery, rawQuery);
     }
-    const rows = requireDb().prepare(`SELECT m.*, s.project_id, s.project_name FROM messages m
-      JOIN sessions s ON s.id = m.scope_id
-      WHERE ${clauses.join(' AND ')} ORDER BY m.created_at DESC, m.seq DESC LIMIT ?`).all(...params, size * 3);
-    const lower = terms;
-    return rows.map(row => {
-      const text = String(row.text || '');
-      const low = text.toLowerCase();
-      const first = Math.min(...lower.map(term => { const at = low.indexOf(term); return at < 0 ? low.length : at; }));
-      const start = Math.max(0, first - 60);
-      const snippet = `${start > 0 ? '…' : ''}${text.slice(start, start + 170)}${start + 170 < text.length ? '…' : ''}`;
-      return {
-        messageId: row.message_id, sessionId: row.scope_id, seq: Number(row.seq), role: row.role,
-        snippet, createdAt: row.created_at, replayBlocked: Boolean(row.replay_blocked),
-        projectId: row.project_id || null, projectName: row.project_name || null,
-        score: terms.reduce((n, term) => n + low.split(term).length - 1, 0),
-      };
-    }).sort((a, b) => b.score - a.score || b.createdAt.localeCompare(a.createdAt)).slice(0, size)
-      .map(({ score, ...row }) => row);
+    if (terms.length) {
+      matchParts.push(`(${terms.map(() => 'instr(lower(m.text), ?) > 0').join(' AND ')})`);
+      params.push(...terms);
+    }
+    clauses.push(`(${matchParts.join(' OR ')})`);
+    const rows = requireDb().prepare(`SELECT m.*, s.project_id, s.project_name, s.title AS session_title
+      FROM messages m JOIN sessions s ON s.id = m.scope_id
+      LEFT JOIN requests r ON r.request_id = m.request_id AND r.scope_kind = 'desktop' AND r.scope_id = m.scope_id
+      WHERE ${clauses.join(' AND ')}
+        AND (m.request_id IS NULL OR r.request_id IS NULL OR r.status = 'completed')
+        AND (m.request_id IS NULL OR NOT EXISTS (
+          SELECT 1 FROM messages x WHERE x.request_id = m.request_id AND x.scope_kind = 'desktop'
+            AND x.scope_id = m.scope_id AND (x.replay_blocked = 1 OR x.status <> 'complete')
+        ))
+      ORDER BY m.created_at DESC, m.scope_id ASC, m.seq DESC, m.message_id ASC LIMIT ? OFFSET ?`)
+      .all(...params, size + 1, offset);
+    const hasMore = rows.length > size;
+    const results = rows.slice(0, size).map(row => ({
+      messageId: row.message_id, sessionId: row.scope_id, seq: Number(row.seq), role: row.role,
+      snippet: snippetFor(row.text, terms.length ? terms : [rawQuery.toLowerCase()]),
+      createdAt: row.created_at, replayBlocked: false,
+      projectId: row.project_id || null, projectName: row.project_name || null,
+      sessionTitle: row.session_title || '', temporary: false,
+    }));
+    return {
+      results,
+      nextCursor: hasMore ? Buffer.from(JSON.stringify({ offset: offset + size }), 'utf8').toString('base64url') : null,
+      hasMore,
+    };
+  }
+
+  function searchMessages(opts = {}) {
+    return searchMessagesPage(opts).results;
   }
 
   function activeSessionId() {
@@ -620,13 +681,15 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
     const bounded = Math.max(1, Math.min(PAGE_LIMIT, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : PAGE_LIMIT));
     const boundary = beforeSeq === null || beforeSeq === undefined ? null : Math.max(1, Math.floor(Number(beforeSeq)));
     const rows = boundary === null
-      ? requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'desktop' AND scope_id = ? ORDER BY seq DESC LIMIT ?`).all(sessionId, bounded)
-      : requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'desktop' AND scope_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`).all(sessionId, boundary, bounded);
-    const messages = rows.slice().reverse().map(rowToMessage);
+      ? requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'desktop' AND scope_id = ? ORDER BY seq DESC LIMIT ?`).all(sessionId, bounded + 1)
+      : requireDb().prepare(`SELECT * FROM messages WHERE scope_kind = 'desktop' AND scope_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`).all(sessionId, boundary, bounded + 1);
+    const hasMore = rows.length > bounded;
+    const pageRows = rows.slice(0, bounded);
+    const messages = pageRows.slice().reverse().map(rowToMessage);
     return {
       sessionId, messages,
-      nextBeforeSeq: rows.length === bounded ? Number(rows[rows.length - 1].seq) : null,
-      hasMore: rows.length === bounded,
+      nextBeforeSeq: hasMore ? Number(pageRows[pageRows.length - 1].seq) : null,
+      hasMore,
       total: Number(requireDb().prepare(`SELECT COUNT(*) AS n FROM messages WHERE scope_kind = 'desktop' AND scope_id = ?`).get(sessionId)?.n || 0),
     };
   }
@@ -662,7 +725,9 @@ function createBotHistorySqlite({ file, mode = 'normal', upgradeFromJson = false
     hasSession: id => Boolean(findSession(id)),
     sessionInfo,
     findMessage,
+    getMessage,
     searchMessages,
+    searchMessagesPage,
     getDatabase: () => requireDb(),
     listSessions, listSessionsPage: ({ page = 0, limit = 30 } = {}) => {
       const all = listSessions();

@@ -2,9 +2,10 @@
 
 // Bot IPC handlers bound to the authenticated renderer window supplied by main.cjs.
 const crypto = require('node:crypto');
+const { SESSION_MODES } = require('./bot-request-context.cjs');
+const { validateReferenceIds } = require('./bot-history-access.cjs');
 
 const CHAT_EVENTS = new Set(['stream_delta', 'stream_reset', 'request_start', 'request_end', 'tool_call', 'tool_result']);
-const SESSION_MODES = new Set(['normal', 'project', 'projectOnly']);
 
 function sanitizeContextHintInput(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -56,6 +57,7 @@ function createBotIpc({
       requestId: args.requestId || null,
       recipientChoice: typeof args.recipientChoice === 'string' ? args.recipientChoice : null,
       recipientChallenge: typeof args.recipientChallenge === 'string' ? args.recipientChallenge : null,
+      referenceIds: validateReferenceIds(args.referenceIds),
       windowKey: key,
     });
   }));
@@ -134,19 +136,29 @@ function createBotIpc({
     const query = typeof source.query === 'string' ? source.query : '';
     return botEngine.searchHistory({
       query,
+      scope: source.scope === 'project' ? 'project' : 'session',
       ...(source.sessionId ? { sessionId: String(source.sessionId) } : {}),
-      ...(!source.sessionId && source.projectId ? { projectId: String(source.projectId) } : {}),
+      ...(typeof source.cursor === 'string' && source.cursor ? { cursor: source.cursor } : {}),
       ...(source.limit ? { limit: Number(source.limit) } : {}),
+    }, key);
+  }));
+  registerBot('bot-history-source', scoped((key, input) => {
+    const source = input && typeof input === 'object' ? input : {};
+    return botEngine.historySource({
+      messageId: typeof source.messageId === 'string' && source.messageId ? source.messageId : null,
+      sessionId: typeof source.sessionId === 'string' && source.sessionId ? source.sessionId : null,
     }, key);
   }));
   registerBot('bot-context-preview', scoped((key, input) => {
     const source = input && typeof input === 'object' ? input : {};
-    return botEngine.contextPreview({
+    const payload = {
       sessionId: source.sessionId || null,
       draft: typeof source.draft === 'string' ? source.draft : '',
-      connectionId: source.connectionId || null,
+      connectionId: typeof source.connectionId === 'string' && source.connectionId ? source.connectionId : null,
       windowKey: key,
-    });
+    };
+        if (source.referenceIds !== undefined) payload.referenceIds = validateReferenceIds(source.referenceIds);
+    return botEngine.contextPreview(payload);
   }));
   registerBot('bot-channels-state', () => ({ channels: botChannels.getState(), audit: botChannels.readAuditLog(20) }));
   registerBot('bot-channel-save', (_ctx, type, patch) => botChannels.saveChannel(type, patch || {}));

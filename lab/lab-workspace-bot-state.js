@@ -54,6 +54,24 @@
         : { raf: false, id: setTimeout(() => { frame = null; flush(); }, 16) };
     };
 
+    const historyUi = typeof ui.createBotHistoryUi === 'function'
+      ? ui.createBotHistoryUi({ api, onChange: () => { if (!disposed) schedule(); } })
+      : null;
+
+    const syncHistorySession = state => {
+      if (!historyUi || !state) return;
+      const sid = state.activeSessionId || '';
+      const info = (state.sessions || []).find(item => item.id === sid);
+      const generation = Number(state.history?.generation ?? info?.generation ?? 0);
+      historyUi.syncSession({
+        sessionId: sid, generation,
+        messages: Array.isArray(state.messages) ? state.messages : [],
+        history: state.history || null,
+        sessions: Array.isArray(state.sessions) ? state.sessions : [],
+        memoryRevision: state.memoryRevision === undefined ? null : state.memoryRevision,
+      });
+    };
+
     const buildSnapshot = () => {
       const sid = base.activeSessionId || '';
       const req = current && current.sessionId === sid ? current : null;
@@ -63,7 +81,12 @@
         state: base,
         activeSessionId: sid,
         sessions: base.sessions || [],
-        messages: base.messages || [],
+        messages: historyUi ? historyUi.getMessages(sid) : (base.messages || []),
+        history: historyUi ? {
+          sessionId: sid, ...historyUi.getMeta(sid),
+          generation: Number(base.history?.generation ?? (base.sessions || []).find(item => item.id === sid)?.generation ?? 0),
+        } : (base.history || null),
+        historyUi: historyUi ? historyUi.getState() : null,
         connections: base.connections || [],
         config: base.config || { connectionId: null },
         events: alerts.slice(),
@@ -118,6 +141,7 @@
       if (hasRev && rev < baseRev) return false;
       base = next;
       if (hasRev) watermark = Math.max(watermark, rev);
+      syncHistorySession(next);
       if (Array.isArray(next.sessions)) {
         const alive = new Set(next.sessions.map(session => session.id));
         for (const sessionId of [...localReceipts.keys()]) {
@@ -234,6 +258,9 @@
         schedule();
       } else if (ev.type === 'request_end') {
         const status = ev.status || 'completed';
+        if (exact && status === 'completed' && Array.isArray(req?.referenceIds) && req.referenceIds.length) {
+          historyUi?.clearReferences();
+        }
         terminated.set(ev.requestId, { status, error: ev.error || '' });
         while (terminated.size > 20) terminated.delete(terminated.keys().next().value);
         if (status === 'error') {
@@ -314,6 +341,7 @@
           scope: result.scope || null,
           message: result.message || '',
           options: result.options || ['once', 'session', 'cancel'],
+          referenceIds: Array.isArray(req.referenceIds) ? req.referenceIds.slice() : [],
         };
         if (!getDraft(req.sessionId)) restoreDraft(req.requestId, req.sessionId, '', clean);
         schedule();
@@ -325,6 +353,10 @@
         return;
       }
       if (current === req) current = null;
+      if (!result?.localOnly && !result?.aborted && !result?.error
+          && Array.isArray(req.referenceIds) && req.referenceIds.length) {
+        historyUi?.clearReferences();
+      }
       if (result?.localOnly) {
         const list = localReceipts.get(req.sessionId) || [];
         list.push({
@@ -352,9 +384,10 @@
       if (typeof sid !== 'string' || !sid || !(base.sessions || []).some(s => s.id === sid)) {
         return { ok: false, error: '未找到该对话。' };
       }
+      const referenceIds = historyUi ? historyUi.getReferenceIds() : [];
       const req = {
         requestId, sessionId: sid, userText: clean, partial: '', liveStep: null,
-        toolTrace: [], status: 'connecting', confirmed: false,
+        toolTrace: [], status: 'connecting', confirmed: false, referenceIds,
       };
       authorization = null;
       current = req;
@@ -364,7 +397,9 @@
       flush();
       void (async () => {
         try {
-          const result = await api.botSend(clean, undefined, { sessionId: sid, requestId });
+          const result = await api.botSend(clean, undefined, {
+            sessionId: sid, requestId, ...(referenceIds.length ? { referenceIds } : {}),
+          });
           if (disposed || terminated.has(requestId) || current !== req) return;
           if (result?.aborted) errorMsg = '';
           await applySendResult(req, clean, result);
@@ -384,6 +419,15 @@
     function confirmAuthorization(choice) {
       if (disposed || !authorization) return { ok: false, error: '没有待确认的发送授权。' };
       const auth = authorization;
+      const currentRefs = historyUi ? historyUi.getReferenceIds() : [];
+      const authRefs = Array.isArray(auth.referenceIds) ? auth.referenceIds : [];
+      if (JSON.stringify(currentRefs) !== JSON.stringify(authRefs)) {
+        authorization = null;
+        errorMsg = '引用内容已变更，请重新发送并确认。';
+        errorSessionId = auth.sessionId;
+        schedule();
+        return { ok: false, error: errorMsg };
+      }
       if (choice !== 'once' && choice !== 'session') {
         authorization = null;
         schedule();
@@ -394,6 +438,7 @@
       const req = {
         requestId: auth.requestId, sessionId: auth.sessionId, userText: auth.text,
         partial: '', liveStep: null, toolTrace: [], status: 'connecting', confirmed: false,
+        referenceIds: Array.isArray(auth.referenceIds) ? auth.referenceIds.slice() : [],
       };
       current = req;
       errorMsg = '';
@@ -404,6 +449,7 @@
           const result = await api.botSend(auth.text, undefined, {
             sessionId: auth.sessionId, requestId: auth.requestId,
             recipientChallenge: auth.challenge, recipientChoice: choice,
+            ...(req.referenceIds.length ? { referenceIds: req.referenceIds } : {}),
           });
           if (disposed || terminated.has(auth.requestId) || current !== req) return;
           if (getDraft(auth.sessionId) === auth.text) setDraft(auth.sessionId, '');
@@ -504,9 +550,37 @@
       send, stop, confirmAuthorization, dismissReceipt, resolveMemoryDraft,
       setDraft: (sid, text) => { setDraft(sid, text); },
       getDraft,
+      loadEarlier: () => historyUi?.loadEarlier(),
+      openHistorySearch: scope => historyUi?.openSearch(scope),
+      closeHistorySearch: () => historyUi?.closeSearch(),
+      runHistorySearch: query => historyUi?.runSearch(query),
+      loadMoreHistorySearch: () => historyUi?.loadMoreSearch(),
+      openHistorySource: input => historyUi?.openSource(input),
+      closeHistorySource: () => historyUi?.closeSource(),
+      toggleReference: item => {
+        const before = historyUi ? historyUi.getReferenceIds().join('\u0000') : '';
+        const res = historyUi?.toggleReference(item);
+        const after = historyUi ? historyUi.getReferenceIds().join('\u0000') : '';
+        if (authorization && before !== after) { authorization = null; errorMsg = ''; schedule(); }
+        return res;
+      },
+      removeReference: id => {
+        const before = historyUi ? historyUi.getReferenceIds().join('\u0000') : '';
+        historyUi?.removeReference(id);
+        const after = historyUi ? historyUi.getReferenceIds().join('\u0000') : '';
+        if (authorization && before !== after) { authorization = null; errorMsg = ''; schedule(); }
+      },
+      clearReferences: () => {
+        const before = historyUi ? historyUi.getReferenceIds().join('\u0000') : '';
+        historyUi?.clearReferences();
+        const after = historyUi ? historyUi.getReferenceIds().join('\u0000') : '';
+        if (authorization && before !== after) { authorization = null; errorMsg = ''; schedule(); }
+      },
+      getHistoryController: () => historyUi,
       clearCurrent: () => mutate(async () => {
         const sid = base.activeSessionId || '';
         const next = await api.botClear(sid);
+        historyUi?.invalidateSession(sid);
         setDraft(sid, '');
         localReceipts.delete(sid);
         if (authorization?.sessionId === sid) authorization = null;
@@ -516,6 +590,7 @@
       switchSession: id => mutate(() => api.botSwitchSession?.(id)),
       deleteSession: (id, options = {}) => mutate(async () => {
         const next = await api.botDeleteSession?.(id, options);
+        historyUi?.invalidateSession(id);
         setDraft(id, '');
         localReceipts.delete(id);
         if (authorization?.sessionId === id) authorization = null;

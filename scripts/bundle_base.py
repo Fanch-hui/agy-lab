@@ -150,7 +150,7 @@ LAB_PRELOAD_SNIPPET = f"""
         'bot-new-session', 'bot-switch-session', 'bot-delete-session', 'bot-dismiss-events',
         'bot-channels-state', 'bot-channel-save', 'bot-channel-toggle', 'bot-channel-test', 'bot-audit-log',
         'bot-memory-list', 'bot-memory-prepare', 'bot-memory-commit', 'bot-memory-forget',
-        'bot-history-upgrade', 'bot-history-page', 'bot-history-search', 'bot-context-preview',
+        'bot-history-upgrade', 'bot-history-page', 'bot-history-search', 'bot-history-source', 'bot-context-preview',
     ]);
     const EVENTS = new Set([
         'google-renewal-changed', 'siwc-quota-changed', 'subagent-models-changed',
