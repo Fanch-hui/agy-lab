@@ -272,7 +272,7 @@ function createBotTools({
   }
 
   return {
-    getDeclarations, execute, getQuotaOverview, listTasks,
+    getDeclarations, execute, getQuotaOverview, listTasks, listProjects,
     dispatchTask, getTaskProgress, handoffTask, workspaceGuard, scheduler,
   };
 }

@@ -18,6 +18,8 @@ const {
   createBotHistoryStore,
 } = require('./bot-history.cjs');
 const { createBotHistoryFacade } = require('./bot-history-storage.cjs');
+const { createBotMemoryService } = require('./bot-memory.cjs');
+const { assembleMessageList, shrinkToolResults, inputBudget, estimateTokens } = require('./bot-context.cjs');
 
 const CONFIG_FILE = 'bot-config.json';
 const MAX_EVENTS = 50;
@@ -71,6 +73,13 @@ function createBotEngine({
   let monitorTimer = null;
   let revision = 0;
   const desktopRequests = createDesktopRequestTracker();
+  const memoryService = createBotMemoryService({
+    historyFacade: historyStore,
+    isProject: id => {
+      try { return (botTools?.listProjects?.().projects || []).some(project => project.id === id); }
+      catch { return false; }
+    },
+  });
 
   function nextRevision() {
     revision += 1;
@@ -151,6 +160,11 @@ function createBotEngine({
     }, options);
   }
 
+  function activeConnectionId() {
+    const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
+    return connectionState(conns).id;
+  }
+
   function getState() {
     const conns = typeof listConnections === 'function' ? (listConnections() || []) : [];
     const connection = connectionState(conns);
@@ -158,6 +172,7 @@ function createBotEngine({
       revision,
       config: { ...config, connectionId: connection.id, connectionUnavailable: connection.unavailable },
       storage: historyStore.getStorageStatus?.() || null,
+      memoryRevision: memoryService.getRevision(),
       jobs: botTools.scheduler?.list().map(({ id, title, status }) => ({ id, title, status })) || [],
       connections: conns.map(c => {
         const iconDetails = iconDetailsFor(c);
@@ -219,9 +234,20 @@ function createBotEngine({
     return getState();
   }
 
-  function createSession(title = '') {
+  function createSession(title = '', options = {}) {
     assertIdle();
-    historyStore.createSession(title);
+    const mode = ['project', 'projectOnly'].includes(options?.mode) ? options.mode : 'normal';
+    let projectId = null;
+    let projectName = null;
+    if (mode !== 'normal') {
+      if (typeof options?.projectId !== 'string' || !options.projectId) throw new Error('请先选择已核验的项目。');
+      const projects = botTools?.listProjects?.().projects || [];
+      const match = projects.find(project => project.id === options.projectId);
+      if (!match) throw new Error('该项目不存在或不可用。');
+      projectId = match.id;
+      projectName = match.name || match.id;
+    }
+    historyStore.createSession(title, { mode, projectId, projectName });
     emitStateChanged();
     return getState();
   }
@@ -234,10 +260,10 @@ function createBotEngine({
     return getState();
   }
 
-  function deleteSession(sessionId) {
+  function deleteSession(sessionId, options = {}) {
     assertIdle();
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('未找到该对话。');
-    if (!historyStore.deleteSession(sessionId)) throw new Error('未找到该对话。');
+    if (!historyStore.deleteSession(sessionId, { removeMemories: options?.removeMemories === true })) throw new Error('未找到该对话。');
     emitStateChanged();
     return getState();
   }
@@ -266,8 +292,14 @@ function createBotEngine({
     return partial ? `${partial}\n\n（已停止生成）` : '（已停止生成）';
   }
 
-  async function runToolRounds(connection, clean, ctx, signal, onDelta, priorMessages = [], hint, desktopEntry = null) {
-    const contents = buildContextContents(priorMessages, clean);
+  async function runToolRounds(connection, clean, ctx, signal, onDelta, priorMessages = [], hint, desktopEntry = null, memoryEntries = []) {
+    const declarations = botTools.getDeclarations(ctx.scope);
+    const built = assembleMessageList({
+      priorMessages, currentText: clean, memoryEntries, connection,
+      systemTokens: estimateTokens(SYSTEM_INSTRUCTION), toolsTokens: estimateTokens(declarations),
+    });
+    const contents = built.contents;
+    const budget = built.stats.availableInput;
     const toolTrace = [];
     for (let round = 0; round < config.maxToolRounds; round++) {
       if (signal?.aborted) return { reply: stoppedReply(''), toolTrace, aborted: true };
@@ -277,10 +309,11 @@ function createBotEngine({
         if (desktopEntry) desktopRequests.update(desktopEntry, { partial: '', liveStep: null, status: 'connecting' });
         emitChat(ctx, { type: 'stream_reset', round });
       }
+      shrinkToolResults(contents, budget);
       const request = {
         systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
         contents,
-        tools: [{ functionDeclarations: botTools.getDeclarations(ctx.scope) }],
+        tools: [{ functionDeclarations: declarations }],
       };
       try {
         await generateFn({
@@ -490,8 +523,19 @@ function createBotEngine({
       const resolved = await resolveConnection(activeConnId, effectiveSignal);
       const hintPrefix = buildContextHintPrefix(contextHint);
       const modelInput = hintPrefix ? `${hintPrefix}\n${clean}` : clean;
+      let memoryEntries = [];
+      if (scope === 'desktop') {
+        const session = historyStore.sessionInfo(targetSessionId);
+        if (session) {
+          memoryEntries = memoryService.contextEntries({
+            scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
+            projectId: session.projectId || null,
+            includePersonal: session.mode !== 'projectOnly',
+          });
+        }
+      }
       const result = await runToolRounds(
-        resolved, modelInput, ctx, effectiveSignal, wrappedDelta, priorMessages, contextHint, desktopEntry,
+        resolved, modelInput, ctx, effectiveSignal, wrappedDelta, priorMessages, contextHint, desktopEntry, memoryEntries,
       );
       const trace = compactToolTrace(result.toolTrace);
       historyStore.appendMessage({
@@ -593,6 +637,41 @@ function createBotEngine({
     getState, setConfig, clearHistory, sendMessage, pollEvents, startMonitor, stopMonitor,
     abort, createSession, switchSession, deleteSession, dismissEvents,
     close: () => historyStore.close(),
+    upgradeHistory: () => {
+      assertIdle();
+      const result = historyStore.upgradeHistory();
+      if (result.ok) emitStateChanged();
+      return { ...result, state: getState() };
+    },
+    historyPage: (sessionId, opts) => historyStore.messagesPage(sessionId, opts),
+    searchHistory: opts => historyStore.searchMessages(opts),
+    memoryList: opts => memoryService.list(opts || {}),
+    memoryPrepare: input => memoryService.prepare(input || {}),
+    memoryCommit: input => memoryService.commit(input || {}),
+    memoryForget: input => memoryService.forgetFromUser(input || {}),
+    contextPreview: ({ sessionId = null, draft = '', connectionId = null } = {}) => {
+      const sid = sessionId || historyStore.getActiveSessionId();
+      const session = historyStore.sessionInfo(sid);
+      const connections = typeof listConnections === 'function' ? (listConnections() || []) : [];
+      const conn = connections.find(item => item.id === (connectionId || activeConnectionId())) || null;
+      const memoryEntries = session ? memoryService.contextEntries({
+        scopeKind: session.mode === 'projectOnly' ? 'projectOnly' : (session.projectId ? 'project' : 'global'),
+        projectId: session.projectId || null, includePersonal: session.mode !== 'projectOnly',
+      }) : [];
+      const budget = inputBudget(conn);
+      const built = assembleMessageList({
+        priorMessages: historyStore.getDesktopMessages(sid), currentText: String(draft || ''),
+        memoryEntries, connection: conn,
+        systemTokens: estimateTokens(SYSTEM_INSTRUCTION),
+        toolsTokens: estimateTokens(botTools?.getDeclarations?.('desktop') || []),
+      });
+      return {
+        sessionId: sid, scope: { mode: session?.mode || 'normal', projectId: session?.projectId || null, projectName: session?.projectName || null },
+        ...built.stats, memoryEntries: memoryEntries.map(item => ({
+          id: item.id, version: item.version, topicKey: item.topicKey, content: item.content, scopeKind: item.scopeKind,
+        })), budget,
+      };
+    },
     getRecentEvents: () => events.slice(),
     onEvent: listener => {
       listeners.add(listener);

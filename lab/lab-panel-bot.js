@@ -49,6 +49,7 @@
     let state = { config: { connectionId: '' }, connections: [], messages: [], events: [], sessions: [], activeSessionId: '' };
     let channels = { channels: { telegram: {}, feishu: {} }, audit: [] };
     let tasksMount = null;
+    let memoryMount = null;
 
     const root = el('div', { className: 'agy-lab-ui agy-lab-stack agy-lab-bot-root', dataset: { testid: 'agy-lab-bot-section' } });
     const statusEl = el('div', { className: 'agy-lab-status', role: 'status' });
@@ -213,13 +214,14 @@
       el('div', { className: 'agy-lab-setting-row' }, el('span', null, txt('低额度预警阈值', 'Low quota alert')), thresholdMenu.element),
       el('div', { className: 'agy-lab-setting-row' }, el('span', null, txt('最大工具轮次', 'Max tool rounds')), roundsMenu.element));
     const channelsWrap = el('div', { className: 'agy-lab-channels-card', dataset: { testid: 'agy-lab-bot-channels-wrap' } });
+    const memoryHost = el('div', { dataset: { testid: 'agy-lab-bot-memory-host' } });
     const settingsStatus = el('div', { className: 'agy-lab-status', role: 'status' });
     const settingsView = el('div', { className: 'agy-lab-main-view agy-lab-bot-view agy-lab-bot-scroll', hidden: true },
       el('div', { className: 'agy-lab-view-head' },
         el('h2', { className: 'agy-lab-view-title' }, txt('Bot 设置', 'Bot settings')),
         btn([icon(BACK_ICON, 14), el('span', null, txt('返回对话', 'Back to chat'))], () => switchView('chat'), 'ghost')),
       settingsStatus,
-      el('div', { className: 'agy-lab-settings-stack' }, autoCard, channelsWrap));
+      el('div', { className: 'agy-lab-settings-stack' }, memoryHost, autoCard, channelsWrap));
 
     // Tasks view
     const tasksHost = el('div', { className: 'agy-lab-tasks-host' });
@@ -481,13 +483,22 @@
       tasksMount = null;
     }
 
+    function mountMemoryIfNeeded() {
+      if (memoryMount || typeof ui.mountBotMemoryPanel !== 'function') return;
+      memoryMount = ui.mountBotMemoryPanel(memoryHost, {
+        api, txt,
+        onSessionCreated: next => { if (next) state = next; switchView('chat'); },
+        onChanged: () => { void refresh(); },
+      });
+    }
+
     function renderViews() {
       chatView.hidden = view !== 'chat';
       tasksView.hidden = view !== 'tasks';
       settingsView.hidden = view !== 'settings';
       if (view === 'tasks') mountTasksIfNeeded();
       else unmountTasks();
-      if (view === 'settings') void refreshChannels();
+      if (view === 'settings') { mountMemoryIfNeeded(); memoryMount?.refresh?.(); void refreshChannels(); }
       if (view === 'chat') { renderModelMenu(); renderChat(); }
     }
 
@@ -605,6 +616,8 @@
       destroy() {
         destroyed = true;
         unmountTasks();
+        try { memoryMount?.destroy?.(); } catch { /* ignore */ }
+        memoryMount = null;
         try { offEvent?.(); } catch { /* ignore */ }
         try { offChannels?.(); } catch { /* ignore */ }
         try { modelMenu.destroy?.(); } catch { /* ignore */ }

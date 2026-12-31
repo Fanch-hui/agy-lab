@@ -168,10 +168,36 @@ function createCloneStack({
   }));
   register('bot-abort', (...args) => botEngine.abort(args.length ? args[0] : undefined));
   register('bot-clear', sessionId => botEngine.clearHistory(sessionId === undefined ? null : sessionId));
-  register('bot-new-session', title => botEngine.createSession(title || ''));
+  register('bot-new-session', input => {
+    if (input && typeof input === 'object') return botEngine.createSession(input.title || '', input);
+    return botEngine.createSession(input || '');
+  });
   register('bot-switch-session', sessionId => botEngine.switchSession(sessionId));
-  register('bot-delete-session', sessionId => botEngine.deleteSession(sessionId));
+  register('bot-delete-session', (sessionId, options) => botEngine.deleteSession(sessionId, options || {}));
   register('bot-dismiss-events', ids => botEngine.dismissEvents(ids || null));
+  const structuredMemory = fn => input => {
+    try {
+      const result = fn(input || {});
+      return result && typeof result === 'object' ? { ...result, ok: result.ok !== false } : { ok: true, result };
+    } catch (error) {
+      return {
+        ok: false, code: error?.code || '', error: error?.message || String(error),
+        current: error?.details?.current || null,
+      };
+    }
+  };
+  register('bot-memory-list', input => {
+    try { return { ok: true, ...botEngine.memoryList(input || {}) }; }
+    catch (error) { return { ok: false, code: error?.code || '', error: error?.message || String(error) }; }
+  });
+  register('bot-memory-prepare', structuredMemory(input => botEngine.memoryPrepare(input)));
+  register('bot-memory-commit', structuredMemory(input => botEngine.memoryCommit(input)));
+  register('bot-memory-forget', structuredMemory(input => botEngine.memoryForget(input)));
+  register('bot-history-upgrade', () => botEngine.upgradeHistory());
+  register('bot-history-page', (sessionId, beforeSeq, limit) =>
+    botEngine.historyPage(sessionId, { beforeSeq, limit }));
+  register('bot-history-search', input => botEngine.searchHistory(input || {}));
+  register('bot-context-preview', input => botEngine.contextPreview(input || {}));
   register('bot-channels-state', () => ({ channels: botChannels.getState(), audit: botChannels.readAuditLog(20) }));
   register('bot-channel-save', (type, patch) => botChannels.saveChannel(type, patch || {}));
   register('bot-channel-toggle', (type, enabled) => botChannels.toggleChannel(type, enabled));

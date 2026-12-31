@@ -479,6 +479,7 @@
     function SettingsView({ api, txt, botState, onBack, onSaved }) {
       const [channels, setChannels] = R.useState({ channels: { telegram: {}, feishu: {} }, audit: [] });
       const [status, setStatus] = R.useState('');
+      const memoryHostRef = R.useRef(null);
       const cfg = botState?.config || {};
       const autoNotify = cfg.autoNotifyEvents !== false;
       const threshold = String(cfg.quotaAlertThreshold ?? 0.1);
@@ -491,6 +492,16 @@
         } catch (error) { setStatus(cleanError(error)); }
       }
       R.useEffect(() => { void refreshChannels(); }, [api]);
+      R.useEffect(() => {
+        const node = memoryHostRef.current;
+        if (!node || typeof ui.mountBotMemoryPanel !== 'function') return undefined;
+        const handle = ui.mountBotMemoryPanel(node, {
+          api, txt,
+          onSessionCreated: next => { onSaved?.(next); onBack?.(); },
+          onChanged: () => { void refreshChannels(); },
+        });
+        return () => { try { handle?.destroy?.(); } catch { /* ignore */ } };
+      }, [api]);
 
       async function saveConfig(patch) {
         try {
@@ -596,7 +607,8 @@
           h('h2', { className: 'agy-lab-view-title' }, txt('Bot 设置', 'Bot settings')),
           h(Uy, { variant: 'ghost', size: 'sm', type: 'button', onClick: onBack }, Icon('arrow_back', 14), h('span', null, txt('返回对话', 'Back to chat')))),
         status ? h('div', { className: 'agy-lab-status', role: 'status' }, status) : null,
-        h('div', { className: 'agy-lab-settings-stack' }, autoBlock, channelsBlock));
+        h('div', { className: 'agy-lab-settings-stack' },
+          h('div', { ref: memoryHostRef, 'data-testid': 'agy-lab-native-memory-host' }), autoBlock, channelsBlock));
     }
 
     function TasksBridgeView({ api, lang, clones, onBack, txt }) {

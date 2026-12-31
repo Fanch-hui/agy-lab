@@ -88,8 +88,10 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
   }
 
   function getRevision() {
-    const row = db().prepare("SELECT value FROM meta WHERE key = 'memoryRevision'").get();
-    return Number(row?.value || 0);
+    try {
+      const row = db().prepare("SELECT value FROM meta WHERE key = 'memoryRevision'").get();
+      return Number(row?.value || 0);
+    } catch { return 0; }
   }
 
   function validateScope({ scopeKind, scopeId, projectId }) {
@@ -149,6 +151,7 @@ function createBotMemoryService({ historyFacade, isProject = null, onChange = nu
   }
 
   function contextEntries({ scopeKind, projectId, includePersonal = true } = {}) {
+    try { db(); } catch { return []; }
     if (scopeKind !== 'project' && scopeKind !== 'projectOnly') {
       return includePersonal && scopeKind !== 'remote' ? list({ includeInactive: false }).memories.filter(item => item.scopeKind === 'personal') : [];
     }
