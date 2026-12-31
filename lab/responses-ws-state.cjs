@@ -395,10 +395,12 @@ function createResponsesWsPool({
 }
 
 const defaultPool = createResponsesWsPool();
-const defaultCooldown = createWsCooldown();
+let defaultCooldown = createWsCooldown();
+const currentWsCooldown = () => defaultCooldown;
 function resetIdleResponsesWs() {
   defaultPool.resetIdle();
-  defaultCooldown.resetAll();
+  // Late results from the old route must not affect the new route.
+  defaultCooldown = createWsCooldown();
 }
 
 function createWsFrameStream(ws, { signal, providerIdle, idleTimeoutMs, maxQueuedBytes = MAX_QUEUED_BYTES }) {
@@ -515,7 +517,7 @@ function isConnectionLimitError(error) {
 
 module.exports = {
   MAX_SOCKETS, PROTECTED_CONVERSATIONS, IDLE_MS, MAX_AGE_MS, HARD_AGE_MS, MAX_QUEUED_BYTES,
-  defaultPool, defaultCooldown, isWsOpen,
+  defaultPool, currentWsCooldown, isWsOpen,
   idleTimeoutError, wsUrlFor, wsHeadersFor, poolGroupFor, poolKeyFor, wsFieldsFromPayload, configDigestFor,
   computeIncrementalInput, createResponsesWsPool, resetIdleResponsesWs, createWsFrameStream,
   isPreviousResponseNotFound, isConnectionLimitError,

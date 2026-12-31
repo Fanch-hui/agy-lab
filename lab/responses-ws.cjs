@@ -16,19 +16,19 @@ const { getModelIdleSnapshot } = require('./model-idle.cjs');
 const { isOfficialOpenAI } = require('./reasoning.cjs');
 const { connectWebSocket } = require('./proxy-websocket.cjs');
 const {
-  defaultPool, defaultCooldown, isWsOpen, wsUrlFor, wsHeadersFor, poolGroupFor, poolKeyFor,
+  defaultPool, currentWsCooldown, isWsOpen, wsUrlFor, wsHeadersFor, poolGroupFor, poolKeyFor,
   wsFieldsFromPayload, configDigestFor, computeIncrementalInput, createResponsesWsPool,
   resetIdleResponsesWs, createWsFrameStream, isPreviousResponseNotFound, isConnectionLimitError,
 } = require('./responses-ws-state.cjs');
 
-const UPGRADE_UNSUPPORTED_STATUSES = new Set([400, 403, 404, 405, 426, 501, 502]);
+const UPGRADE_UNSUPPORTED_STATUSES = new Set([404, 405, 426, 501]);
 
 function responseLikeFor(entry, status = 101) {
   return { status, headers: entry?.responseHeaders || new Headers() };
 }
 
 function cooldownScopeFor(connection, wsUrl) {
-  return `${wsUrl}\0${connection?.authType || 'api'}\0${connection?.siwcAccountId || connection?.id || ''}`;
+  return `${wsUrl}\0${connection?.authType || 'api'}\0${connection?.siwcAccountId || connection?.id || ''}\0${connection?.model || ''}`;
 }
 
 function supportsWsHeartbeat(connection) {
@@ -43,7 +43,7 @@ async function generateResponsesWebSocket({
   retryBudget = createRetryBudget(),
 }) {
   const activePool = pool || defaultPool;
-  const activeCooldown = cooldown || defaultCooldown;
+  const activeCooldown = cooldown || currentWsCooldown();
   const resolvedIdleTimeoutMs = idleTimeoutMs ?? getModelIdleSnapshot().timeoutMs;
   const wsUrl = wsUrlFor(connection);
   const wsHeaders = wsHeadersFor(connection, session);
@@ -93,10 +93,8 @@ async function generateResponsesWebSocket({
       if (error?.wsCooldown) throw error;
       const upgradeStatus = error?.httpStatus ?? error?.statusCode;
       const isUpgrade = error?.upgradeRejected === true;
-      if ((isUpgrade && UPGRADE_UNSUPPORTED_STATUSES.has(upgradeStatus)) || error?.code === 'EPROTO') {
-        if (probing) activeCooldown.releaseProbe(cooldownScope);
-        error.wsUnsupported = true;
-        error.wsFallbackable = true;
+      if (isUpgrade && UPGRADE_UNSUPPORTED_STATUSES.has(upgradeStatus)) {
+        activeCooldown.recordUnsupported(cooldownScope);
       } else {
         if (isUpgrade && Number.isInteger(upgradeStatus)) {
           reportTransportFailure(onTransportFailure, { stage: 'http_response', started, error, httpStatus: upgradeStatus });
@@ -104,8 +102,8 @@ async function generateResponsesWebSocket({
           reportTransportFailure(onTransportFailure, { stage: 'connect', started, error });
         }
         activeCooldown.recordFailure(cooldownScope);
-        error.wsFallbackable = true;
       }
+      error.wsFallbackable = true;
       throw error;
     }
 

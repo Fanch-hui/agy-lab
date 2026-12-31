@@ -25,7 +25,6 @@ function allowsPlainReasoning(connection) {
 const MAX_UNSUPPORTED_SCOPES = 64;
 const unsupportedSummaryScopes = new Set();
 const unsupportedIncludeScopes = new Set();
-const unsupportedWsScopes = new Set();
 
 function capabilityScope(connection) {
   if (connection.authType === 'siwc') {
@@ -392,7 +391,6 @@ async function generateResponses({
     }));
     return outcome;
   }
-  const wsScope = capabilityScope(connection);
   // OpenCode's per-request HTTP fallback ID is not a reusable conversation.
   const wsSession = cache?.session;
   const allowWebSocket = supportsResponsesWebSocket(connection)
@@ -406,7 +404,7 @@ async function generateResponses({
       });
       let outcome;
       let wsFallback = false;
-      if (allowWebSocket && !unsupportedWsScopes.has(wsScope)) {
+      if (allowWebSocket) {
         lastStatus = undefined;
         try {
           outcome = await generateResponsesWebSocket({
@@ -420,7 +418,6 @@ async function generateResponses({
         } catch (error) {
           if (signal?.aborted) throw error;
           if (error?.wsFallbackable && !wsEmitted) {
-            if (error.wsUnsupported) rememberUnsupported(unsupportedWsScopes, wsScope);
             if (!error.wsCooldown) console.error('[agy-lab] Responses WebSocket unavailable; falling back to HTTP/SSE.');
             wsFallback = true;
             outcome = undefined;

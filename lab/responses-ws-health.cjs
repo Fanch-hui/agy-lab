@@ -10,6 +10,7 @@ const PROBE_IDLE_MS = 30_000;
 const CLOCK_SKEW_MS = 60_000;
 const COOLDOWN_BASE_MS = 30_000;
 const COOLDOWN_MAX_MS = 5 * 60_000;
+const UNSUPPORTED_MS = 60 * 60_000;
 const MAX_COOLDOWN_SCOPES = 64;
 
 function socketAge(entry, { now = Date.now, monoNow = () => performance.now() } = {}) {
@@ -149,7 +150,7 @@ function createWsCooldown({ baseMs = COOLDOWN_BASE_MS, maxMs = COOLDOWN_MAX_MS, 
     tryEnter(scope) {
       if (!scope) return { allowed: true, probing: false };
       const state = scopes.get(scope);
-      if (!state || state.failures <= 0) return { allowed: true, probing: false };
+      if (!state) return { allowed: true, probing: false };
       if (state.probing || now() < state.cooldownUntil) {
         return { allowed: false, probing: false };
       }
@@ -160,9 +161,14 @@ function createWsCooldown({ baseMs = COOLDOWN_BASE_MS, maxMs = COOLDOWN_MAX_MS, 
     recordSuccess(scope) {
       if (scope) scopes.delete(scope);
     },
+    recordUnsupported(scope) {
+      if (scope) touch(scope, { failures: 0, cooldownUntil: now() + UNSUPPORTED_MS, probing: false });
+    },
     recordFailure(scope) {
       if (!scope) return;
       const prev = scopes.get(scope);
+      // Concurrent failures from the same outage must not shorten a capability cooldown.
+      if (prev && !prev.probing && now() < prev.cooldownUntil) return;
       const failures = (prev?.failures ?? 0) + 1;
       const delay = Math.min(maxMs, baseMs * 2 ** (failures - 1));
       touch(scope, { failures, cooldownUntil: now() + delay, probing: false });

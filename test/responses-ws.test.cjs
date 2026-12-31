@@ -775,6 +775,50 @@ test('responses websocket cooldown skips repeated handshakes, allows single prob
   assert.deepEqual(cooldown.tryEnter('s1'), { allowed: true, probing: false });
 });
 
+test('handshake rejection cooldown expires on demand with one recovery probe', async () => {
+  const { createWsCooldown } = require('../lab/responses-ws-health.cjs');
+  for (const status of [400, 401, 403, 404, 405, 426, 429, 501, 502, 503, 504, 'EPROTO']) {
+    let now = 0;
+    let attempts = 0;
+    const cooldown = createWsCooldown({ now: () => now });
+    const send = () => generateResponsesWebSocket({
+      connection: { baseUrl: 'https://example.test/v1', model: 'test' },
+      payload: { input: [] }, session: 's', pool: createResponsesWsPool(), cooldown,
+      async connectWsFn() {
+        attempts++;
+        const details = status === 'EPROTO' ? { code: status } : { upgradeRejected: true, httpStatus: status };
+        throw Object.assign(new Error('upgrade failed'), details);
+      },
+    });
+    const delay = [404, 405, 426, 501].includes(status) ? 3_600_000 : 30_000;
+    await assert.rejects(send(), { wsFallbackable: true });
+    now = delay - 1;
+    await assert.rejects(send(), { wsCooldown: true });
+    now++;
+    await Promise.all([
+      assert.rejects(send(), /upgrade failed/),
+      assert.rejects(send(), { wsCooldown: true }),
+    ]);
+    assert.equal(attempts, 2, String(status));
+  }
+});
+
+test('route reset clears an unsupported handshake and retries WebSocket on the next request', TIME_LIMIT, async t => {
+  const server = await responsesServer(t, {
+    rejectStatus: attempt => attempt === 1 ? 404 : undefined,
+    httpHandler: (_, res) => sseEvents(res, [completed('http', [messageItem('m', 'HTTP')])]),
+    onRequest: (_, conn) => conn.sendEvent(completed('ws', [messageItem('m', 'WS')])),
+  });
+  const connection = { baseUrl: server.baseUrl, model: 'test', wireApi: 'responses' };
+  const request = { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }] };
+  assert.equal((await collect(connection, request)).text, 'HTTP');
+  assert.equal((await collect(connection, request)).text, 'HTTP');
+  assert.equal(server.wsAttempts, 1);
+  resetIdleResponsesWs();
+  assert.equal((await collect(connection, request)).text, 'WS');
+  assert.equal(server.wsAttempts, 2);
+});
+
 test('responses websocket recovers websocket_connection_limit_reached before output and records wire transport', TIME_LIMIT, async t => {
   let attempt = 0;
   const server = await responsesServer(t, {
