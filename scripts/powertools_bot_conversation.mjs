@@ -173,7 +173,7 @@ function __LabBotEditor({labBot,dockRef}){
    disableSatisfactionSurvey:true,disableBattleTriggerPrompt:true,
    allowDriveContext:false,canSetUpDrive:false,slashCommandItems:[],
    onPromptTextChange:text=>{setLocalError("");labRef.current.onDraftChange?.(String(text||""));},
-   feedbackBanner:null,aboveContent:null,contextUsageIndicator:null,isSignedIn:void 0,hasQuotaOrCredits:false
+   feedbackBanner:null,aboveContent:null,contextUsageIndicator:labBot.contextUsageIndicator??null,isSignedIn:void 0,hasQuotaOrCredits:false
   })
  );
 }

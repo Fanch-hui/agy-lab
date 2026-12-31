@@ -189,3 +189,70 @@ test('memory panel confirms drafts, handles conflicts, updates scope/session and
   assert.deepEqual(JSON.parse(JSON.stringify(sessionCalls)), [{ mode: 'projectOnly', projectId: 'p-b' }]);
   assert.ok(newSessions >= 1);
 });
+
+test('memory panel shows SQLite size and backup notices, confirms cleanup, retries failures and stays usable', async t => {
+  const { sandbox } = fixture();
+  const makeState = storage => ({
+    storage: { ...storage }, sessions: [{ id: 's1', title: '会话', projectId: null }],
+    activeSessionId: 's1', config: {},
+  });
+  let storage = {
+    kind: 'sqlite', migrationRequired: false,
+    databaseBytes: 300 * 1024 * 1024, walBytes: 10 * 1024 * 1024,
+    sizeWarning: { code: 'BOT_STORAGE_LARGE', bytes: 300 * 1024 * 1024, thresholdBytes: 256 * 1024 * 1024 },
+    backupPath: '/data/bot-history.pre-sqlite-x.json', backupWarning: '',
+  };
+  let calls = 0;
+  let failNext = true;
+  const api = {
+    botState: async () => makeState(storage),
+    cloneProjects: async () => ({ projects: [] }),
+    botMemoryList: async () => ({ ok: true, memories: [] }),
+    botContextPreview: async () => ({ totalEstimate: 10, availableInput: 1000, memory: 0, history: 0, estimated: true }),
+    botHistoryClearBackup: async () => {
+      calls += 1;
+      if (failNext) {
+        failNext = false;
+        const error = '无法删除迁移备份，请检查文件权限。';
+        storage = { ...storage, backupWarning: error };
+        return { ok: false, error, state: makeState(storage) };
+      }
+      storage = { ...storage, backupPath: '', backupWarning: '' };
+      return { ok: true, removed: 1, missing: 0, state: makeState(storage) };
+    },
+  };
+  const host = domNode('div');
+  const panel = sandbox.__agyLabUi.mountBotMemoryPanel(host, { api, txt: zh => zh });
+  t.after(() => panel.destroy());
+  await tick(); await tick();
+
+  const size = byTest(host, 'agy-lab-memory-size-warning');
+  assert.ok(size);
+  assert.match(size.textContent, /300 MiB/);
+  assert.match(size.textContent, /256 MiB/);
+  assert.match(size.textContent, /不会自动删除聊天记录/);
+  assert.doesNotMatch(size.textContent, /\bMB\b|导出/);
+
+  assert.ok(byTest(host, 'agy-lab-memory-backup'));
+  byTest(host, 'agy-lab-memory-backup-clear').listeners.get('click')();
+  await tick();
+  assert.equal(calls, 0, 'backup deletion requires explicit confirmation');
+  assert.ok(byTest(host, 'agy-lab-memory-backup-confirm'));
+  byTest(host, 'agy-lab-memory-backup-confirm-clear').listeners.get('click')();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(calls, 1);
+  const warning = byTest(host, 'agy-lab-memory-backup-warning');
+  assert.ok(warning, 'failed cleanup keeps a visible warning');
+  assert.match(warning.textContent, /无法删除迁移备份/);
+  assert.equal(byTest(host, 'agy-lab-memory-backup-confirm'), undefined);
+
+  byTest(host, 'agy-lab-memory-backup-clear').listeners.get('click')();
+  await tick();
+  assert.ok(byTest(host, 'agy-lab-memory-backup-confirm'), 'retry from warning returns to confirmation UI');
+  byTest(host, 'agy-lab-memory-backup-confirm-clear').listeners.get('click')();
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(calls, 2);
+  assert.equal(byTest(host, 'agy-lab-memory-backup'), undefined);
+  assert.equal(byTest(host, 'agy-lab-memory-backup-warning'), undefined);
+  assert.match(byTest(host, 'agy-lab-memory-status').textContent, /已清理迁移备份/);
+});

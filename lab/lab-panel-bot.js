@@ -55,11 +55,24 @@
     const localReceipts = new Map();
     let lastChatMessageSig = '';
     let syncingHistory = false;
+    let usageMount = null;
+    const usageController = typeof ui.createBotUsageController === 'function'
+      ? ui.createBotUsageController({
+          api,
+          onStateChanged: next => {
+            if (!next || destroyed) return;
+            state = next;
+            syncUsage();
+            renderModelMenu();
+          },
+        })
+      : null;
     const historyUi = typeof ui.createBotHistoryUi === 'function'
       ? ui.createBotHistoryUi({
           api,
           onChange: () => {
             if (destroyed || syncingHistory) return;
+            syncUsage();
             renderHistory();
             const sid = state.activeSessionId || '';
             const merged = historyUi ? historyUi.getMessages(sid) : (state.messages || []);
@@ -81,8 +94,10 @@
       title: txt('选择主控 Bot 使用的模型', 'Select model for Master Bot'),
       placement: 'top',
       onChange: value => {
-        void api.botConfig({ connectionId: value || null }).then(next => { state = { ...state, ...next }; })
-          .catch(error => { statusEl.textContent = cleanError(error); });
+        void api.botConfig({ connectionId: value || null }).then(next => {
+          state = { ...state, ...next };
+          syncUsage();
+        }).catch(error => { statusEl.textContent = cleanError(error); });
       },
     });
     modelMenu.element.dataset.testid = 'agy-lab-bot-model-menu';
@@ -97,6 +112,7 @@
         if (deleteConfirm?.sessionId === sid) deleteConfirm = null;
         renderChat();
         renderInline();
+        syncUsage();
       }).catch(error => { statusEl.textContent = cleanError(error); });
     }, 'ghost icon', {
       title: txt('清空对话', 'Clear conversation'),
@@ -186,7 +202,7 @@
       className: 'pt-subws-input agy-lab-bot-input',
       placeholder: txt('跟 AGY Bot 说要做什么…', 'Ask AGY Bot anything…'),
       'aria-label': txt('跟 AGY Bot 对话', 'Message AGY Bot'),
-      onInput: () => resizeInput(),
+      onInput: () => { resizeInput(); syncUsage(); },
       onKeydown: event => {
         if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
           event.preventDefault();
@@ -223,11 +239,19 @@
       sendBtn.disabled = false;
     }
 
+    const usageSlot = el('span', { className: 'agy-lab-bot-usage-slot' });
     const composerCard = el('div', { className: 'pt-subws-composer' },
       inputEl,
       el('div', { className: 'pt-subws-composer-bar' },
-        el('div', { className: 'pt-subws-composer-meta' }, modelMenu.element),
+        el('div', { className: 'pt-subws-composer-meta' }, modelMenu.element, usageSlot),
         el('div', { className: 'pt-subws-composer-actions' }, clearBtn, sendBtn)));
+
+    function syncUsage() {
+      if (!usageController || destroyed || typeof ui.botUsageContext !== 'function') return;
+      usageController.setContext(ui.botUsageContext(
+        state, inputEl?.value || '', historyUi ? historyUi.getReferenceIds() : [],
+      ));
+    }
 
     const heroPrompts = clonesEnabled
       ? [
@@ -294,6 +318,10 @@
 
     root.append(statusEl, chatView, tasksView, settingsView);
     container.replaceChildren(root);
+    if (typeof ui.mountBotUsage === 'function' && usageController) {
+      usageMount = ui.mountBotUsage(usageSlot, { controller: usageController, txt });
+    }
+    syncUsage();
 
     function setProgress(step) {
       if (!step) {
@@ -719,10 +747,13 @@
       else unmountTasks();
       if (view === 'settings') { mountMemoryIfNeeded(); memoryMount?.refresh?.(); void refreshChannels(); }
       if (view === 'chat') { renderModelMenu(); renderChat(); renderInline(); }
+      syncUsage();
     }
 
     function switchView(next) {
-      view = normalizeView(next);
+      const target = normalizeView(next);
+      if (target !== 'chat') usageController?.closePopover?.();
+      view = target;
       onViewChange?.(view);
       renderViews();
     }
@@ -749,13 +780,13 @@
       pendingUserText = clean;
       streamingText = '';
       statusEl.textContent = txt('处理中…', 'Working…');
-      if (!extra.fromAuth) { inputEl.value = ''; resizeInput(); }
+      if (!extra.fromAuth) { inputEl.value = ''; resizeInput(); syncUsage(); }
       setProgress(null);
       pendingAuth = null;
       renderChat();
       renderInline();
       const clearSentInput = () => {
-        if (inputEl.value.trim() === clean) { inputEl.value = ''; resizeInput(); }
+        if (inputEl.value.trim() === clean) { inputEl.value = ''; resizeInput(); syncUsage(); }
       };
       try {
         const result = await api.botSend(clean, undefined, {
@@ -822,6 +853,7 @@
         } else {
           statusEl.textContent = txt('发送已完成，但未获取到最新对话状态。', 'Sent, but the latest conversation state could not be loaded.');
         }
+        syncUsage();
       } catch (error) {
         statusEl.textContent = cleanError(error);
         if (!inputEl.value.trim()) { inputEl.value = clean; resizeInput(); }
@@ -831,7 +863,7 @@
         streamingText = '';
         sending = false;
         setProgress(null);
-        if (!destroyed) { renderChat(); renderInline(); }
+        if (!destroyed) { renderChat(); renderInline(); syncUsage(); }
       }
     }
 
@@ -873,6 +905,10 @@
     document.addEventListener?.('keydown', onHistoryKey);
     const offEvent = api.onBotEvent?.(event => {
       if (!event || destroyed) return;
+      if (event.type === 'state_changed') {
+        void refresh();
+        return;
+      }
       if (String(event.type || '').startsWith('task_') || event.type === 'quota_alert') {
         state.events = [...(state.events || []), event];
         renderAlerts();
@@ -912,6 +948,9 @@
     return {
       destroy() {
         destroyed = true;
+        try { usageMount?.dispose?.(); } catch { /* ignore */ }
+        usageMount = null;
+        try { usageController?.dispose?.(); } catch { /* ignore */ }
         unmountTasks();
         try { memoryMount?.destroy?.(); } catch { /* ignore */ }
         memoryMount = null;

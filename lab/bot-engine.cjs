@@ -988,6 +988,13 @@ function createBotEngine({
     return { ...result, sessionId: active };
   }
 
+  function clearHistoryBackup(windowKey = undefined) {
+    assertIdle();
+    const result = historyStore.clearMigrationBackup();
+    emitStateChanged();
+    return { ...result, state: getState(windowKey) };
+  }
+
   function memoryCommit(input) {
     const result = memoryService.commit(input || {});
     toolResultStore.clearAll();
@@ -1029,6 +1036,7 @@ function createBotEngine({
     memoryList: opts => memoryService.list(opts || {}),
     memoryPrepare: input => memoryService.prepare(input || {}),
     memoryCommit, memoryForget,
+    clearHistoryBackup,
     contextPreview,
     summaryGet,
     summaryDelete,

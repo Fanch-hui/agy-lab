@@ -41,6 +41,7 @@ function fixture() {
     contextPreview: input => { calls.push(['preview', input]); return { totalEstimate: 1 }; },
     summaryGet: (sessionId, key) => { calls.push(['summaryGet', sessionId, key]); return { sessionId: 's1', summary: null }; },
     summaryDelete: (input, key) => { calls.push(['summaryDelete', input, key]); return { ok: true, deleted: true }; },
+    clearHistoryBackup: key => { calls.push(['clearHistoryBackup', key]); return { ok: true, state: { windowKey: key } }; },
     releaseWindow: key => { calls.push(['release', key]); },
     onEvent: fn => { listener = fn; return () => { listener = null; }; },
   };
@@ -123,6 +124,8 @@ test('Bot IPC binds random per-window keys, ignores spoofed identity fields, and
   assert.deepEqual(calls.find(c => c[0] === 'summaryGet'), ['summaryGet', 's1', key1]);
   handlers.get('bot-summary-delete')(w2, { sessionId: 's1', expectedId: 'cp-1', windowKey: key1 });
   assert.deepEqual(calls.find(c => c[0] === 'summaryDelete'), ['summaryDelete', { sessionId: 's1', expectedId: 'cp-1' }, key2]);
+  handlers.get('bot-history-clear-backup')(w2, { windowKey: key1, backupPath: '/tmp/spoof.json', path: '/tmp/spoof.json' });
+  assert.deepEqual(calls.find(c => c[0] === 'clearHistoryBackup'), ['clearHistoryBackup', key2], 'backup cleanup is bound to sender window only');
 
   // Streaming/tool events go only to their originating live context; global state changes broadcast.
   assert.equal(Ch.has('stream_delta'), true);

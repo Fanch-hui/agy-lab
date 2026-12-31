@@ -64,6 +64,7 @@
       modelValue, connections, clonesEnabled: clonesOn, onModelChange, onSend, onStop, onClear,
       draftText = '', onDraftChange = null,
       historyEarlier = null, historyReferences = null, historyOverlay = null,
+      usageIndicator = null,
     }) {
       const scrollRef = R.useRef(null);
       const inputRef = R.useRef(null);
@@ -205,7 +206,8 @@
                     placement: 'top-start',
                     testId: 'agy-lab-bot-model-menu',
                     onChange: onModelChange,
-                  })),
+                  }),
+                  usageIndicator),
                 h('div', { className: 'pt-subws-composer-actions' },
                   messages.length > 0 && !sending && h(Uy, {
                     variant: 'ghost',

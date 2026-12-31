@@ -45,6 +45,16 @@
     const terminated = new Map();
     let authorization = null;
     const localReceipts = new Map();
+    const usageController = typeof ui.createBotUsageController === 'function'
+      ? ui.createBotUsageController({
+          api,
+          onStateChanged: next => {
+            if (!next || disposed) return;
+            acceptBase(next);
+            flush();
+          },
+        })
+      : null;
 
     const schedule = () => {
       if (disposed || frame) return;
@@ -55,8 +65,22 @@
     };
 
     const historyUi = typeof ui.createBotHistoryUi === 'function'
-      ? ui.createBotHistoryUi({ api, onChange: () => { if (!disposed) schedule(); } })
+      ? ui.createBotHistoryUi({
+          api,
+          onChange: () => {
+            syncUsage();
+            if (!disposed) schedule();
+          },
+        })
       : null;
+
+    function syncUsage() {
+      if (!usageController || disposed || typeof ui.botUsageContext !== 'function') return;
+      const sid = base.activeSessionId || '';
+      usageController.setContext(ui.botUsageContext(
+        base, getDraft(sid), historyUi ? historyUi.getReferenceIds() : [],
+      ));
+    }
 
     const syncHistorySession = state => {
       if (!historyUi || !state) return;
@@ -142,6 +166,7 @@
       base = next;
       if (hasRev) watermark = Math.max(watermark, rev);
       syncHistorySession(next);
+      syncUsage();
       if (Array.isArray(next.sessions)) {
         const alive = new Set(next.sessions.map(session => session.id));
         for (const sessionId of [...localReceipts.keys()]) {
@@ -203,6 +228,7 @@
       const text = req?.userText || fallbackText || '';
       if (!text || getDraft(sessionId)) return;
       setDraft(sessionId, text);
+      syncUsage();
       restore = { sessionId, text, nonce: (restore?.nonce || 0) + 1 };
       errorMsg = errorMsg || message || '执行失败';
       errorSessionId = sessionId;
@@ -331,6 +357,7 @@
         frame = null;
       }
       buffered.length = 0;
+      try { usageController?.dispose?.(); } catch { /* ignore */ }
       try { offEvent?.(); } catch { /* ignore */ }
       offEvent = null;
     }
@@ -377,6 +404,7 @@
         while (list.length > 30) list.shift();
         localReceipts.set(req.sessionId, list);
         if (getDraft(req.sessionId) === clean) setDraft(req.sessionId, '');
+        syncUsage();
         schedule();
         return;
       }
@@ -402,6 +430,7 @@
       errorMsg = '';
       errorSessionId = '';
       setDraft(sid, '');
+      syncUsage();
       flush();
       void (async () => {
         try {
@@ -461,6 +490,7 @@
           });
           if (disposed || terminated.has(auth.requestId) || current !== req) return;
           if (getDraft(auth.sessionId) === auth.text) setDraft(auth.sessionId, '');
+          syncUsage();
           await applySendResult(req, auth.text, result);
         } catch (error) {
           if (disposed || terminated.has(auth.requestId) || current !== req) return;
@@ -556,8 +586,9 @@
       replaceState: next => { if (acceptBase(next) && !current) { errorMsg = ''; errorSessionId = ''; } flush(); },
       getSnapshot: () => snapshot || (snapshot = buildSnapshot()),
       send, stop, confirmAuthorization, dismissReceipt, resolveMemoryDraft,
-      setDraft: (sid, text) => { setDraft(sid, text); },
+      setDraft: (sid, text) => { setDraft(sid, text); syncUsage(); },
       getDraft,
+      getUsageController: () => usageController,
       loadEarlier: () => historyUi?.loadEarlier(),
       openHistorySearch: scope => historyUi?.openSearch(scope),
       closeHistorySearch: () => historyUi?.closeSearch(),

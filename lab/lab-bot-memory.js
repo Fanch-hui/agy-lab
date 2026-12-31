@@ -25,6 +25,7 @@
     let forgetConfirm = null;
     let newSessionProject = '';
     let newSessionMode = 'project';
+    let backupConfirm = false;
 
     const root = el('section', { className: 'agy-lab-ui agy-lab-memory', 'data-testid': 'agy-lab-bot-memory' });
     container.replaceChildren(root);
@@ -106,6 +107,17 @@
       if (result.state) state = result.state;
       setStatus(txt('已备份旧历史并切换为本地记忆库。', 'Old history was backed up and migrated to local storage.'));
       formTouched = false;
+      await load();
+      onChanged?.();
+    }
+
+    async function clearBackup() {
+      backupConfirm = false;
+      if (typeof api.botHistoryClearBackup !== 'function') throw new Error(txt('当前无法清理迁移备份。', 'Migration backup cleanup is unavailable.'));
+      const result = await api.botHistoryClearBackup();
+      if (result?.state) state = result.state;
+      if (!result?.ok) throw new Error(result?.error || txt('清理迁移备份失败。', 'Failed to clear migration backup.'));
+      setStatus(txt('已清理迁移备份。', 'Migration backup cleared.'));
       await load();
       onChanged?.();
     }
@@ -199,8 +211,47 @@
       render();
     }
 
+    function formatStorageBytes(bytes) {
+      const value = Math.max(0, Number(bytes) || 0);
+      const mib = value / (1024 * 1024);
+      if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`;
+      return `${mib >= 100 ? Math.round(mib) : Math.round(mib * 10) / 10} MiB`;
+    }
+
     function storageBanner(storage) {
-      if (storage?.kind === 'sqlite') return null;
+      if (storage?.kind === 'sqlite') {
+        const notices = [];
+        const threshold = formatStorageBytes(storage.sizeWarning?.thresholdBytes || storage.databaseWarnThreshold || 256 * 1024 * 1024);
+        if (storage.sizeWarning) {
+          notices.push(el('div', { className: 'agy-lab-memory-banner', role: 'alert', 'data-testid': 'agy-lab-memory-size-warning' },
+            txt(`本地记忆库占用约 ${formatStorageBytes(storage.sizeWarning.bytes || storage.databaseBytes)}（数据库与 WAL），已达到 ${threshold} 提醒阈值。不会自动删除聊天记录。`,
+              `Local memory storage uses about ${formatStorageBytes(storage.sizeWarning.bytes || storage.databaseBytes)} (database and WAL), reaching the ${threshold} advisory threshold. Chat history is never deleted automatically.`)));
+        }
+        if (backupConfirm) {
+          notices.push(el('div', { className: 'agy-lab-memory-banner', role: 'alert', 'data-testid': 'agy-lab-memory-backup-confirm' },
+            el('span', null, txt('确认清理升级前的迁移备份？清理后无法再据此恢复旧历史。', 'Clear the pre-migration backup? Old history cannot be restored from it afterwards.')),
+            el('div', { className: 'agy-lab-memory-line' },
+              btn(txt('确认清理', 'Clear backup'), () => void run(clearBackup), 'primary', {
+                disabled: busy, 'data-testid': 'agy-lab-memory-backup-confirm-clear',
+              }),
+              btn(txt('取消', 'Cancel'), () => { backupConfirm = false; render(); }, 'ghost', {
+                disabled: busy, 'data-testid': 'agy-lab-memory-backup-cancel',
+              }))));
+        } else if (storage.backupWarning) {
+          notices.push(el('div', { className: 'agy-lab-memory-banner', role: 'alert', 'data-testid': 'agy-lab-memory-backup-warning' },
+            el('span', null, storage.backupWarning),
+            btn(txt('重试清理', 'Retry cleanup'), () => { backupConfirm = true; render(); }, 'ghost', {
+              disabled: busy, 'data-testid': 'agy-lab-memory-backup-clear',
+            })));
+        } else if (storage.backupPath) {
+          notices.push(el('div', { className: 'agy-lab-memory-banner', role: 'status', 'data-testid': 'agy-lab-memory-backup' },
+            el('span', null, txt('仍保留升级前的历史迁移备份。可手动确认清理，不影响当前 SQLite 数据。', 'A pre-migration history backup is still present. You can clear it explicitly without affecting current SQLite data.')),
+            btn(txt('清理迁移备份', 'Clear backup'), () => { backupConfirm = true; render(); }, 'ghost', {
+              disabled: busy, 'data-testid': 'agy-lab-memory-backup-clear',
+            })));
+        }
+        return notices.length ? el('div', { className: 'agy-lab-memory-storage-notices' }, ...notices) : null;
+      }
       if (storage?.kind === 'legacy') {
         return el('div', { className: 'agy-lab-memory-banner', role: 'status' },
           el('span', null, txt('检测到旧版聊天记录。确认后先备份，再升级到本地记忆库；未升级前长期记忆不可用。', 'Legacy chat history detected. Back up and upgrade explicitly; long-term memory is unavailable until then.')),

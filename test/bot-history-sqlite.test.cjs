@@ -212,3 +212,231 @@ test('engine starts with SQLite for empty profile and exposes explicit migration
   assert.equal(oldEngine.getState().storage.migrationRequired, true);
   assert.equal(oldEngine.getState().messages[0].text, '旧版仍在');
 });
+
+test('explicit migration backup cleanup removes only the registered regular file and preserves exports', t => {
+  const dir = tempDir(t);
+  writeLegacy(dir, { messages: [{ role: 'user', text: '旧消息', channel: 'desktop', timestamp: '2025-01-01T00:00:00.000Z' }] });
+  const facade = createBotHistoryFacade({ masterDir: dir });
+  t.after(() => facade.close());
+  const migrated = facade.upgradeHistory();
+  assert.equal(migrated.ok, true, migrated.error);
+  const backup = facade.getStorageStatus().backupPath;
+  assert.equal(fs.existsSync(backup), true);
+  const samePrefixUnregistered = path.join(dir, 'bot-history.pre-sqlite-2026-01-01T00-00-00-000Z-aaaaaa.json');
+  const userExport = path.join(dir, 'bot-history-compat-keep.json');
+  fs.writeFileSync(samePrefixUnregistered, 'keep-unregistered');
+  fs.writeFileSync(userExport, 'keep-export');
+
+  const cleared = facade.clearMigrationBackup();
+  assert.equal(cleared.ok, true, cleared.error);
+  assert.equal(cleared.removed, 1);
+  assert.equal(cleared.missing, 0);
+  assert.equal(fs.existsSync(backup), false);
+  assert.equal(fs.existsSync(samePrefixUnregistered), true, 'unregistered same-prefix file is preserved');
+  assert.equal(fs.existsSync(userExport), true, 'user export is preserved');
+  assert.equal(facade.getStorageStatus().backupPath, '');
+  assert.equal(facade.getStorageStatus().backupWarning, '');
+  assert.equal(facade.getCurrentStore().getMeta('migrationBackupPath'), '');
+  facade.close();
+
+  const reopened = createBotHistoryFacade({ masterDir: dir });
+  t.after(() => reopened.close());
+  assert.equal(reopened.getStorageStatus().backupPath, '');
+  assert.equal(reopened.getDesktopMessages(reopened.getActiveSessionId())[0].text, '旧消息');
+});
+
+test('backup cleanup rejects unsafe paths and mismatched registrations without deleting anything', t => {
+  const validName = 'bot-history.pre-sqlite-2026-02-02T00-00-00-000Z-abcdef.json';
+  const setup = () => {
+    const dir = tempDir(t);
+    writeLegacy(dir, { messages: [{ role: 'user', text: '保留', channel: 'desktop', timestamp: '2025-01-01T00:00:00.000Z' }] });
+    const seed = createBotHistoryFacade({ masterDir: dir });
+    assert.equal(seed.upgradeHistory().ok, true);
+    return { dir, seed, backup: seed.getStorageStatus().backupPath };
+  };
+  const cases = [
+    ['relative', ({ validName }) => ({ candidate: validName })],
+    ['nested', ({ dir, validName }) => {
+      const nestedDir = path.join(dir, 'nested');
+      fs.mkdirSync(nestedDir);
+      const candidate = path.join(nestedDir, validName);
+      fs.writeFileSync(candidate, 'nested');
+      return { candidate, preserved: candidate };
+    }],
+    ['traversal', ({ dir, validName }) => {
+      const outsideDir = tempDir(t);
+      const candidate = path.join(outsideDir, validName);
+      fs.writeFileSync(candidate, 'outside');
+      return { candidate: path.join(dir, '..', path.basename(outsideDir), validName), preserved: candidate, secret: outsideDir };
+    }],
+    ['raw-traversal', ({ dir, validName }) => {
+      const nestedDir = path.join(dir, 'nested-raw');
+      fs.mkdirSync(nestedDir);
+      const sibling = path.join(dir, validName);
+      fs.writeFileSync(sibling, 'sibling');
+      const candidate = `${dir}${path.sep}${path.basename(nestedDir)}${path.sep}..${path.sep}${validName}`;
+      return { candidate, preserved: sibling };
+    }],
+    ['symlink', ({ dir, validName }) => {
+      const target = path.join(dir, 'real-target.json');
+      fs.writeFileSync(target, 'target');
+      const candidate = path.join(dir, validName);
+      fs.symlinkSync(target, candidate);
+      return { candidate, preserved: target, symlink: candidate };
+    }],
+    ['directory', ({ dir, validName }) => {
+      const candidate = path.join(dir, validName);
+      fs.mkdirSync(candidate);
+      return { candidate, dirAsBackup: candidate };
+    }],
+    ['wrong-name', ({ dir }) => {
+      const candidate = path.join(dir, 'bot-history.pre-sqlite-wrong.json');
+      fs.writeFileSync(candidate, 'wrong');
+      return { candidate, preserved: candidate };
+    }],
+  ];
+  for (const [label, make] of cases) {
+    const env = { ...setup(), validName };
+    const info = make(env);
+    env.seed.getCurrentStore().setMeta('migrationBackupPath', info.candidate);
+    env.seed.close();
+    const reopened = createBotHistoryFacade({ masterDir: env.dir });
+    t.after(() => reopened.close());
+    assert.equal(reopened.getStorageStatus().backupPath, info.candidate);
+    const result = reopened.clearMigrationBackup();
+    assert.equal(result.ok, false, `${label} must be rejected`);
+    assert.ok(result.error && result.error.length > 0);
+    assert.equal(fs.existsSync(env.backup), true, `${label} must not delete registered backup`);
+    if (info.preserved) assert.equal(fs.existsSync(info.preserved), true, `${label} must preserve target`);
+    if (info.symlink) assert.equal(fs.lstatSync(info.symlink).isSymbolicLink(), true);
+    if (info.dirAsBackup) assert.equal(fs.lstatSync(info.dirAsBackup).isDirectory(), true);
+    if (info.secret) assert.equal(result.error.includes(info.secret), false, 'error must not expose arbitrary paths');
+    assert.ok(reopened.getStorageStatus().backupWarning.length > 0);
+    reopened.close();
+  }
+
+  const env = setup();
+  const other = path.join(env.dir, 'bot-history.pre-sqlite-2026-05-05T00-00-00-000Z-abcdef.json');
+  fs.writeFileSync(other, 'other');
+  env.seed.getCurrentStore().setMeta('migrationBackupPath', other);
+  const mismatch = env.seed.clearMigrationBackup();
+  assert.equal(mismatch.ok, false);
+  assert.match(mismatch.error, /不一致/);
+  assert.equal(mismatch.error.includes(env.backup), false);
+  assert.equal(mismatch.error.includes(other), false);
+  assert.equal(fs.existsSync(env.backup), true);
+  assert.equal(fs.existsSync(other), true);
+  env.seed.close();
+});
+
+test('backup cleanup reports meta/unlink failures with retained warning and clears missing registered backups', t => {
+  const dir = tempDir(t);
+  writeLegacy(dir, { messages: [{ role: 'user', text: '内容', channel: 'desktop', timestamp: '2025-01-01T00:00:00.000Z' }] });
+  const facade = createBotHistoryFacade({ masterDir: dir });
+  t.after(() => facade.close());
+  assert.equal(facade.upgradeHistory().ok, true);
+  const backup = facade.getStorageStatus().backupPath;
+  const store = facade.getCurrentStore();
+
+  const originalGetMeta = store.getMeta;
+  store.getMeta = key => {
+    if (key === 'migrationBackupPath') throw new Error('meta read failed');
+    return originalGetMeta.call(store, key);
+  };
+  const readFailure = facade.clearMigrationBackup();
+  assert.equal(readFailure.ok, false);
+  assert.match(readFailure.error, /无法读取迁移备份登记信息/);
+  assert.equal(fs.existsSync(backup), true);
+  assert.equal(facade.getStorageStatus().backupPath, backup);
+  assert.ok(facade.getStorageStatus().backupWarning.length > 0);
+  store.getMeta = originalGetMeta;
+
+  const originalUnlink = fs.unlinkSync;
+  fs.unlinkSync = target => {
+    if (target === backup) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+    return originalUnlink(target);
+  };
+  let unlinkFailure;
+  try {
+    unlinkFailure = facade.clearMigrationBackup();
+  } finally {
+    fs.unlinkSync = originalUnlink;
+  }
+  assert.equal(unlinkFailure.ok, false);
+  assert.match(unlinkFailure.error, /无法删除迁移备份/);
+  assert.equal(unlinkFailure.error.includes(dir), false);
+  assert.equal(fs.existsSync(backup), true);
+  assert.equal(facade.getStorageStatus().backupPath, backup);
+  assert.equal(store.getMeta('migrationBackupPath'), backup, 'failed unlink rolls back registry clear');
+
+  const originalSetMeta = store.setMeta;
+  store.setMeta = (key, value) => {
+    if (key === 'migrationBackupPath') throw new Error('meta write failed');
+    return originalSetMeta.call(store, key, value);
+  };
+  const writeFailure = facade.clearMigrationBackup();
+  assert.equal(writeFailure.ok, false);
+  assert.match(writeFailure.error, /无法更新迁移备份登记信息/);
+  assert.equal(fs.existsSync(backup), true, 'registry failure happens before deleting the backup');
+  assert.equal(facade.getStorageStatus().backupPath, backup, 'state stays registered for retry');
+  assert.equal(store.getMeta('migrationBackupPath'), backup);
+  assert.ok(facade.getStorageStatus().backupWarning.length > 0);
+  store.setMeta = originalSetMeta;
+  const retry = facade.clearMigrationBackup();
+  assert.equal(retry.ok, true, retry.error);
+  assert.equal(retry.removed, 1);
+  assert.equal(retry.missing, 0);
+  assert.equal(facade.getStorageStatus().backupPath, '');
+  assert.equal(facade.getStorageStatus().backupWarning, '');
+  assert.equal(store.getMeta('migrationBackupPath'), '');
+
+  const missingDir = tempDir(t);
+  writeLegacy(missingDir, { messages: [{ role: 'user', text: '缺备份', channel: 'desktop', timestamp: '2025-01-01T00:00:00.000Z' }] });
+  const missingFacade = createBotHistoryFacade({ masterDir: missingDir });
+  t.after(() => missingFacade.close());
+  assert.equal(missingFacade.upgradeHistory().ok, true);
+  const missingPath = missingFacade.getStorageStatus().backupPath;
+  fs.unlinkSync(missingPath);
+  const missing = missingFacade.clearMigrationBackup();
+  assert.equal(missing.ok, true, missing.error);
+  assert.equal(missing.removed, 0);
+  assert.equal(missing.missing, 1);
+  assert.equal(missingFacade.getStorageStatus().backupPath, '');
+  missingFacade.close();
+  const afterRestart = createBotHistoryFacade({ masterDir: missingDir });
+  t.after(() => afterRestart.close());
+  assert.equal(afterRestart.getStorageStatus().backupPath, '');
+});
+
+test('SQLite database plus WAL size warning is advisory and never blocks history operations', t => {
+  const dir = tempDir(t);
+  const facade = createBotHistoryFacade({ masterDir: dir });
+  t.after(() => facade.close());
+  const status = facade.getStorageStatus();
+  const MiB = 1024 * 1024;
+  const originalStat = fs.statSync;
+  const mockSizes = (dbSize, walSize) => {
+    fs.statSync = file => {
+      if (file === status.dbFile) return { isFile: () => true, size: dbSize };
+      if (file === `${status.dbFile}-wal`) return { isFile: () => true, size: walSize };
+      return originalStat(file);
+    };
+  };
+  try {
+    mockSizes(200 * MiB, 60 * MiB);
+    const large = facade.getStorageStatus();
+    assert.equal(large.databaseBytes, 260 * MiB);
+    assert.equal(large.walBytes, 60 * MiB);
+    assert.equal(large.databaseWarnThreshold, 256 * MiB);
+    assert.equal(large.sizeWarning.code, 'BOT_STORAGE_LARGE');
+    assert.equal(large.sizeWarning.thresholdBytes, 256 * MiB);
+    assert.equal(large.sizeWarning.bytes, 260 * MiB);
+    const sid = facade.getActiveSessionId();
+    facade.appendMessage({ role: 'user', text: '大库仍可用', channel: 'desktop', sessionId: sid });
+    assert.equal(facade.getDesktopMessages(sid).at(-1).text, '大库仍可用');
+    mockSizes(100 * MiB, 10 * MiB);
+    assert.equal(facade.getStorageStatus().sizeWarning, null);
+  } finally {
+    fs.statSync = originalStat;
+  }
+});

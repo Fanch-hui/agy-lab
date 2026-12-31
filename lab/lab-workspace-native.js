@@ -38,6 +38,7 @@
     const ReactDOM = globalThis.ReactDOM;
     const B = globalThis.__agyNativeBindings || {};
     const { Uy, dq } = B;
+    const txt = makeText(lang);
 
     const Icon = (name, size = 15, extra = {}) => h(dq, { name, size, 'aria-hidden': true, ...extra });
 
@@ -98,6 +99,21 @@
       return h('div', { ref: hostRef, className: 'agy-lab-bot-inline-host' });
     }
 
+    function UsageHost({ controller, txt }) {
+      const hostRef = R.useRef(null);
+      R.useEffect(() => {
+        const node = hostRef.current;
+        const usage = controller.getUsageController?.();
+        if (!node || !usage || typeof ui.mountBotUsage !== 'function') return undefined;
+        const mounted = ui.mountBotUsage(node, { controller: usage, txt });
+        return () => {
+          mounted.dispose?.();
+          try { usage.closePopover?.(); } catch { /* ignore */ }
+        };
+      }, [controller, txt]);
+      return h('span', { ref: hostRef, className: 'agy-lab-bot-usage-host' });
+    }
+
     function HistoryHost({ controller, snapshot, txt, part = 'overlay' }) {
       const hostRef = R.useRef(null);
       const driverRef = R.useRef(null);
@@ -154,7 +170,6 @@
     let setClonesEnabledExternal = null;
 
     function WorkspaceApp() {
-      const txt = makeText(lang);
       const [view, setView] = R.useState(() => normalizeView(initialView));
       const [clonesOn, setClonesOn] = R.useState(Boolean(clonesEnabled));
       const [railOpen, setRailOpen] = R.useState(() => (window.innerWidth || 1280) >= 1040);
@@ -356,6 +371,7 @@
                 && (!sessionSnapshot.errorSessionId || sessionSnapshot.errorSessionId === activeSessionId)
                 ? sessionSnapshot.errorMsg : '';
               const restoreNonce = sessionSnapshot.restoreDraft?.nonce || 0;
+              const usageIndicator = h(UsageHost, { controller, txt });
               const chatNode = h(ChatView, {
                 key: `${activeSessionId || 'default'}:${restoreNonce}`,
                 api,
@@ -378,6 +394,7 @@
                 historyEarlier: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'earlier' }),
                 historyReferences: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'references' }),
                 historyOverlay: h(HistoryHost, { controller, snapshot: sessionSnapshot, txt, part: 'overlay' }),
+                usageIndicator,
               });
               if (!nativeAvailable) return chatNode;
               return h(ErrorBoundary, {
@@ -394,6 +411,7 @@
                     snapshot: sessionSnapshot,
                     api,
                     txt,
+                    usageIndicator,
                     onManageModels: () => {
                       if (typeof window === 'undefined') return;
                       queueMicrotask(() => window.dispatchEvent(new CustomEvent('agy-lab-bot-manage-models')));

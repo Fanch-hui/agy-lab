@@ -162,6 +162,7 @@ function createBotIpc({
     if (source.referenceIds !== undefined) payload.referenceIds = validateReferenceIds(source.referenceIds);
     return botEngine.contextPreview(payload);
   }));
+  registerBot('bot-history-clear-backup', scoped(key => botEngine.clearHistoryBackup(key)));
   registerBot('bot-summary-get', scoped((key, sessionId) => botEngine.summaryGet(
     typeof sessionId === 'string' && sessionId ? sessionId : null, key,
   )));

@@ -100,7 +100,7 @@
     if (!cap) return null;
 
     function NativeBotConversation({
-      controller, snapshot, api, txt, onManageModels,
+      controller, snapshot, api, txt, onManageModels, usageIndicator = null,
     }) {
       const [localError, setLocalError] = R.useState('');
       const activeSessionId = snapshot.activeSessionId || '';
@@ -175,6 +175,7 @@
         },
         onInputError: message => setLocalError(String(message || '')),
         renderToolTrace: trace => h(ToolTraceBlock, { trace, api, txt }),
+        contextUsageIndicator: usageIndicator ?? null,
       };
       return cap.renderConversation(labBot);
     }

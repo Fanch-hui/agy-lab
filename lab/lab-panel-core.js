@@ -102,6 +102,7 @@
         botDeleteSession: (sessionId, options) => call('bot-delete-session', sessionId, options),
         botDismissEvents: ids => call('bot-dismiss-events', ids),
         botHistoryUpgrade: () => call('bot-history-upgrade'),
+        botHistoryClearBackup: () => call('bot-history-clear-backup'),
         botHistoryPage: (sessionId, beforeSeq, limit) => call('bot-history-page', sessionId, beforeSeq, limit),
         botHistorySearch: input => call('bot-history-search', input),
         botHistorySource: input => call('bot-history-source', input),

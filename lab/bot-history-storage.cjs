@@ -8,10 +8,12 @@ const {
   HISTORY_FILE, MAX_SESSIONS, MAX_MESSAGES_PER_SESSION, MAX_REMOTE_MESSAGES,
   createBotHistoryStore, writeJsonAtomic, stableLegacyMessageId,
 } = require('./bot-history.cjs');
-const { createBotHistorySqlite, historyDatabasePath, sqliteAvailable } = require('./bot-history-sqlite.cjs');
+const { createBotHistorySqlite, historyDatabasePath, sqliteAvailable, transact } = require('./bot-history-sqlite.cjs');
 const { activateMigration, readLegacyStrict } = require('./bot-history-migration.cjs');
 
 const BACKUP_PREFIX = 'bot-history.pre-sqlite-';
+const BACKUP_NAME_RE = /^bot-history\.pre-sqlite-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[0-9a-f]{6}\.json$/;
+const STORAGE_WARN_BYTES = 256 * 1024 * 1024;
 const LIMITS = {
   maxSessions: MAX_SESSIONS,
   maxMessagesPerSession: MAX_MESSAGES_PER_SESSION,
@@ -53,10 +55,32 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
     migrationError: '',
     message: '',
     backupPath: '',
+    backupWarning: '',
   };
 
+  function fileBytes(file) {
+    try {
+      const stat = fs.statSync(file);
+      return stat.isFile() ? stat.size : 0;
+    } catch { return 0; }
+  }
+
+  function storageMetrics() {
+    const dbBytes = fileBytes(dbFile);
+    const walBytes = fileBytes(`${dbFile}-wal`);
+    const databaseBytes = dbBytes + walBytes;
+    return {
+      databaseBytes, walBytes, databaseWarnThreshold: STORAGE_WARN_BYTES,
+      sizeWarning: databaseBytes >= STORAGE_WARN_BYTES ? {
+        code: 'BOT_STORAGE_LARGE', bytes: databaseBytes, thresholdBytes: STORAGE_WARN_BYTES,
+      } : null,
+    };
+  }
+
   function storageStatus() {
-    return { ...state, limits: { ...LIMITS }, sqliteAvailable: sqliteAvailable() };
+    return {
+      ...state, limits: { ...LIMITS }, sqliteAvailable: sqliteAvailable(), ...storageMetrics(),
+    };
   }
 
   function backupName() {
@@ -64,14 +88,99 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
     return path.join(masterDir, `${BACKUP_PREFIX}${stamp}-${crypto.randomUUID().slice(0, 6)}.json`);
   }
 
+  function inspectBackupPath(raw) {
+    if (typeof raw !== 'string' || !raw) return { status: 'none' };
+    const baseDir = path.resolve(masterDir);
+    const baseName = path.basename(raw);
+    const expected = path.join(baseDir, baseName);
+    if (!path.isAbsolute(raw) || raw !== expected) {
+      return { status: 'invalid', reason: '迁移备份路径无效或不在 Bot 数据目录内。' };
+    }
+    if (!BACKUP_NAME_RE.test(baseName)) {
+      return { status: 'invalid', reason: '迁移备份文件名不符合升级备份格式。' };
+    }
+    let stat;
+    try { stat = fs.lstatSync(expected); }
+    catch (error) {
+      if (error?.code === 'ENOENT') return { status: 'missing', path: expected };
+      return { status: 'error', path: expected, reason: '无法读取迁移备份文件。' };
+    }
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      return { status: 'invalid', path: expected, reason: '迁移备份必须是普通文件，不能是链接或目录。' };
+    }
+    return { status: 'file', path: expected };
+  }
+
   function purgeMigrationBackups() {
+    if (state.kind !== 'sqlite' || current?.kind !== 'sqlite') {
+      return { ok: true, skipped: true, removed: 0, missing: 0 };
+    }
+    const fail = (reason, extra = {}) => {
+      state = { ...state, backupWarning: reason };
+      return { ok: false, error: reason, removed: 0, missing: 0, ...extra };
+    };
+    if (typeof current.getMeta !== 'function' || typeof current.setMeta !== 'function'
+        || typeof current.getDatabase !== 'function') {
+      return fail('无法读取迁移备份登记信息。');
+    }
+    let metaPath = '';
+    let database = null;
     try {
-      for (const name of fs.readdirSync(masterDir)) {
-        if (!name.startsWith(BACKUP_PREFIX) || !name.endsWith('.json')) continue;
-        try { fs.rmSync(path.join(masterDir, name), { force: true }); } catch { /* next pass */ }
-      }
-      state.backupPath = '';
-    } catch { /* no readable directory */ }
+      metaPath = current.getMeta('migrationBackupPath') || '';
+      database = current.getDatabase();
+    } catch {
+      return fail('无法读取迁移备份登记信息。');
+    }
+    if (!database) return fail('无法读取迁移备份登记信息。');
+    if (typeof metaPath !== 'string') metaPath = '';
+    const statePath = typeof state.backupPath === 'string' ? state.backupPath : '';
+    if (metaPath && statePath && metaPath !== statePath) {
+      return fail('迁移备份登记不一致，未自动删除任何文件。');
+    }
+    const candidate = metaPath || statePath;
+    if (!candidate) {
+      if (state.backupWarning) state = { ...state, backupWarning: '' };
+      return { ok: true, removed: 0, missing: 0 };
+    }
+    const check = inspectBackupPath(candidate);
+    if (check.status === 'invalid' || check.status === 'error') {
+      return fail(check.reason || '无法验证迁移备份。');
+    }
+    if (check.status === 'none') return { ok: true, removed: 0, missing: 0 };
+    let removed = 0;
+    let missing = 0;
+    let stage = 'meta';
+    try {
+      transact(database, () => {
+        stage = 'meta';
+        current.setMeta('migrationBackupPath', '');
+        stage = 'unlink';
+        if (check.status === 'missing') {
+          missing = 1;
+          return;
+        }
+        try {
+          fs.unlinkSync(check.path);
+          removed = 1;
+        } catch (error) {
+          if (error?.code === 'ENOENT') missing = 1;
+          else throw error;
+        }
+      });
+    } catch {
+      const reason = stage === 'unlink'
+        ? '无法删除迁移备份，请检查文件权限。'
+        : '无法更新迁移备份登记信息。';
+      return fail(reason, { removed, missing });
+    }
+    state = { ...state, backupPath: '', backupWarning: '' };
+    return { ok: true, removed, missing };
+  }
+
+  function clearMigrationBackup() {
+    if (closed) throw new Error('本地历史库已关闭。');
+    const result = purgeMigrationBackups();
+    return { ...result, storage: storageStatus() };
   }
 
   function openSqlite({ fromMigration = false, backupPath = '' } = {}) {
@@ -302,6 +411,7 @@ function createBotHistoryFacade({ masterDir, upgrade = false } = {}) {
     getStorageStatus: storageStatus,
     upgradeHistory: migrateFromLegacy,
     purgeMigrationBackups,
+    clearMigrationBackup,
     exportLegacyCompatible,
     getCurrentStore: () => current,
     close: () => {

@@ -43,7 +43,7 @@ function fakeReact() {
   };
 }
 
-function mountFixture(sandbox, { connections, config = { connectionId: null }, sending = false } = {}) {
+function mountFixture(sandbox, { connections, config = { connectionId: null }, sending = false, usageIndicator = undefined } = {}) {
   const ui = sandbox.__agyLabUi;
   const R = fakeReact();
   const Component = ui.createNativeBotConversation({ R, h: R.createElement, ToolTraceBlock: 'ToolTrace' });
@@ -64,6 +64,7 @@ function mountFixture(sandbox, { connections, config = { connectionId: null }, s
   };
   const node = Component({
     controller, snapshot, api: {}, txt: zh => zh,
+    usageIndicator,
     onManageModels: () => { managed += 1; },
   });
   return { node, labBot: node.props.labBot, updates, drafts, get managed() { return managed; } };
@@ -154,6 +155,10 @@ test('Bot selection updates only its own config, rejects stale or busy choices, 
   assert.equal(picker.manageLabel, '管理模型连接…');
   assert.equal(labBot.editorKey, 's1:0');
   assert.equal(labBot.draftText, '保留草稿');
+  assert.equal(labBot.contextUsageIndicator, null);
+  const usageMarker = { type: 'UsageHost', props: { marker: true } };
+  const withUsage = mountFixture(sandbox, { connections, config: { connectionId: 'c2' }, usageIndicator: usageMarker });
+  assert.equal(withUsage.labBot.contextUsageIndicator, usageMarker, 'usage indicator is forwarded into the native composer');
 
   assert.equal(picker.onSelect('c1'), false);
   assert.equal(picker.onSelect({ label: '旧的连接', value: 0, isCustom: true }), false);

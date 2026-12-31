@@ -47,6 +47,8 @@ test('all shared Lab UI browser scripts and combined injection bundles parse cle
     'lab-panel-core.js',
     'lab-bot-history-state.js',
     'lab-bot-history.js',
+    'lab-bot-usage-state.js',
+    'lab-bot-usage.js',
     'lab-bot-memory.js',
     'lab-bot-inline.js',
     'lab-clone-badge.js',
@@ -2005,6 +2007,8 @@ test('ChatGPT account switch warns before switching when active conversation con
 
 test('Bot panel uses simplified pure-chat layout with popover model picker and Enter send', async t => {
   const { sandbox, run, document } = rendererFixture();
+  run('lab-bot-usage-state.js');
+  run('lab-bot-usage.js');
   run('lab-panel-bot.js');
   const sent = [];
   let cleared = 0;
@@ -2027,6 +2031,8 @@ test('Bot panel uses simplified pure-chat layout with popover model picker and E
   assert.ok(composerCard);
   assert.equal(findNode(composerCard, n => n.tagName === 'select'), undefined, 'composer must not render native <select>');
   assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-bot-model-menu'), 'custom popover model picker must mount');
+  assert.equal(descendants(composerCard).filter(n => n.dataset?.testid === 'agy-lab-bot-usage-trigger').length, 1,
+    'composer has a single context usage trigger');
   assert.equal(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-target'), undefined);
   assert.equal(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-composer-project'), undefined);
   assert.ok(findNode(composerCard, n => n.dataset?.testid === 'agy-lab-bot-send'));

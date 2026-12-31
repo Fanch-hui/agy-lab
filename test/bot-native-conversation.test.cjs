@@ -282,6 +282,14 @@ test('native Bot conversation transform fails safely when anchors are absent', a
   assert.throws(() => mod.validateBotPickerSource(''), /anchor count 0/);
 });
 
+test('native Bot conversation core forwards contextUsageIndicator without touching picker anchors', async () => {
+  const mod = await import('../scripts/powertools_bot_conversation.mjs');
+  assert.equal((mod.BOT_CORE.match(/contextUsageIndicator/g) || []).length, 2);
+  assert.match(mod.BOT_CORE, /feedbackBanner:null,aboveContent:null,contextUsageIndicator:labBot\.contextUsageIndicator\?\?null/);
+  assert.ok(mod.BOT_PICKER_ANCHORS.some(anchor => anchor.startsWith('I.createElement(fCd,{placement:')));
+  assert.equal(mod.BOT_PICKER_ANCHORS.some(anchor => anchor.includes('contextUsageIndicator')), false);
+});
+
 test('real 2.43.1 Jve/Fve/Ive/ohe reuse and isolation (local binary available)', {
   skip: !hasTargetRenderer(),
 }, async t => {
@@ -426,8 +434,10 @@ print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core,'fcd':fcd,'wcd':wcd,
       iconDetails: { uri: 'data:image/svg+xml;base64,AA==', darkUri: 'data:image/svg+xml;base64,AA==' },
     },
   ];
+  const usageMarker = { type: 'UsageHost', props: { marker: true } };
   const outerNode = NativeBotConversation({
     controller,
+    usageIndicator: usageMarker,
     snapshot: {
       activeSessionId: 's1',
       messages: [
@@ -498,6 +508,7 @@ print(json.dumps({'jve':jve,'ive':ive,'fve':fve,'core':core,'fcd':fcd,'wcd':wcd,
   assert.equal(oheProps.initialContent, '草稿');
   assert.equal(oheProps.isSignedIn, undefined, 'must not fake AGY sign-in');
   assert.equal(oheProps.hasQuotaOrCredits, false);
+  assert.equal(oheProps.contextUsageIndicator, usageMarker, 'native composer forwards the Bot usage indicator slot');
   const selectorNode = oheProps.modelSelector;
   assert.equal(selectorNode.type, 'div');
   assert.equal(selectorNode.props.className, 'min-w-0 no-focus-agent-input');
